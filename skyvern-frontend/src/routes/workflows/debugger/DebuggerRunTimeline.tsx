@@ -1,9 +1,17 @@
+import { useMemo } from "react";
+
 import { ScrollArea, ScrollAreaViewport } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
-import { statusIsFinalized } from "@/routes/tasks/types";
+import {
+  getRunAttempt,
+  runIsExecuting,
+} from "@/routes/workflows/workflowRun/runRetryState";
+import { filterTimelineToAttempt } from "@/routes/workflows/workflowRun/workflowTimelineUtils";
 import { cn } from "@/util/utils";
 import { useWorkflowRunQuery } from "../hooks/useWorkflowRunQuery";
+import { useWorkflowRunWithWorkflowQuery } from "../hooks/useWorkflowRunWithWorkflowQuery";
 import { useWorkflowRunTimelineQuery } from "../hooks/useWorkflowRunTimelineQuery";
+import { buildCodeStepsByLabel } from "../workflowBlockUtils";
 import {
   countActionsInTimeline,
   isBlockItem,
@@ -32,13 +40,25 @@ function DebuggerRunTimeline({
   onActionItemSelected,
   onBlockItemSelected,
 }: Props) {
-  const { data: workflowRun, isLoading: workflowRunIsLoading } =
-    useWorkflowRunQuery();
+  const {
+    data: workflowRun,
+    isLoading: workflowRunIsLoading,
+    isPlaceholderData: runIsWithheld,
+  } = useWorkflowRunQuery();
 
   const { data: workflowRunTimeline, isLoading: workflowRunTimelineIsLoading } =
     useWorkflowRunTimelineQuery();
 
-  if (workflowRunIsLoading || workflowRunTimelineIsLoading) {
+  const { data: workflowRunWithWorkflow } = useWorkflowRunWithWorkflowQuery();
+  const codeStepsByLabel = useMemo(
+    () =>
+      buildCodeStepsByLabel(
+        workflowRunWithWorkflow?.workflow?.workflow_definition?.blocks ?? [],
+      ),
+    [workflowRunWithWorkflow],
+  );
+
+  if (workflowRunIsLoading || workflowRunTimelineIsLoading || runIsWithheld) {
     return <Skeleton className="h-full w-full" />;
   }
 
@@ -46,12 +66,17 @@ function DebuggerRunTimeline({
     return null;
   }
 
-  const workflowRunIsFinalized = statusIsFinalized(workflowRun);
+  const attemptIsExecuting = runIsExecuting(workflowRun);
+  const currentAttemptTimeline = filterTimelineToAttempt(
+    workflowRunTimeline,
+    workflowRun.attempts ?? [],
+    getRunAttempt(workflowRun),
+  );
 
-  const numberOfActions = countActionsInTimeline(workflowRunTimeline);
+  const numberOfActions = countActionsInTimeline(currentAttemptTimeline);
 
   const firstActionOrThoughtIsPending =
-    !workflowRunIsFinalized && workflowRunTimeline.length === 0;
+    attemptIsExecuting && currentAttemptTimeline.length === 0;
 
   return (
     <div
@@ -59,31 +84,41 @@ function DebuggerRunTimeline({
         "animate-pulse": firstActionOrThoughtIsPending,
       })}
     >
-      <div className="grid w-full grid-cols-2 gap-2">
+      <div className="grid w-full grid-cols-3 gap-2">
         <div className="flex items-center justify-center rounded bg-slate-elevation3 px-4 py-3 text-xs">
           Actions: {numberOfActions}
         </div>
         <div className="flex items-center justify-center rounded bg-slate-elevation3 px-4 py-3 text-xs">
           Steps: {workflowRun.total_steps ?? 0}
         </div>
+        <div
+          className="flex items-center justify-center rounded bg-slate-elevation3 px-4 py-3 text-xs"
+          title="Credits consumed by this run (live + cached)"
+        >
+          Credits:{" "}
+          {(
+            (workflowRun.credits_used ?? 0) +
+            (workflowRun.cached_credits_used ?? 0)
+          ).toLocaleString()}
+        </div>
       </div>
       <ScrollArea>
         <ScrollAreaViewport className="h-full w-full">
           <div className="w-full space-y-4">
-            {workflowRunIsFinalized && workflowRunTimeline.length === 0 && (
+            {!attemptIsExecuting && currentAttemptTimeline.length === 0 && (
               <div>Workflow timeline is empty</div>
             )}
-            {!workflowRunIsFinalized && workflowRunTimeline.length === 0 && (
+            {attemptIsExecuting && currentAttemptTimeline.length === 0 && (
               <div className="flex h-full w-full items-center justify-center">
                 Formulating actions...
               </div>
             )}
-            {workflowRunTimeline?.map((timelineItem, i) => {
+            {currentAttemptTimeline.map((timelineItem, i) => {
               if (isBlockItem(timelineItem)) {
                 return (
                   <div
                     className={cn({
-                      "animate-pulse": !workflowRunIsFinalized && i === 0,
+                      "animate-pulse": attemptIsExecuting && i === 0,
                     })}
                     key={timelineItem.block.workflow_run_block_id}
                   >
@@ -91,9 +126,11 @@ function DebuggerRunTimeline({
                       subItems={timelineItem.children}
                       activeItem={activeItem}
                       block={timelineItem.block}
+                      codeStepsByLabel={codeStepsByLabel}
                       onActionClick={onActionItemSelected}
                       onBlockItemClick={onBlockItemSelected}
-                      onThoughtCardClick={onObserverThoughtCardSelected}
+                      onThoughtClick={onObserverThoughtCardSelected}
+                      renderThoughts
                     />
                   </div>
                 );
@@ -102,7 +139,7 @@ function DebuggerRunTimeline({
                 return (
                   <div
                     className={cn({
-                      "animate-pulse": !workflowRunIsFinalized && i === 0,
+                      "animate-pulse": attemptIsExecuting && i === 0,
                     })}
                     key={timelineItem.thought.thought_id}
                   >

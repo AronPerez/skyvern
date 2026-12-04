@@ -124,11 +124,14 @@ repos:
         entry: ./run_alembic_check.sh
         language: script
         stages: [manual]
-  - repo: https://github.com/koalaman/shellcheck-precommit
-    rev: v0.10.0
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: v0.10.0.1
     hooks:
       - id: shellcheck
   - repo: https://github.com/google/yamlfmt
     rev: v0.17.2
     hooks:
       - id: yamlfmt
+        # Helm chart templates contain Go templating ({{ ... }}) and are not
+        # valid standalone YAML, so yamlfmt cannot parse them.
+        exclude: ^k8s/charts/.*/templates/

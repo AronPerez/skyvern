@@ -6,13 +6,13 @@ import json
 import os
 
 import typer
-from dotenv import load_dotenv
 from rich.panel import Panel
 
+from skyvern._cli_bootstrap import CLOUD_URL_OPT_IN_MESSAGE, prepare_cli_runtime
 from skyvern.client import Skyvern
-from skyvern.config import settings
-from skyvern.utils.env_paths import resolve_backend_env_path
+from skyvern.utils.env_paths import EnvIntent
 
+from .commands._output import output, output_error
 from .console import console
 
 tasks_app = typer.Typer(help="Manage Skyvern tasks and operations.")
@@ -29,13 +29,18 @@ def tasks_callback(
     ),
 ) -> None:
     """Store API key in Typer context."""
-    ctx.obj = {"api_key": api_key}
+    ctx.ensure_object(dict)
+    ctx.obj["api_key"] = api_key
 
 
-def _get_client(api_key: str | None = None) -> Skyvern:
+def _get_client(api_key: str | None = None, *, action: str = "", json_mode: bool = False) -> Skyvern:
     """Instantiate a Skyvern SDK client using environment variables."""
-    load_dotenv(resolve_backend_env_path())
+    prepare_cli_runtime(intent=EnvIntent.CLOUD)
+    from skyvern.config import settings  # noqa: PLC0415
+
     key = api_key or os.getenv("SKYVERN_API_KEY") or settings.SKYVERN_API_KEY
+    if key != "PLACEHOLDER" and not settings.is_skyvern_base_url_explicitly_configured:
+        output_error(CLOUD_URL_OPT_IN_MESSAGE, action=action, json_mode=json_mode)
     return Skyvern(base_url=settings.SKYVERN_BASE_URL, api_key=key)
 
 
@@ -54,8 +59,21 @@ def _list_workflow_tasks(client: Skyvern, run_id: str) -> list[dict]:
 def list_tasks(
     ctx: typer.Context,
     workflow_run_id: str = typer.Option(..., "--workflow-run-id", "-r", help="Workflow run ID"),
+    json_output: bool = typer.Option(False, "--json", help="Output as JSON."),
 ) -> None:
-    """List tasks for a workflow run."""
-    client = _get_client(ctx.obj.get("api_key") if ctx.obj else None)
-    tasks = _list_workflow_tasks(client, workflow_run_id)
-    console.print(Panel(json.dumps(tasks, indent=2), border_style="cyan"))
+    """List tasks for a workflow run.
+
+    Examples:
+      skyvern tasks list --workflow-run-id wr_abc123
+      skyvern tasks list --workflow-run-id wr_abc123 --json
+    """
+    client = _get_client(ctx.obj.get("api_key") if ctx.obj else None, action="tasks.list", json_mode=json_output)
+    try:
+        tasks = _list_workflow_tasks(client, workflow_run_id)
+    except Exception as e:
+        output_error(f"Failed to list tasks: {e}", action="tasks.list", json_mode=json_output)
+
+    if json_output:
+        output(tasks, action="tasks.list", json_mode=True)
+    else:
+        console.print(Panel(json.dumps(tasks, indent=2), border_style="cyan"))

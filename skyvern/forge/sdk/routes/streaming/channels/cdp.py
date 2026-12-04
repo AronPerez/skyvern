@@ -13,26 +13,47 @@ Channel data:
 from __future__ import annotations
 
 import asyncio
-import functools
-import pathlib
 import typing as t
 
 import structlog
 from playwright.async_api import Browser, BrowserContext, Page, Playwright, async_playwright
 
 from skyvern.config import settings
+from skyvern.webeye.cdp_connection import (
+    connect_over_cdp_with_diagnostics,
+    is_local_pbs_cdp_url,
+    redact_cdp_url,
+    resolve_local_pbs_cdp_url,
+)
+from skyvern.webeye.driver_connection import close_driver_connection_on_transport_loss
+from skyvern.webeye.main_world_eval import default_evaluate_to_main_world, evaluate_in_main_world
 
 if t.TYPE_CHECKING:
-    from skyvern.forge.sdk.routes.streaming.channels.vnc import VncChannel
+    from skyvern.forge.sdk.schemas.persistent_browser_sessions import AddressablePersistentBrowserSession
 
 LOG = structlog.get_logger()
 
 
+class ChannelContext(t.Protocol):
+    """The connection identity a CdpChannel dials with. Members are read-only
+    properties so implementations may delegate to live channel state (a
+    session's browser_address can rotate mid-connection)."""
+
+    @property
+    def organization_id(self) -> str: ...
+
+    @property
+    def x_api_key(self) -> str: ...
+
+    @property
+    def browser_session(self) -> AddressablePersistentBrowserSession | None: ...
+
+    @property
+    def identity(self) -> dict[str, t.Any]: ...
+
+
 class CdpChannel:
-    """
-    CdpChannel. Relies on a VncChannel - without one, a CdpChannel has no
-    r'aison d'etre.
-    """
+    """A CDP channel backed by browser session context."""
 
     def __new__(cls, *_: t.Iterable[t.Any], **__: t.Mapping[str, t.Any]) -> t.Self:  # noqa: N805
         if cls is CdpChannel:
@@ -40,14 +61,18 @@ class CdpChannel:
 
         return super().__new__(cls)
 
-    def __init__(self, *, vnc_channel: VncChannel) -> None:
-        self.vnc_channel = vnc_channel
+    def __init__(self, *, context: ChannelContext) -> None:
+        self.context = context
         # --
         self.browser: Browser | None = None
         self.browser_context: BrowserContext | None = None
         self.page: Page | None = None
         self.pw: Playwright | None = None
         self.url: str | None = None
+        # Set True by a terminal stop() so the browser "disconnected" callback (registered
+        # in connect()) does not resurrect the connection during teardown. close() stays
+        # reconnect-neutral because connect() calls it to recycle a dropped connection.
+        self._closing = False
 
     @property
     def class_name(self) -> str:
@@ -55,14 +80,21 @@ class CdpChannel:
 
     @property
     def identity(self) -> t.Dict[str, t.Any]:
-        base = self.vnc_channel.identity
+        base = self.context.identity
 
-        return base | {"url": self.url}
+        # This mapping is splatted into every log line this channel writes, and the url it holds
+        # is the session's own address — which carries the session token.
+        return base | {"cdp_url": redact_cdp_url(self.url)}
 
     async def connect(self, cdp_url: str | None = None) -> t.Self:
         """
         Idempotent.
         """
+
+        # A channel torn down by stop() never reconnects: this also neutralizes a
+        # reconnect task the "disconnected" callback may have scheduled just before teardown.
+        if self._closing:
+            return self
 
         if self.browser and self.browser.is_connected():
             return self
@@ -71,35 +103,47 @@ class CdpChannel:
 
         if cdp_url:
             url = cdp_url
-        elif self.vnc_channel.browser_session and self.vnc_channel.browser_session.browser_address:
-            url = self.vnc_channel.browser_session.browser_address
+        elif self.context.browser_session and self.context.browser_session.browser_address:
+            url = self.context.browser_session.browser_address
         else:
             url = settings.BROWSER_REMOTE_DEBUGGING_URL
+
+        url = resolve_local_pbs_cdp_url(url)
 
         self.url = url
 
         LOG.info(f"{self.class_name} connecting to CDP", **self.identity)
 
-        pw = self.pw or await async_playwright().start()
+        pw = self.pw
+        if pw is None:
+            pw = await async_playwright().start()
+            close_driver_connection_on_transport_loss(pw)
+            default_evaluate_to_main_world(pw)
 
         self.pw = pw
 
-        headers = (
-            {
-                "x-api-key": self.vnc_channel.x_api_key,
-            }
-            if self.vnc_channel.x_api_key
-            else None
-        )
+        headers: dict[str, str] | None = None
+        if self.context.x_api_key:
+            headers = {"x-api-key": self.context.x_api_key}
+        if self.context.browser_session and is_local_pbs_cdp_url(url):
+            headers = headers or {}
+            headers["X-Session-Id"] = self.context.browser_session.persistent_browser_session_id
 
         def on_close() -> None:
+            if self._closing:
+                return
             LOG.warning(
                 f"{self.class_name} closing because the persistent browser disconnected itself.", **self.identity
             )
             close_task = asyncio.create_task(self.close())
             close_task.add_done_callback(lambda _: asyncio.create_task(self.connect()))  # TODO: avoid blind reconnect
 
-        self.browser = await pw.chromium.connect_over_cdp(url, headers=headers)
+        self.browser = await connect_over_cdp_with_diagnostics(
+            pw,
+            url,
+            headers=headers if headers else None,
+            validate_browser_address=False,
+        )
         self.browser.on("disconnected", on_close)
 
         await self.apply_download_behavior(self.browser)
@@ -124,10 +168,10 @@ class CdpChannel:
         return self
 
     async def apply_download_behavior(self, browser: Browser) -> t.Self:
-        org_id = self.vnc_channel.organization_id
+        org_id = self.context.organization_id
 
         browser_session_id = (
-            self.vnc_channel.browser_session.persistent_browser_session_id if self.vnc_channel.browser_session else None
+            self.context.browser_session.persistent_browser_session_id if self.context.browser_session else None
         )
 
         download_path = f"/app/downloads/{org_id}/{browser_session_id}" if browser_session_id else "/app/downloads/"
@@ -150,21 +194,35 @@ class CdpChannel:
     async def close(self) -> None:
         LOG.info(f"{self.class_name} closing connection", **self.identity)
 
-        if self.browser:
-            try:
-                await self.browser.close()
-            except Exception:
-                pass
-            self.browser = None
+        try:
+            if self.browser:
+                try:
+                    await self.browser.close()
+                except Exception:
+                    pass
+                self.browser = None
+        finally:
+            # Release the driver even when browser.close() raised on a dead target;
+            # a skipped stop() orphans the node subprocess for the process lifetime.
+            if self.pw:
+                try:
+                    await self.pw.stop()
+                except Exception:
+                    LOG.warning(f"{self.class_name} failed to stop playwright driver", **self.identity, exc_info=True)
+                self.pw = None
 
-        if self.pw:
-            await self.pw.stop()
-            self.pw = None
-
-        self.browser_context = None
-        self.page = None
+            self.browser_context = None
+            self.page = None
 
         LOG.info(f"{self.class_name} closed", **self.identity)
+
+    async def stop(self) -> t.Self:
+        """Terminal close: unlike close() (which connect() reuses to recycle a dropped
+        connection), stop() marks the channel closing so the browser "disconnected"
+        callback registered in connect() cannot resurrect a fresh driver."""
+        self._closing = True
+        await self.close()
+        return self
 
     async def evaluate_js(
         self,
@@ -179,23 +237,9 @@ class CdpChannel:
         LOG.info(f"{self.class_name} evaluating js", expression=expression[:100], **self.identity)
 
         try:
-            result = await self.page.evaluate(expression, arg)
+            result = await evaluate_in_main_world(self.page, expression, arg)
             LOG.info(f"{self.class_name} evaluated js successfully", **self.identity)
             return result
         except Exception:
             LOG.exception(f"{self.class_name} failed to evaluate js", expression=expression, **self.identity)
             raise
-
-    @functools.lru_cache(maxsize=None)
-    def js(self, file_name: str) -> str:
-        base_path = pathlib.Path(__file__).parent / "js"
-        file_name = file_name.lstrip("/")
-
-        if not file_name.endswith(".js"):
-            file_name += ".js"
-
-        relative_path = pathlib.Path(file_name)
-        full_path = base_path / relative_path
-
-        with open(full_path, encoding="utf-8") as f:
-            return f.read()

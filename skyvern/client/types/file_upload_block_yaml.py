@@ -22,6 +22,7 @@ class FileUploadBlockYaml(UniversalBaseModel):
 
     continue_on_failure: typing.Optional[bool] = None
     model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
     next_loop_on_failure: typing.Optional[bool] = None
     storage_type: typing.Optional[FileStorageType] = None
     s3bucket: typing_extensions.Annotated[typing.Optional[str], FieldMetadata(alias="s3_bucket")] = None
@@ -32,6 +33,22 @@ class FileUploadBlockYaml(UniversalBaseModel):
     azure_storage_account_key: typing.Optional[str] = None
     azure_blob_container_name: typing.Optional[str] = None
     azure_folder_path: typing.Optional[str] = None
+    google_credential_id: typing.Optional[str] = None
+    google_drive_folder_id: typing.Optional[str] = None
+    google_drive_save_as_sheet: typing.Optional[bool] = None
+    sftp_host: typing.Optional[str] = None
+    sftp_port: typing.Optional[int] = None
+    sftp_username: typing.Optional[str] = None
+    sftp_password: typing.Optional[str] = None
+    sftp_private_key: typing.Optional[str] = None
+    sftp_private_key_passphrase: typing.Optional[str] = None
+    sftp_remote_path: typing.Optional[str] = None
+    sftp_host_key: typing.Optional[str] = None
+    prompt: typing.Optional[str] = pydantic.Field(default=None)
+    """
+    Optional natural-language control over which downloaded files are uploaded; empty means upload all.
+    """
+
     path: typing.Optional[str] = None
 
     if IS_PYDANTIC_V2:

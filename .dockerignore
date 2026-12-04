@@ -4,6 +4,9 @@
 **/traces
 **/inputs
 **/har
+**/downloads
+**/browser_sessions
+**/credential_vault
 **/.git
 **/.github
 **/.mypy_cache
@@ -11,9 +14,10 @@
 **/.vscode
 *.env*
 !/.env
-# Streamlit ignores
+# Generated local deployment credentials
+**/.skyvern
 **/secrets*.toml
-.cyrus*
+
 # Skyvern
 docs
 images

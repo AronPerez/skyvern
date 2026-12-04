@@ -1,22 +1,34 @@
-import { LightningBoltIcon, MixerHorizontalIcon } from "@radix-ui/react-icons";
+import {
+  ExclamationTriangleIcon,
+  MixerHorizontalIcon,
+  RocketIcon,
+} from "@radix-ui/react-icons";
 
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Tip } from "@/components/Tip";
 import {
-  Status,
-  Task,
-  WorkflowRunApiResponse,
+  TaskRunListItem,
+  TaskRunType,
+  TriggerType,
   WorkflowRunStatusApiResponse,
 } from "@/api/types";
 import { StatusBadge } from "@/components/StatusBadge";
+import { WorkflowRunAttemptChip } from "@/components/WorkflowRunAttemptChip";
 import { StatusFilterDropdown } from "@/components/StatusFilterDropdown";
+import { AgentFilterDropdown } from "@/components/AgentFilterDropdown";
 import {
-  Pagination,
-  PaginationContent,
-  PaginationItem,
-  PaginationLink,
-  PaginationNext,
-  PaginationPrevious,
-} from "@/components/ui/pagination";
+  RunTypeFilterDropdown,
+  RunTypeGroup,
+  runTypeGroupToRunTypes,
+} from "@/components/RunTypeFilterDropdown";
+import { TriggerTypeBadge } from "@/components/TriggerTypeBadge";
+import { SimplePagination } from "@/components/ui/pagination";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
@@ -24,17 +36,25 @@ import {
   TableCell,
   TableHead,
   TableHeader,
+  TableMessageRow,
   TableRow,
 } from "@/components/ui/table";
 import { useRunsQuery } from "@/hooks/useRunsQuery";
-import { basicLocalTimeFormat, basicTimeFormat } from "@/util/timeFormat";
+import {
+  basicLocalTimeFormat,
+  basicTimeFormat,
+  formatExecutionTime,
+} from "@/util/timeFormat";
 import { cn } from "@/util/utils";
 import { useQuery } from "@tanstack/react-query";
-import React, { useEffect, useState } from "react";
+import React, { useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { getClient } from "@/api/AxiosClient";
 import { useCredentialGetter } from "@/hooks/useCredentialGetter";
-import * as env from "@/util/env";
+import {
+  useUrlTagFilter,
+  useWorkflowTaggingEnabled,
+} from "@/hooks/useWorkflowTaggingEnabled";
 import { useDebounce } from "use-debounce";
 import { Button } from "@/components/ui/button";
 import {
@@ -49,74 +69,274 @@ import { useKeywordSearch } from "@/routes/workflows/hooks/useKeywordSearch";
 import { useParameterExpansion } from "@/routes/workflows/hooks/useParameterExpansion";
 import { ParameterDisplayInline } from "@/routes/workflows/components/ParameterDisplayInline";
 import { HighlightText } from "@/routes/workflows/components/HighlightText";
+import { WorkflowCreatorLabel } from "@/routes/workflows/components/WorkflowCreatorLabel";
+import { useCreatorColumnEnabled } from "@/store/WorkflowCreatorContext";
+import { useOnboardingStateOptional } from "@/store/onboarding/useOnboardingState";
+import { OnboardingEmptyState } from "@/components/onboarding/OnboardingEmptyState";
+import { usePostHogFeatureFlagVariantKey as useFeatureFlagVariantKey } from "@/hooks/usePostHogFeatureFlag";
+import { EXPERIMENT, isABVariant } from "@/util/onboarding/experimentConfig";
+import { useRunTagsBatchQuery } from "@/routes/tasks/hooks/useRunTagsBatchQuery";
+import { useRunsHealSummaryBatchQuery } from "@/routes/workflows/hooks/useRunsHealSummaryBatchQuery";
+import { RunOutcomeRiskMarker } from "@/routes/workflows/workflowRun/RunOutcomeRiskMarker";
+import { useRunTagSuggestionsQuery } from "@/routes/tasks/hooks/useRunTagSuggestionsQuery";
+import { useTagKeysQuery } from "@/routes/workflows/hooks/useTagKeysQuery";
+import { useTagValuesQuery } from "@/routes/workflows/hooks/useTagValuesQuery";
+import { TagChipList } from "@/routes/workflows/components/tagging/TagChipList";
+import { TagFilterControl } from "@/routes/workflows/components/tagging/TagFilterControl";
+import { useRunTagFilterParam } from "@/routes/workflows/hooks/useRunTagFilterParam";
+import { RUN_HISTORY_SEARCH_FIELDS_HINT } from "@/util/runSearch";
+import {
+  SelectionCheckboxCell,
+  SelectionHeaderCheckboxCell,
+} from "@/components/SelectionCheckbox";
+import { useRowSelection } from "@/hooks/useRowSelection";
+import { RunBulkActionBar } from "@/routes/runs/RunBulkActionBar";
+import { RunRowActions } from "@/routes/runs/RunRowActions";
+import {
+  isKnownStatus,
+  parseStatusParam,
+} from "@/routes/runs/statusFilterParam";
 
-function isTask(run: Task | WorkflowRunApiResponse): run is Task {
-  return "task_id" in run;
+const runTypeGroupValues = new Set<string>(Object.values(RunTypeGroup));
+
+function parseRunTypeParam(raw: string | null): Array<RunTypeGroup> {
+  if (!raw) {
+    return [];
+  }
+  const seen = new Set<RunTypeGroup>();
+  const out: Array<RunTypeGroup> = [];
+  for (const token of raw.split(",")) {
+    const trimmed = token.trim();
+    if (!runTypeGroupValues.has(trimmed)) {
+      continue;
+    }
+    const group = trimmed as RunTypeGroup;
+    if (seen.has(group)) {
+      continue;
+    }
+    seen.add(group);
+    out.push(group);
+  }
+  return out;
+}
+
+function parseAgentParam(raw: string | null): Array<string> {
+  if (!raw) {
+    return [];
+  }
+  return [
+    ...new Set(
+      raw
+        .split(",")
+        .map((token) => token.trim())
+        .filter(Boolean),
+    ),
+  ];
+}
+
+// Scheduled workflow runs carry a deterministic `wr_sched_<hash>` id prefix.
+function inferTriggerType(run: TaskRunListItem): TriggerType | null {
+  if (run.trigger_type) {
+    return run.trigger_type;
+  }
+  if (
+    run.task_run_type === TaskRunType.WorkflowRun &&
+    run.run_id.startsWith("wr_sched_")
+  ) {
+    return TriggerType.Scheduled;
+  }
+  return null;
+}
+
+function getRunNavigationPath(run: TaskRunListItem): string {
+  switch (run.task_run_type) {
+    case TaskRunType.WorkflowRun:
+      return `/runs/${run.run_id}`;
+    case TaskRunType.TaskV2:
+      return `/runs/${run.run_id}`;
+    case TaskRunType.TaskV1:
+    case TaskRunType.OpenaiCua:
+    case TaskRunType.AnthropicCua:
+    case TaskRunType.UiTars:
+      return `/tasks/${run.run_id}/actions`;
+    default:
+      return `/runs/${run.run_id}`;
+  }
+}
+
+// Rerun exists only for the task family served by /tasks/create/retry.
+function getRerunPath(run: TaskRunListItem): string | null {
+  switch (run.task_run_type) {
+    case TaskRunType.TaskV1:
+    case TaskRunType.OpenaiCua:
+    case TaskRunType.AnthropicCua:
+    case TaskRunType.UiTars:
+      return `/tasks/create/retry/${run.run_id}`;
+    default:
+      return null;
+  }
 }
 
 function RunHistory() {
-  const credentialGetter = useCredentialGetter();
+  const showCreator = useCreatorColumnEnabled();
+  const onboarding = useOnboardingStateOptional();
+  const isNewUser = onboarding?.isNewUser ?? false;
+  const onboardingState = onboarding?.state ?? null;
+  const onboardingFlag = useFeatureFlagVariantKey(EXPERIMENT.flagKey);
   const [searchParams, setSearchParams] = useSearchParams();
   const page = searchParams.get("page") ? Number(searchParams.get("page")) : 1;
   const itemsPerPage = searchParams.get("page_size")
     ? Number(searchParams.get("page_size"))
     : 10;
-  const [statusFilters, setStatusFilters] = useState<Array<Status>>([]);
+  const agentFilters = useMemo(() => {
+    const filters = parseAgentParam(searchParams.get("agent"));
+    const legacyFilter = searchParams.get("workflow_permanent_id")?.trim();
+    if (legacyFilter && !filters.includes(legacyFilter)) {
+      filters.push(legacyFilter);
+    }
+    return filters;
+  }, [searchParams]);
+  const workflowPermanentIds =
+    agentFilters.length > 0 ? agentFilters : undefined;
+  const statusFilters = useMemo(
+    () => parseStatusParam(searchParams.get("status")),
+    [searchParams],
+  );
+  // Deep-linked from elsewhere (e.g. a future failure-category ranking surface); an
+  // empty/missing value is simply "no filter", same as every other param here.
+  const failureCategory =
+    searchParams.get("failure_category")?.trim() || undefined;
+  const runTypeGroups = useMemo(
+    () => parseRunTypeParam(searchParams.get("run_type")),
+    [searchParams],
+  );
+  const runTypeFilters = useMemo(
+    () => runTypeGroups.flatMap((group) => runTypeGroupToRunTypes[group]),
+    [runTypeGroups],
+  );
+  const { tagTerms, tagsParam, writeTagsParam } = useRunTagFilterParam(
+    searchParams,
+    setSearchParams,
+  );
+  const taggingEnabled = useWorkflowTaggingEnabled();
+  // A stale ?tags= URL param would 403 the request when tagging is off.
+  const { tags: urlTags, hold: holdForTaggingFlag } =
+    useUrlTagFilter(tagsParam);
+  const effectiveTagsParam = urlTags || undefined;
   const [search, setSearch] = useState("");
   const [debouncedSearch] = useDebounce(search, 500);
 
-  const { data: runs, isFetching } = useRunsQuery({
+  // The /runs search_key requires min 3 chars (trigram index); shorter queries 422.
+  const trimmedSearch = debouncedSearch.trim();
+  const textSearch = trimmedSearch.length >= 3 ? trimmedSearch : "";
+
+  const {
+    data: runs,
+    isFetching,
+    isError,
+    refetch,
+  } = useRunsQuery({
     page,
     pageSize: itemsPerPage,
     statusFilters,
-    search: debouncedSearch,
+    runTypeFilters,
+    search: textSearch,
+    tags: effectiveTagsParam,
+    workflowPermanentIds,
+    failureCategory,
+    enabled: !holdForTaggingFlag,
   });
   const navigate = useNavigate();
 
-  const { data: nextPageRuns } = useQuery<Array<Task | WorkflowRunApiResponse>>(
-    {
-      queryKey: ["runs", { statusFilters }, page + 1, itemsPerPage],
-      queryFn: async () => {
-        const client = await getClient(credentialGetter);
-        const params = new URLSearchParams();
-        params.append("page", String(page + 1));
-        params.append("page_size", String(itemsPerPage));
-        if (statusFilters) {
-          statusFilters.forEach((status) => {
-            params.append("status", status);
-          });
-        }
-        return client.get("/runs", { params }).then((res) => res.data);
-      },
-      enabled: runs && runs.length === itemsPerPage,
-    },
-  );
+  const { data: nextPageRuns } = useRunsQuery({
+    page: page + 1,
+    pageSize: itemsPerPage,
+    statusFilters,
+    runTypeFilters,
+    search: textSearch,
+    tags: effectiveTagsParam,
+    workflowPermanentIds,
+    failureCategory,
+    enabled: !holdForTaggingFlag && runs?.length === itemsPerPage,
+  });
 
   const isNextDisabled =
     isFetching || !nextPageRuns || nextPageRuns.length === 0;
 
-  const { matchesParameter, isSearchActive } =
-    useKeywordSearch(debouncedSearch);
+  const runIds = useMemo(
+    () =>
+      (runs ?? [])
+        .filter((run) => run.task_run_type === TaskRunType.WorkflowRun)
+        .map((run) => run.run_id),
+    [runs],
+  );
+  const { data: runTagsMap = {} } = useRunTagsBatchQuery(runIds, {
+    enabled: taggingEnabled,
+  });
+  const { data: runHealMap = {} } = useRunsHealSummaryBatchQuery(runIds);
+  const { data: tagKeys = [] } = useTagKeysQuery({ enabled: taggingEnabled });
+  const tagDescriptions = useMemo(
+    () =>
+      new Map(
+        tagKeys.map((tagKey): [string, string | null] => [
+          tagKey.key,
+          tagKey.description,
+        ]),
+      ),
+    [tagKeys],
+  );
+  const { data: tagColors } = useTagValuesQuery({ enabled: taggingEnabled });
+  const { data: runTagSuggestions } = useRunTagSuggestionsQuery({
+    enabled: taggingEnabled,
+  });
+  const tagFilterKeys = useMemo(
+    () =>
+      (runTagSuggestions?.keys ?? []).map((key) => ({
+        key,
+        description: null,
+        workflow_count: 0,
+      })),
+    [runTagSuggestions?.keys],
+  );
+  const selectableRuns = useMemo(
+    () =>
+      taggingEnabled
+        ? (runs ?? []).filter(
+            (run) => run.task_run_type === TaskRunType.WorkflowRun,
+          )
+        : [],
+    [runs, taggingEnabled],
+  );
+  const showCheckbox = selectableRuns.length > 0;
+  const columnCount = 6 + (showCheckbox ? 1 : 0) + (showCreator ? 1 : 0);
   const {
-    expandedRows,
-    toggleExpanded: toggleParametersExpanded,
-    setAutoExpandedRows,
-  } = useParameterExpansion();
+    selectedItems: selectedRuns,
+    isSelected,
+    allSelected,
+    someSelected,
+    indexById: selectableIndexById,
+    handleSelect,
+    toggleSelectAll,
+    clearSelection,
+  } = useRowSelection({
+    items: selectableRuns,
+    getId: (run) => run.run_id,
+    resetKey: JSON.stringify([
+      page,
+      statusFilters,
+      runTypeGroups,
+      tagsParam,
+      agentFilters,
+      textSearch,
+      taggingEnabled,
+      failureCategory,
+    ]),
+    anchorResetKey: itemsPerPage,
+  });
 
-  useEffect(() => {
-    if (!isSearchActive) {
-      setAutoExpandedRows([]);
-      return;
-    }
-
-    const workflowRunIds =
-      runs
-        ?.filter((run): run is WorkflowRunApiResponse => !isTask(run))
-        .map((run) => run.workflow_run_id)
-        .filter((id): id is string => Boolean(id)) ?? [];
-
-    setAutoExpandedRows(workflowRunIds);
-  }, [isSearchActive, runs, setAutoExpandedRows]);
+  const { matchesParameter } = useKeywordSearch(debouncedSearch);
+  const { expandedRows, toggleExpanded: toggleParametersExpanded } =
+    useParameterExpansion();
 
   function handleNavigate(event: React.MouseEvent, path: string) {
     if (event.ctrlKey || event.metaKey) {
@@ -136,242 +356,425 @@ function RunHistory() {
     setSearchParams(params, { replace: true });
   }
 
-  function handlePreviousPage() {
-    if (page === 1) return;
-    setParamPatch({ page: String(page - 1) });
-  }
+  const displayTableBody = () => {
+    // Show loading skeleton
+    if (isFetching || holdForTaggingFlag) {
+      return Array.from({ length: 10 }).map((_, index) => (
+        <TableRow key={`row-${index}`}>
+          <TableCell colSpan={columnCount}>
+            <Skeleton className="h-4 w-full" />
+          </TableCell>
+        </TableRow>
+      ));
+    }
 
-  function handleNextPage() {
-    if (isNextDisabled) return;
-    setParamPatch({ page: String(page + 1) });
-  }
+    // Failed to load runs
+    if (isError) {
+      return (
+        <TableMessageRow colSpan={columnCount}>
+          <div className="flex items-center justify-center gap-3">
+            <span>Failed to load runs.</span>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                refetch();
+              }}
+            >
+              Retry
+            </Button>
+          </div>
+        </TableMessageRow>
+      );
+    }
+
+    // No runs found
+    if (runs?.length === 0) {
+      return (
+        <TableMessageRow colSpan={columnCount}>No runs found</TableMessageRow>
+      );
+    }
+
+    return runs?.map((run, index) => {
+      const executionTime = formatExecutionTime(
+        run.started_at ?? run.created_at,
+        run.finished_at,
+      );
+      const isWorkflowRun = run.task_run_type === TaskRunType.WorkflowRun;
+      const isExpanded = isWorkflowRun && expandedRows.has(run.run_id);
+      const navPath = getRunNavigationPath(run);
+      const triggerType = inferTriggerType(run);
+      const runTags = runTagsMap[run.run_id];
+      const selectableIndex = selectableIndexById.get(run.run_id) ?? -1;
+      const isRowSelected = isSelected(run.run_id);
+      const taggable = taggingEnabled && isWorkflowRun;
+
+      const titleContent =
+        triggerType || run.workflow_deleted ? (
+          <div className="flex items-center gap-2">
+            {triggerType && <TriggerTypeBadge triggerType={triggerType} />}
+            {run.workflow_deleted && (
+              <Tip content="Source agent deleted">
+                <ExclamationTriangleIcon className="text-amber-400" />
+              </Tip>
+            )}
+            <span
+              className={cn(
+                run.workflow_deleted && "text-neutral-600 dark:text-slate-400",
+                "truncate",
+              )}
+            >
+              {run.title ?? ""}
+            </span>
+          </div>
+        ) : (
+          (run.title ?? "")
+        );
+
+      const mainRow = (kebab: React.ReactNode) => (
+        <TableRow
+          className="group/row cursor-pointer select-none"
+          data-state={isRowSelected ? "selected" : undefined}
+          data-hint={index === 0 ? "run-recording" : undefined}
+          onClick={(event) => {
+            handleNavigate(event, navPath);
+          }}
+        >
+          {showCheckbox &&
+            (taggable ? (
+              <SelectionCheckboxCell
+                index={selectableIndex}
+                checked={isRowSelected}
+                hasSelection={selectedRuns.length > 0}
+                onSelect={handleSelect}
+                ariaLabel={`Select ${run.title ?? run.run_id}`}
+              />
+            ) : (
+              <TableCell />
+            ))}
+          <TableCell className="max-w-0 truncate" title={run.run_id}>
+            <HighlightText text={run.run_id} query={textSearch} />
+          </TableCell>
+          <TableCell
+            className="max-w-0 truncate"
+            title={run.title ?? undefined}
+          >
+            <div className="flex min-w-0 flex-col gap-1">
+              <div className="min-w-0 truncate">{titleContent}</div>
+              {taggingEnabled && runTags && runTags.length > 0 ? (
+                <TagChipList
+                  tags={runTags}
+                  descriptions={tagDescriptions}
+                  colors={tagColors}
+                  maxVisible={2}
+                  hideSystemTags
+                  compact
+                />
+              ) : null}
+            </div>
+          </TableCell>
+          <TableCell>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {isKnownStatus(run.status) ? (
+                <StatusBadge status={run.status} />
+              ) : (
+                <span className="text-sm text-neutral-600 dark:text-slate-400">
+                  {run.status}
+                </span>
+              )}
+              <WorkflowRunAttemptChip
+                attempt={run.attempt}
+                retryPending={run.retry_pending}
+                nextAttemptAt={run.next_attempt_at}
+              />
+              <RunOutcomeRiskMarker
+                outcomeRisk={
+                  (runHealMap[run.run_id]?.blocks_outcome_risk?.length ?? 0) > 0
+                }
+              />
+            </div>
+          </TableCell>
+          {showCreator && (
+            <TableCell className="max-w-0">
+              <WorkflowCreatorLabel createdBy={run.created_by} />
+            </TableCell>
+          )}
+          <TableCell
+            className="max-w-0 truncate"
+            title={basicTimeFormat(run.created_at)}
+          >
+            {basicLocalTimeFormat(run.created_at)}
+          </TableCell>
+          <TableCell className="text-neutral-600 dark:text-slate-400">
+            {executionTime ?? "-"}
+          </TableCell>
+          <TableCell>
+            <div className="flex justify-end gap-0.5">
+              <TooltipProvider>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span
+                      className="inline-flex"
+                      onClick={(event) => event.stopPropagation()}
+                    >
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        disabled={!isWorkflowRun}
+                        aria-label={isExpanded ? "Hide inputs" : "Show inputs"}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          toggleParametersExpanded(run.run_id);
+                        }}
+                        className={cn(
+                          "text-muted-foreground hover:text-foreground",
+                          isExpanded && "text-blue-400",
+                        )}
+                      >
+                        <MixerHorizontalIcon className="h-4 w-4" />
+                      </Button>
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {!isWorkflowRun
+                      ? "Inputs preview is only available for agent runs"
+                      : isExpanded
+                        ? "Hide Inputs"
+                        : "Show Inputs"}
+                  </TooltipContent>
+                </Tooltip>
+              </TooltipProvider>
+              {kebab}
+            </div>
+          </TableCell>
+        </TableRow>
+      );
+
+      return (
+        <React.Fragment key={run.task_run_id}>
+          <RunRowActions
+            runId={run.run_id}
+            runPath={navPath}
+            rerunPath={getRerunPath(run)}
+            taggable={taggable}
+            currentTags={runTags ?? []}
+            tagKeys={tagFilterKeys}
+            labelSuggestions={runTagSuggestions?.labels ?? []}
+            valueSuggestionsByKey={runTagSuggestions?.valuesByKey}
+            selectedCount={selectedRuns.length}
+            onNavigate={navigate}
+          >
+            {mainRow}
+          </RunRowActions>
+          {isExpanded && run.workflow_permanent_id && (
+            <TableRow key={`${run.run_id}-params`}>
+              <TableCell
+                colSpan={columnCount}
+                className="bg-slate-50 dark:bg-slate-900/50"
+              >
+                <WorkflowRunParametersInline
+                  workflowPermanentId={run.workflow_permanent_id}
+                  workflowRunId={run.run_id}
+                  searchQuery={debouncedSearch}
+                  keywordMatchesParameter={matchesParameter}
+                />
+              </TableCell>
+            </TableRow>
+          )}
+        </React.Fragment>
+      );
+    });
+  };
+
+  const hasActiveFilters =
+    statusFilters.length > 0 ||
+    runTypeGroups.length > 0 ||
+    tagTerms.length > 0 ||
+    !!textSearch ||
+    agentFilters.length > 0 ||
+    !!failureCategory;
+  const showOnboardingEmpty =
+    !isFetching &&
+    runs?.length === 0 &&
+    !hasActiveFilters &&
+    isNewUser &&
+    onboardingState?.first_run_at === null &&
+    isABVariant(onboardingFlag);
+
   return (
     <div className="space-y-4">
       <header>
         <h1 className="text-2xl">Run History</h1>
       </header>
-      <div className="flex items-center justify-between gap-4">
-        <TableSearchInput
-          value={search}
-          onChange={(value) => {
-            setSearch(value);
-            const params = new URLSearchParams(searchParams);
-            params.set("page", "1");
-            setSearchParams(params, { replace: true });
-          }}
-          placeholder="Search by run ID or parameter..."
-          className="w-48 lg:w-72"
-        />
-        <StatusFilterDropdown
-          values={statusFilters}
-          onChange={setStatusFilters}
-        />
-      </div>
-      <div className="rounded-lg border">
-        <Table>
-          <TableHeader className="rounded-t-lg bg-slate-elevation2">
-            <TableRow>
-              <TableHead className="w-1/5 rounded-tl-lg text-slate-400">
-                Run ID
-              </TableHead>
-              <TableHead className="w-1/5 text-slate-400">Detail</TableHead>
-              <TableHead className="w-1/5 text-slate-400">Status</TableHead>
-              <TableHead className="w-1/5 text-slate-400">Created At</TableHead>
-              <TableHead className="w-1/5 rounded-tr-lg text-slate-400"></TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {isFetching ? (
-              Array.from({ length: 10 }).map((_, index) => (
-                <TableRow key={index}>
-                  <TableCell colSpan={4}>
-                    <Skeleton className="h-4 w-full" />
-                  </TableCell>
-                </TableRow>
-              ))
-            ) : runs?.length === 0 ? (
-              <TableRow>
-                <TableCell colSpan={4}>
-                  <div className="text-center">No runs found</div>
-                </TableCell>
-              </TableRow>
-            ) : (
-              runs?.map((run) => {
-                if (isTask(run)) {
-                  return (
-                    <TableRow
-                      key={run.task_id}
-                      className="cursor-pointer"
-                      onClick={(event) => {
-                        handleNavigate(event, `/tasks/${run.task_id}/actions`);
-                      }}
-                    >
-                      <TableCell className="max-w-0 truncate">
-                        {run.task_id}
-                      </TableCell>
-                      <TableCell className="max-w-0 truncate">
-                        {run.url}
-                      </TableCell>
-                      <TableCell>
-                        <StatusBadge status={run.status} />
-                      </TableCell>
-                      <TableCell
-                        title={basicTimeFormat(run.created_at)}
-                        className="max-w-0 truncate"
-                      >
-                        {basicLocalTimeFormat(run.created_at)}
-                      </TableCell>
-                    </TableRow>
-                  );
-                }
-
-                const workflowTitle =
-                  run.script_run === true ? (
-                    <div className="flex items-center gap-2">
-                      <Tip content="Ran with code">
-                        <LightningBoltIcon className="text-[gold]" />
-                      </Tip>
-                      <span>{run.workflow_title ?? ""}</span>
-                    </div>
-                  ) : (
-                    run.workflow_title ?? ""
-                  );
-
-                const isExpanded = expandedRows.has(run.workflow_run_id);
-
-                return (
-                  <React.Fragment key={run.workflow_run_id}>
-                    <TableRow
-                      className="cursor-pointer"
-                      onClick={(event) => {
-                        handleNavigate(
-                          event,
-                          env.useNewRunsUrl
-                            ? `/runs/${run.workflow_run_id}`
-                            : `/workflows/${run.workflow_permanent_id}/${run.workflow_run_id}/overview`,
-                        );
-                      }}
-                    >
-                      <TableCell
-                        className="max-w-0 truncate"
-                        title={run.workflow_run_id}
-                      >
-                        <HighlightText
-                          text={run.workflow_run_id}
-                          query={debouncedSearch}
-                        />
-                      </TableCell>
-                      <TableCell
-                        className="max-w-0 truncate"
-                        title={run.workflow_title ?? undefined}
-                      >
-                        {workflowTitle}
-                      </TableCell>
-                      <TableCell>
-                        <StatusBadge status={run.status} />
-                      </TableCell>
-                      <TableCell
-                        className="max-w-0 truncate"
-                        title={basicTimeFormat(run.created_at)}
-                      >
-                        {basicLocalTimeFormat(run.created_at)}
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex justify-end">
-                          <TooltipProvider>
-                            <Tooltip>
-                              <TooltipTrigger asChild>
-                                <Button
-                                  size="icon"
-                                  variant="outline"
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    toggleParametersExpanded(
-                                      run.workflow_run_id,
-                                    );
-                                  }}
-                                  className={cn(isExpanded && "text-blue-400")}
-                                >
-                                  <MixerHorizontalIcon className="h-4 w-4" />
-                                </Button>
-                              </TooltipTrigger>
-                              <TooltipContent>
-                                {isExpanded
-                                  ? "Hide Parameters"
-                                  : "Show Parameters"}
-                              </TooltipContent>
-                            </Tooltip>
-                          </TooltipProvider>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-
-                    {isExpanded && (
-                      <TableRow key={`${run.workflow_run_id}-params`}>
-                        <TableCell
-                          colSpan={5}
-                          className="bg-slate-50 dark:bg-slate-900/50"
-                        >
-                          <WorkflowRunParametersInline
-                            workflowPermanentId={run.workflow_permanent_id}
-                            workflowRunId={run.workflow_run_id}
-                            searchQuery={debouncedSearch}
-                            keywordMatchesParameter={matchesParameter}
-                          />
-                        </TableCell>
-                      </TableRow>
-                    )}
-                  </React.Fragment>
-                );
-              })
-            )}
-          </TableBody>
-        </Table>
-        <div className="relative px-3 py-3">
-          <div className="absolute left-3 top-1/2 flex -translate-y-1/2 items-center gap-2 text-sm">
-            <span className="text-slate-400">Items per page</span>
-            <select
-              className="h-9 rounded-md border border-slate-300 bg-background px-3"
-              value={itemsPerPage}
-              onChange={(e) => {
-                const next = Number(e.target.value);
-                const params = new URLSearchParams(searchParams);
-                params.set("page_size", String(next));
-                params.set("page", "1");
-                setSearchParams(params, { replace: true });
-              }}
-            >
-              <option value={5}>5</option>
-              <option value={10}>10</option>
-              <option value={20}>20</option>
-              <option value={50}>50</option>
-            </select>
-          </div>
-          <Pagination className="pt-0">
-            <PaginationContent>
-              <PaginationItem>
-                <PaginationPrevious
-                  className={cn({
-                    "cursor-not-allowed opacity-50": page === 1,
-                  })}
-                  onClick={handlePreviousPage}
-                />
-              </PaginationItem>
-              <PaginationItem>
-                <PaginationLink>{page}</PaginationLink>
-              </PaginationItem>
-              <PaginationItem>
-                <PaginationNext
-                  className={cn({
-                    "cursor-not-allowed opacity-50": isNextDisabled,
-                  })}
-                  onClick={handleNextPage}
-                />
-              </PaginationItem>
-            </PaginationContent>
-          </Pagination>
+      {showOnboardingEmpty ? (
+        <div className="rounded-lg border">
+          <OnboardingEmptyState
+            surface="runs"
+            icon={<RocketIcon className="h-6 w-6" />}
+            title="Your run history will appear here"
+            description="Every time you run a workflow, the result shows up on this page. Create your first workflow to get started."
+            primaryAction={{
+              label: "Create your first workflow",
+              onClick: () => navigate("/agents"),
+            }}
+            secondaryAction={{
+              label: "Browse templates",
+              onClick: () => navigate("/agents"),
+            }}
+          />
         </div>
-      </div>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-4 gap-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <TableSearchInput
+                value={search}
+                onChange={(value) => {
+                  setSearch(value);
+                  const params = new URLSearchParams(searchParams);
+                  params.set("page", "1");
+                  setSearchParams(params, { replace: true });
+                }}
+                placeholder="Search by run ID, input, credential..."
+                title={RUN_HISTORY_SEARCH_FIELDS_HINT}
+                className="w-48 lg:w-72"
+              />
+              {taggingEnabled ? (
+                <TagFilterControl
+                  tagKeys={tagFilterKeys}
+                  labelSuggestions={runTagSuggestions?.labels}
+                  valueSuggestionsByKey={runTagSuggestions?.valuesByKey}
+                  value={tagTerms}
+                  onChange={writeTagsParam}
+                  colors={tagColors}
+                />
+              ) : null}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <AgentFilterDropdown
+                values={agentFilters}
+                onChange={(filters) => {
+                  const params = new URLSearchParams(searchParams);
+                  if (filters.length === 0) {
+                    params.delete("agent");
+                  } else {
+                    params.set("agent", filters.join(","));
+                  }
+                  params.delete("workflow_permanent_id");
+                  params.set("page", "1");
+                  setSearchParams(params, { replace: true });
+                }}
+              />
+              <RunTypeFilterDropdown
+                values={runTypeGroups}
+                onChange={(groups) => {
+                  const params = new URLSearchParams(searchParams);
+                  if (groups.length === 0) {
+                    params.delete("run_type");
+                  } else {
+                    params.set("run_type", groups.join(","));
+                  }
+                  params.set("page", "1");
+                  setSearchParams(params, { replace: true });
+                }}
+              />
+              <StatusFilterDropdown
+                values={statusFilters}
+                onChange={(filters) => {
+                  const params = new URLSearchParams(searchParams);
+                  if (filters.length === 0) {
+                    params.delete("status");
+                  } else {
+                    params.set("status", filters.join(","));
+                  }
+                  params.set("page", "1");
+                  setSearchParams(params, { replace: true });
+                }}
+              />
+            </div>
+          </div>
+          <div className="overflow-hidden rounded-lg border border-border">
+            <Table className="min-w-[960px] table-fixed">
+              <TableHeader>
+                <TableRow className="group/header">
+                  {showCheckbox && (
+                    <SelectionHeaderCheckboxCell
+                      allSelected={allSelected}
+                      someSelected={someSelected}
+                      hasSelection={selectedRuns.length > 0}
+                      onToggleAll={toggleSelectAll}
+                      ariaLabel="Select all workflow runs"
+                      className="w-10"
+                    />
+                  )}
+                  <TableHead className={showCreator ? "w-[18%]" : "w-[20%]"}>
+                    Run ID
+                  </TableHead>
+                  <TableHead className={showCreator ? "w-[18%]" : "w-[20%]"}>
+                    Detail
+                  </TableHead>
+                  <TableHead className={showCreator ? "w-[14%]" : "w-[16%]"}>
+                    Status
+                  </TableHead>
+                  {showCreator && (
+                    <TableHead className="w-[13%]">Created By</TableHead>
+                  )}
+                  <TableHead className={showCreator ? "w-[21%]" : "w-[27%]"}>
+                    Created At
+                  </TableHead>
+                  <TableHead className="w-[8%]">Duration</TableHead>
+                  <TableHead className="w-[8%]"></TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>{displayTableBody()}</TableBody>
+            </Table>
+            {taggingEnabled && selectedRuns.length > 0 ? (
+              <RunBulkActionBar
+                selectedRunIds={selectedRuns.map((run) => run.run_id)}
+                runTagsMap={runTagsMap}
+                tagKeys={tagFilterKeys}
+                labelSuggestions={runTagSuggestions?.labels ?? []}
+                valueSuggestionsByKey={runTagSuggestions?.valuesByKey}
+                onClearSelection={clearSelection}
+              />
+            ) : null}
+            <div className="relative flex flex-col items-center gap-2 px-3 py-3 sm:block">
+              <div className="flex items-center gap-2 text-sm sm:absolute sm:left-3 sm:top-1/2 sm:-translate-y-1/2">
+                <span className="text-neutral-600 dark:text-slate-400">
+                  Items per page
+                </span>
+                <Select
+                  value={String(itemsPerPage)}
+                  onValueChange={(size) => {
+                    const params = new URLSearchParams(searchParams);
+                    params.set("page_size", size);
+                    params.set("page", "1");
+                    setSearchParams(params, { replace: true });
+                  }}
+                >
+                  <SelectTrigger className="w-[65px]">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="5">5</SelectItem>
+                    <SelectItem value="10">10</SelectItem>
+                    <SelectItem value="20">20</SelectItem>
+                    <SelectItem value="50">50</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <SimplePagination
+                className="pt-0"
+                page={page}
+                hasNext={!isNextDisabled}
+                onPageChange={(nextPage) =>
+                  setParamPatch({ page: String(nextPage) })
+                }
+              />
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -392,7 +795,7 @@ function WorkflowRunParametersInline({
   workflowRunId,
   searchQuery,
   keywordMatchesParameter,
-}: WorkflowRunParametersInlineProps) {
+}: Readonly<WorkflowRunParametersInlineProps>) {
   const { data: globalWorkflows } = useGlobalWorkflowsQuery();
   const credentialGetter = useCredentialGetter();
 
@@ -403,7 +806,7 @@ function WorkflowRunParametersInline({
       workflowRunId,
       "params-inline",
     ],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const client = await getClient(credentialGetter);
       const params = new URLSearchParams();
       const isGlobalWorkflow = globalWorkflows?.some(
@@ -415,6 +818,7 @@ function WorkflowRunParametersInline({
       return client
         .get(`/workflows/${workflowPermanentId}/runs/${workflowRunId}`, {
           params,
+          signal,
         })
         .then((r) => r.data);
     },
@@ -436,8 +840,8 @@ function WorkflowRunParametersInline({
 
   if (!hasParameters && !hasExtraHeaders) {
     return (
-      <div className="ml-8 py-4 text-sm text-slate-400">
-        No parameters for this run
+      <div className="ml-8 py-4 text-sm text-neutral-600 dark:text-slate-400">
+        No inputs for this run
       </div>
     );
   }
@@ -463,7 +867,7 @@ function WorkflowRunParametersInline({
     <div className="space-y-4">
       {hasParameters && (
         <ParameterDisplayInline
-          title="Run Parameters"
+          title="Run Inputs"
           parameters={parameterItems}
           searchQuery={searchQuery}
           keywordMatchesParameter={keywordMatchesParameter}

@@ -1,89 +1,56 @@
 import { PlusIcon } from "@radix-ui/react-icons";
 import { Handle, NodeProps, Position, useEdges, useNodes } from "@xyflow/react";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 
-import { useProcessRecordingMutation } from "@/routes/browserSessions/hooks/useProcessRecordingMutation";
-import { useSopToBlocksMutation } from "@/routes/workflows/hooks/useSopToBlocksMutation";
-import { useDebugStore } from "@/store/useDebugStore";
+import { useEmberActionStore } from "@/store/useEmberActionStore";
 import {
   BranchContext,
   useWorkflowPanelStore,
 } from "@/store/WorkflowPanelStore";
 import { useWorkflowSettingsStore } from "@/store/WorkflowSettingsStore";
-import type { NodeBaseData } from "../types";
-import { useRecordedBlocksStore } from "@/store/RecordedBlocksStore";
-import { useRecordingStore } from "@/store/useRecordingStore";
-import { useSettingsStore } from "@/store/SettingsStore";
+import { useRecordingLauncherStore } from "@/store/useRecordingLauncherStore";
 import { cn } from "@/util/utils";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { toast } from "@/components/ui/use-toast";
 
 import type { NodeAdderNode } from "./types";
 import { WorkflowAddMenu } from "../../WorkflowAddMenu";
-import { WorkflowAdderBusy } from "../../WorkflowAdderBusy";
+import { SELECTED_RING_CLASSES } from "../../selection/selectedRingClasses";
+import { useWorkflowScopeReadOnly } from "../../WorkflowScopeContext";
+import { findBranchContextForInsertion } from "../../workflowInsertion";
+import {
+  blockLabelFor,
+  demonstrationInsertionFromNodes,
+  sopAttachmentDraft,
+  SOP_ACCEPT,
+  stageSopFile,
+} from "../../workspaceAuthoringActions";
 
 function NodeAdderNode({ id, parentId }: NodeProps<NodeAdderNode>) {
   const edges = useEdges();
   const nodes = useNodes();
-  const debugStore = useDebugStore();
-  const recordingStore = useRecordingStore();
-  const settingsStore = useSettingsStore();
+  const startDemonstration = useRecordingLauncherStore(
+    (state) => state.startDemonstration,
+  );
+  const stageAttachment = useEmberActionStore((state) => state.stageAttachment);
   const workflowSettingsStore = useWorkflowSettingsStore();
   const setWorkflowPanelState = useWorkflowPanelStore(
     (state) => state.setWorkflowPanelState,
   );
   const workflowStatePanel = useWorkflowPanelStore();
-  const setRecordedBlocks = useRecordedBlocksStore(
-    (state) => state.setRecordedBlocks,
-  );
 
   // SOP upload
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const deriveBranchContext = (previousNodeId: string | undefined) => {
-    const previousNode = nodes.find((node) => node.id === previousNodeId);
-    if (
-      previousNode &&
-      "data" in previousNode &&
-      (previousNode.data as NodeBaseData).conditionalBranchId &&
-      (previousNode.data as NodeBaseData).conditionalNodeId
-    ) {
-      const prevData = previousNode.data as NodeBaseData;
-      return {
-        conditionalNodeId: prevData.conditionalNodeId!,
-        conditionalLabel: prevData.conditionalLabel ?? prevData.label,
-        branchId: prevData.conditionalBranchId!,
-        mergeLabel: prevData.conditionalMergeLabel ?? null,
-      } satisfies BranchContext;
-    }
+  const [menuPinned, setMenuPinned] = useState(false);
 
-    // If previous node doesn't have branch context, check if this NodeAdderNode is inside a conditional block
-    if (parentId) {
-      const parentNode = nodes.find((n) => n.id === parentId);
-      if (parentNode?.type === "conditional" && "data" in parentNode) {
-        const conditionalData = parentNode.data as {
-          activeBranchId: string | null;
-          branches: Array<{ id: string }>;
-          label: string;
-          mergeLabel: string | null;
-        };
-        const activeBranchId = conditionalData.activeBranchId;
-        const activeBranch = conditionalData.branches?.find(
-          (b) => b.id === activeBranchId,
-        );
-
-        if (activeBranch) {
-          return {
-            conditionalNodeId: parentNode.id,
-            conditionalLabel: conditionalData.label,
-            branchId: activeBranch.id,
-            mergeLabel: conditionalData.mergeLabel ?? null,
-          } satisfies BranchContext;
-        }
-      }
-    }
-
-    return undefined;
-  };
+  const deriveBranchContext = (previousNodeId: string | undefined) =>
+    findBranchContextForInsertion(nodes, previousNodeId, parentId);
 
   // Find the edge that targets this NodeAdder
   // If inside a conditional, find the edge for the active branch
@@ -117,48 +84,18 @@ function NodeAdderNode({ id, parentId }: NodeProps<NodeAdderNode>) {
     return incomingEdges[0]?.source;
   })();
 
-  const processRecordingMutation = useProcessRecordingMutation({
-    browserSessionId: settingsStore.browserSessionId,
-    onSuccess: (result) => {
-      setRecordedBlocks(result, {
-        previous: previous ?? null,
-        next: id,
-        parent: parentId,
-        connectingEdgeType: "default",
-      });
-    },
-  });
-
-  const sopToBlocksMutation = useSopToBlocksMutation({
-    onSuccess: (result) => {
-      // Reuse existing block insertion pattern
-      setRecordedBlocks(result, {
-        previous: previous ?? null,
-        next: id,
-        parent: parentId,
-        connectingEdgeType: "default",
-      });
-    },
-  });
-
-  // Derive upload state directly from mutation to avoid race conditions
-  const isUploadingSOP = sopToBlocksMutation.isPending;
-
-  const isProcessing = processRecordingMutation.isPending;
-
-  const isBusy =
-    (isProcessing || recordingStore.isRecording) &&
-    debugStore.isDebugMode &&
-    settingsStore.isUsingABrowser &&
-    workflowStatePanel.workflowPanelState.data?.previous === previous &&
-    workflowStatePanel.workflowPanelState.data?.next === id &&
-    workflowStatePanel.workflowPanelState.data?.parent ===
-      (parentId || undefined);
-
   const isBlockedByFinally =
     !parentId && Boolean(workflowSettingsStore.finallyBlockLabel);
-  const isDisabled =
-    isBlockedByFinally || (!isBusy && recordingStore.isRecording);
+  // Read-only canvases (WorkflowComparisonPanel) must not let the `+`
+  // affordance open the node library — selecting a block from there
+  // would route through `addNode` and mutate the underlying workflow.
+  const isReadOnlyScope = useWorkflowScopeReadOnly();
+  const isDisabled = isReadOnlyScope || isBlockedByFinally;
+  const disabledReason: string | null = isReadOnlyScope
+    ? "This canvas is read-only"
+    : isBlockedByFinally
+      ? "Finally block must run last - choose a position above it"
+      : null;
 
   const updateWorkflowPanelState = (
     active: boolean,
@@ -170,7 +107,7 @@ function NodeAdderNode({ id, parentId }: NodeProps<NodeAdderNode>) {
       data: {
         previous: previous ?? null,
         next: id,
-        parent: branchContext?.conditionalNodeId ?? parentId,
+        parent: parentId,
         connectingEdgeType: "default",
         branchContext,
       },
@@ -186,20 +123,18 @@ function NodeAdderNode({ id, parentId }: NodeProps<NodeAdderNode>) {
   };
 
   const onRecord = () => {
-    if (recordingStore.isRecording) {
-      recordingStore.setIsRecording(false);
-    } else {
-      recordingStore.setIsRecording(true);
-      updateWorkflowPanelState(false);
+    const insertion = demonstrationInsertionFromNodes(nodes, {
+      previous: previous ?? null,
+      next: id,
+      parent: parentId,
+    });
+    if (!insertion) {
+      toast({
+        title: "Recording inside a loop or branch isn't supported yet",
+      });
+      return;
     }
-  };
-
-  const onEndRecord = () => {
-    if (recordingStore.isRecording) {
-      recordingStore.setIsRecording(false);
-    }
-
-    processRecordingMutation.mutate();
+    startDemonstration?.({ insertion });
   };
 
   const onUploadSOP = () => {
@@ -208,79 +143,84 @@ function NodeAdderNode({ id, parentId }: NodeProps<NodeAdderNode>) {
 
   const handleSOPFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) {
       return;
     }
-    if (!file.name.toLowerCase().endsWith(".pdf")) {
-      toast({
-        variant: "destructive",
-        title: "Invalid file type",
-        description: "Please select a PDF file",
-      });
-      e.target.value = "";
-      return;
-    }
-    sopToBlocksMutation.mutate(file);
-    e.target.value = "";
+    stageSopFile(
+      file,
+      sopAttachmentDraft(
+        demonstrationInsertionFromNodes(nodes, {
+          previous: previous ?? null,
+          next: id,
+          parent: parentId,
+        }),
+        blockLabelFor(nodes, parentId),
+      ),
+    );
   };
 
-  const adder = (
+  // Highlight the + CTA the same way withSelectableBlock highlights a selected
+  // block, while its add menu is pinned open or the node library is open targeting it.
+  const isAdding =
+    workflowStatePanel.workflowPanelState.active &&
+    workflowStatePanel.workflowPanelState.content === "nodeLibrary" &&
+    workflowStatePanel.workflowPanelState.data?.previous === previous &&
+    workflowStatePanel.workflowPanelState.data?.next === id &&
+    workflowStatePanel.workflowPanelState.data?.parent ===
+      (parentId || undefined);
+
+  const adderInner = (
     <div
-      className={cn("rounded-full bg-slate-50 p-2", {
-        "cursor-not-allowed bg-[grey]": isDisabled,
-      })}
+      data-testid="node-adder-button"
+      className={cn(
+        "rounded-full bg-slate-50 p-1 transition-colors hover:bg-blue-50 hover:ring-2 hover:ring-blue-500/40",
+        {
+          "cursor-not-allowed bg-muted text-muted-foreground hover:bg-muted hover:ring-0":
+            isDisabled,
+          [SELECTED_RING_CLASSES]: isAdding || menuPinned,
+        },
+      )}
       onClick={() => {
         onAdd();
       }}
     >
-      <PlusIcon className="h-12 w-12 text-slate-950" />
+      <PlusIcon className="h-8 w-8 text-slate-950" />
     </div>
   );
-
-  const busy = (
-    <WorkflowAdderBusy
-      color={isProcessing ? "gray" : "red"}
-      operation={isProcessing ? "processing" : "recording"}
-      onComplete={() => {
-        onEndRecord();
-      }}
-    >
-      {adder}
-    </WorkflowAdderBusy>
-  );
-
-  const handleCancelUpload = () => {
-    sopToBlocksMutation.cancel();
-  };
-
-  const sopUploadBusy = (
-    <WorkflowAdderBusy
-      color="#3b82f6"
-      operation="uploading"
-      onComplete={() => {}}
-      onCancel={handleCancelUpload}
-    >
-      {adder}
-    </WorkflowAdderBusy>
-  );
+  const adder =
+    isDisabled && disabledReason ? (
+      <TooltipProvider delayDuration={150}>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <div>{adderInner}</div>
+          </TooltipTrigger>
+          <TooltipContent>{disabledReason}</TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
+    ) : (
+      adderInner
+    );
 
   const menu = (
     <WorkflowAddMenu
       onAdd={onAdd}
       onRecord={onRecord}
       onUploadSOP={onUploadSOP}
-      isUploadingSOP={isUploadingSOP}
+      canUploadSOP={stageAttachment !== null}
+      canRecordTask={startDemonstration !== null}
+      onPinnedChange={setMenuPinned}
     >
       {adder}
     </WorkflowAddMenu>
   );
 
   return (
-    <div>
+    <div data-tour="node-adder">
       <input
         ref={fileInputRef}
         type="file"
-        accept=".pdf"
+        accept={SOP_ACCEPT}
         className="hidden"
         onChange={handleSOPFileChange}
       />
@@ -296,13 +236,7 @@ function NodeAdderNode({ id, parentId }: NodeProps<NodeAdderNode>) {
         id="b"
         className="opacity-0"
       />
-      {isUploadingSOP
-        ? sopUploadBusy
-        : isBusy
-          ? busy
-          : isDisabled
-            ? adder
-            : menu}
+      {isDisabled ? adder : menu}
     </div>
   );
 }

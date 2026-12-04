@@ -1,12 +1,21 @@
+import { useMemo } from "react";
+import { useParams } from "react-router-dom";
 import { useWorkflowRunQuery } from "../hooks/useWorkflowRunQuery";
+import { useWorkflowQuery } from "../hooks/useWorkflowQuery";
 import { CodeEditor } from "../components/CodeEditor";
 import { AutoResizingTextarea } from "@/components/AutoResizingTextarea/AutoResizingTextarea";
 import { useActiveWorkflowRunItem } from "@/routes/workflows/workflowRun/useActiveWorkflowRunItem";
 import { useWorkflowRunTimelineQuery } from "../hooks/useWorkflowRunTimelineQuery";
-import { isAction, isWorkflowRunBlock } from "../types/workflowRunTypes";
+import {
+  isAction,
+  isWorkflowRunBlock,
+  isWorkflowRunLoopContainerBlock,
+} from "../types/workflowRunTypes";
 import { findBlockSurroundingAction } from "@/routes/workflows/workflowRun/workflowTimelineUtils";
 import { DebuggerTaskBlockParameters } from "./DebuggerTaskBlockParameters";
 import { isTaskVariantBlock, WorkflowBlockTypes } from "../types/workflowTypes";
+import { findWorkflowBlockByLabel } from "../workflowBlockUtils";
+import { WhileLoopPostRunFields } from "../components/WhileLoopPostRunFields";
 import { Input } from "@/components/ui/input";
 import { ProxySelector } from "@/components/ProxySelector";
 import { DebuggerSendEmailBlockParameters } from "./DebuggerSendEmailBlockInfo";
@@ -14,26 +23,25 @@ import { ProxyLocation } from "@/api/types";
 import { KeyValueInput } from "@/components/KeyValueInput";
 import { HelpTooltip } from "@/components/HelpTooltip";
 import { Switch } from "@/components/ui/switch";
+import { hasExtraHttpHeaders } from "@/util/extraHttpHeaders";
 
 function DebuggerPostRunParameters() {
+  const { workflowPermanentId } = useParams();
   const { data: workflowRunTimeline, isLoading: workflowRunTimelineIsLoading } =
     useWorkflowRunTimelineQuery();
   const [activeItem] = useActiveWorkflowRunItem();
-  const { data: workflowRun, isLoading: workflowRunIsLoading } =
-    useWorkflowRunQuery();
-  const parameters = workflowRun?.parameters ?? {};
+  const {
+    data: workflowRun,
+    isLoading: workflowRunIsLoading,
+    isPlaceholderData: runIsWithheld,
+  } = useWorkflowRunQuery();
+  const { data: workflow, isLoading: workflowIsLoading } = useWorkflowQuery({
+    workflowPermanentId,
+  });
 
-  if (workflowRunIsLoading || workflowRunTimelineIsLoading) {
-    return <div>Loading workflow parameters...</div>;
-  }
-
-  if (!workflowRun || !workflowRunTimeline) {
-    return null;
-  }
-
-  function getActiveBlock() {
+  const activeBlock = useMemo(() => {
     if (!workflowRunTimeline) {
-      return;
+      return undefined;
     }
     if (isWorkflowRunBlock(activeItem)) {
       return activeItem;
@@ -44,9 +52,35 @@ function DebuggerPostRunParameters() {
         activeItem.action_id,
       );
     }
+    return undefined;
+  }, [workflowRunTimeline, activeItem]);
+
+  const activeBlockLabel = activeBlock?.label ?? null;
+  const definitionBlock = useMemo(() => {
+    if (!workflow || !activeBlockLabel) {
+      return null;
+    }
+    return findWorkflowBlockByLabel(
+      workflow.workflow_definition.blocks,
+      activeBlockLabel,
+    );
+  }, [workflow, activeBlockLabel]);
+
+  const parameters = workflowRun?.parameters ?? {};
+
+  if (
+    workflowRunIsLoading ||
+    workflowRunTimelineIsLoading ||
+    workflowIsLoading ||
+    runIsWithheld
+  ) {
+    return <div>Loading workflow inputs...</div>;
   }
 
-  const activeBlock = getActiveBlock();
+  if (!workflowRun || !workflowRunTimeline) {
+    return null;
+  }
+
   const isTaskV2 = workflowRun.task_v2 !== null;
 
   const webhookCallbackUrl = isTaskV2
@@ -60,13 +94,14 @@ function DebuggerPostRunParameters() {
   const extraHttpHeaders = isTaskV2
     ? workflowRun.task_v2?.extra_http_headers
     : workflowRun.extra_http_headers;
+  const showExtraHttpHeaders = hasExtraHttpHeaders(extraHttpHeaders);
 
   return (
     <div className="space-y-5">
       {activeBlock && isTaskVariantBlock(activeBlock) ? (
         <div className="rounded bg-slate-elevation2 p-6">
           <div className="space-y-4">
-            <h1 className="text-sm font-bold">Task Block Parameters</h1>
+            <h1 className="text-sm font-bold">Task Block Inputs</h1>
             <DebuggerTaskBlockParameters block={activeBlock} />
           </div>
         </div>
@@ -75,7 +110,7 @@ function DebuggerPostRunParameters() {
       activeBlock.block_type === WorkflowBlockTypes.SendEmail ? (
         <div className="rounded bg-slate-elevation2 p-6">
           <div className="space-y-4">
-            <h1 className="text-sm font-bold">Email Block Parameters</h1>
+            <h1 className="text-sm font-bold">Email Block Inputs</h1>
             <DebuggerSendEmailBlockParameters
               body={activeBlock?.body ?? ""}
               recipients={activeBlock?.recipients ?? []}
@@ -84,31 +119,43 @@ function DebuggerPostRunParameters() {
           </div>
         </div>
       ) : null}
-      {activeBlock && activeBlock.block_type === WorkflowBlockTypes.ForLoop ? (
+      {activeBlock && isWorkflowRunLoopContainerBlock(activeBlock) ? (
         <div className="rounded bg-slate-elevation2 p-6">
           <div className="space-y-4">
-            <h1 className="text-sm font-bold">For Loop Block Parameters</h1>
-            <div className="flex flex-col gap-2">
-              <div className="flex w-full items-center justify-start gap-2">
-                <h1 className="text-sm">Loop Values</h1>
-                <HelpTooltip content="The values that are being looped over." />
+            <h1 className="text-sm font-bold">Loop Block Inputs</h1>
+            {activeBlock.block_type === WorkflowBlockTypes.ForLoop ? (
+              <div className="flex flex-col gap-2">
+                <div className="flex w-full items-center justify-start gap-2">
+                  <h1 className="text-sm">Loop Values</h1>
+                  <HelpTooltip content="The values that are being looped over." />
+                </div>
+                <CodeEditor
+                  className="w-full"
+                  language="json"
+                  value={JSON.stringify(
+                    activeBlock?.loop_values ?? [],
+                    null,
+                    2,
+                  )}
+                  readOnly
+                  minHeight="96px"
+                  maxHeight="200px"
+                />
               </div>
-              <CodeEditor
-                className="w-full"
-                language="json"
-                value={JSON.stringify(activeBlock?.loop_values, null, 2)}
-                readOnly
-                minHeight="96px"
-                maxHeight="200px"
+            ) : (
+              <WhileLoopPostRunFields
+                layout="stacked"
+                definitionBlock={definitionBlock}
+                loopOutput={activeBlock.output}
               />
-            </div>
+            )}
           </div>
         </div>
       ) : null}
       {activeBlock && activeBlock.block_type === WorkflowBlockTypes.Wait ? (
         <div className="rounded bg-slate-elevation2 p-6">
           <div className="space-y-4">
-            <h1 className="text-sm font-bold">Wait Block Parameters</h1>
+            <h1 className="text-sm font-bold">Wait Block Inputs</h1>
             <div className="flex flex-col gap-2">
               <div className="flex w-full items-center justify-start gap-2">
                 <h1 className="text-sm">Wait Duration</h1>
@@ -131,7 +178,7 @@ function DebuggerPostRunParameters() {
         <div className="rounded bg-slate-elevation2 p-6">
           <div className="space-y-4">
             <h1 className="text-sm font-bold">
-              Human Interaction Block Parameters
+              Human Interaction Block Inputs
             </h1>
             {activeBlock.instructions ? (
               <div className="flex flex-col gap-2">
@@ -164,7 +211,7 @@ function DebuggerPostRunParameters() {
       activeBlock.block_type === WorkflowBlockTypes.Conditional ? (
         <div className="rounded bg-slate-elevation2 p-6">
           <div className="space-y-4">
-            <h1 className="text-sm font-bold">Conditional Block Parameters</h1>
+            <h1 className="text-sm font-bold">Conditional Block Inputs</h1>
             {activeBlock.executed_branch_expression ? (
               <div className="flex flex-col gap-2">
                 <div className="flex w-full items-center justify-start gap-2">
@@ -185,7 +232,7 @@ function DebuggerPostRunParameters() {
                     checked={activeBlock.executed_branch_result}
                     disabled
                   />
-                  <span className="text-sm text-slate-400">
+                  <span className="text-sm text-muted-foreground">
                     {activeBlock.executed_branch_result ? "True" : "False"}
                   </span>
                 </div>
@@ -213,7 +260,7 @@ function DebuggerPostRunParameters() {
       activeBlock.block_type === WorkflowBlockTypes.TextPrompt ? (
         <div className="rounded bg-slate-elevation2 p-6">
           <div className="space-y-4">
-            <h1 className="text-sm font-bold">Text Prompt Block Parameters</h1>
+            <h1 className="text-sm font-bold">Text Prompt Block Inputs</h1>
             {activeBlock.prompt ? (
               <div className="flex flex-col gap-2">
                 <div className="flex w-full items-center justify-start gap-2">
@@ -228,13 +275,13 @@ function DebuggerPostRunParameters() {
       ) : null}
       <div className="rounded bg-slate-elevation2 p-6">
         <div className="space-y-4">
-          <h1 className="text-sm font-bold">Workflow Parameters</h1>
+          <h1 className="text-sm font-bold">Workflow Inputs</h1>
           {Object.entries(parameters).map(([key, value]) => {
             return (
               <div key={key} className="flex flex-col gap-2">
                 <div className="flex w-full items-center justify-start gap-2">
                   <h1 className="text-sm">{key}</h1>
-                  <HelpTooltip content="The value of the parameter." />
+                  <HelpTooltip content="The value of the input." />
                 </div>
                 {typeof value === "string" ||
                 typeof value === "number" ||
@@ -254,11 +301,9 @@ function DebuggerPostRunParameters() {
             );
           })}
           {Object.entries(parameters).length === 0 ? (
-            <div className="text-sm">
-              No input parameters found for this workflow
-            </div>
+            <div className="text-sm">No inputs found for this workflow</div>
           ) : null}
-          <h1 className="text-sm font-bold">Other Workflow Parameters</h1>
+          <h1 className="text-sm font-bold">Other Workflow Inputs</h1>
           <div className="flex flex-col gap-2">
             <div className="flex w-full items-center justify-start gap-2">
               <h1 className="text-sm">Webhook Callback URL</h1>
@@ -278,21 +323,21 @@ function DebuggerPostRunParameters() {
               }}
             />
           </div>
-          <div className="flex flex-col gap-2">
-            <div className="flex w-full items-center justify-start gap-2">
-              <h1 className="text-sm">Extra HTTP Headers</h1>
-              <HelpTooltip content="The extra HTTP headers for the workflow." />
+          {showExtraHttpHeaders ? (
+            <div className="flex flex-col gap-2">
+              <div className="flex w-full items-center justify-start gap-2">
+                <h1 className="text-sm">Extra HTTP Headers</h1>
+                <HelpTooltip content="The extra HTTP headers for the workflow." />
+              </div>
+              <div className="w-full">
+                <KeyValueInput
+                  value={JSON.stringify(extraHttpHeaders)}
+                  readOnly={true}
+                  onChange={() => {}}
+                />
+              </div>
             </div>
-            <div className="w-full">
-              <KeyValueInput
-                value={
-                  extraHttpHeaders ? JSON.stringify(extraHttpHeaders) : null
-                }
-                readOnly={true}
-                onChange={() => {}}
-              />
-            </div>
-          </div>
+          ) : null}
           {workflowRun.browser_session_id ? (
             <div className="flex flex-col gap-2">
               <div className="flex w-full items-center justify-start gap-2">
@@ -319,7 +364,7 @@ function DebuggerPostRunParameters() {
       {workflowRun.task_v2 ? (
         <div className="rounded bg-slate-elevation2 p-6">
           <div className="space-y-4">
-            <h1 className="text-sm font-bold">Task 2.0 Parameters</h1>
+            <h1 className="text-sm font-bold">Task 2.0 Inputs</h1>
             <div className="flex flex-col gap-2">
               <div className="flex w-full items-center justify-start gap-2">
                 <h1 className="text-sm">Task 2.0 Prompt</h1>

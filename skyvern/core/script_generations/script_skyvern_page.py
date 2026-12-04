@@ -1,34 +1,61 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import os
+import re
+import weakref
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable
 
-import pyotp
+import pydantic
 import structlog
 from cachetools import TTLCache
 from playwright.async_api import Page
 
 from skyvern.config import settings
-from skyvern.constants import BROWSER_DOWNLOAD_TIMEOUT, NAVIGATION_MAX_RETRY_TIME
+from skyvern.constants import BROWSER_DOWNLOAD_TIMEOUT, ERROR_CODE_REASONING_MAX_LENGTH, NAVIGATION_MAX_RETRY_TIME
 from skyvern.core.script_generations.real_skyvern_page_ai import RealSkyvernPageAi, render_template
-from skyvern.core.script_generations.skyvern_page import ActionCall, ActionMetadata, RunContext, SkyvernPage
+from skyvern.core.script_generations.skyvern_page import (
+    ActionCall,
+    ActionMetadata,
+    ResolvedSensitiveValue,
+    RunContext,
+    SkyvernPage,
+)
 from skyvern.core.script_generations.skyvern_page_ai import SkyvernPageAi
-from skyvern.errors.errors import UserDefinedError
-from skyvern.exceptions import ScriptTerminationException, WorkflowRunNotFound
+from skyvern.errors.errors import UserDefinedError, filter_to_user_defined_codes
+from skyvern.exceptions import (
+    BROWSER_CONNECTION_LOST_ERROR_CODE,
+    BrowserSessionSwitchNotAllowed,
+    IllegitCompleteScriptTermination,
+    MissingBrowserState,
+    ScriptTerminationException,
+    WorkflowRunNotFound,
+)
 from skyvern.forge import app
 from skyvern.forge.prompts import prompt_engine
 from skyvern.forge.sdk.api.files import (
     check_downloading_files_and_wait_for_download_to_complete,
     get_path_for_workflow_download_directory,
     list_files_in_directory,
+    resolve_run_download_id,
 )
+from skyvern.forge.sdk.api.llm.api_handler_factory import get_org_aware_secondary_llm_api_handler
 from skyvern.forge.sdk.artifact.models import ArtifactType
+from skyvern.forge.sdk.artifact.storage.base import get_download_retry_started_at, scope_session_downloads
 from skyvern.forge.sdk.core import skyvern_context
+from skyvern.forge.sdk.db.datetime_utils import naive_utc_now
+from skyvern.forge.sdk.db.utils import ACTION_TYPE_TO_CLASS
+from skyvern.forge.sdk.executor.run_liveness import run_write_authority
+from skyvern.forge.sdk.schemas.totp_codes import OTPType
+from skyvern.forge.sdk.services.credentials import generate_totp_code
 from skyvern.schemas.steps import AgentStepOutput
-from skyvern.services.otp_service import poll_otp_value, try_generate_totp_from_credential
-from skyvern.utils.url_validators import prepend_scheme_and_validate_url
+from skyvern.services.otp_service import MAGIC_LINK_ANCHOR_GRACE, poll_otp_value
+from skyvern.utils.contained_effects import contained_effect
+from skyvern.utils.secret_redaction import redact_secrets_from_text
+from skyvern.utils.url_validators import validate_fetch_url
 from skyvern.webeye.actions.action_types import ActionType
 from skyvern.webeye.actions.actions import (
     Action,
@@ -38,21 +65,66 @@ from skyvern.webeye.actions.actions import (
     ExtractAction,
     SelectOption,
     SolveCaptchaAction,
+    TerminateAction,
 )
 from skyvern.webeye.actions.handler import (
     ActionHandler,
+    _register_runtime_otp_value_best_effort,
     generate_totp_value,
     get_actual_value_of_parameter_if_secret,
     handle_complete_action,
+    handle_terminate_action,
 )
 from skyvern.webeye.actions.responses import ActionFailure, ActionResult, ActionSuccess
-from skyvern.webeye.browser_state import BrowserState
+from skyvern.webeye.browser_artifacts import DownloadBinding
+from skyvern.webeye.browser_engine import BrowserEngineSelection
+from skyvern.webeye.browser_state import BrowserState, get_browser_connection_loss, raise_if_browser_connection_lost
+from skyvern.webeye.navigation import default_navigation_settle, navigate_with_retry, redact_url_secrets
 from skyvern.webeye.scraper.scraped_page import ScrapedPage
+from skyvern.webeye.utils.challenge_solve_record import calling_solve_client
 from skyvern.webeye.utils.page import SkyvernFrame
 
 LOG = structlog.get_logger()
 
 action_wrap = SkyvernPage.action_wrap
+
+_SCRIPT_SCRAPED_PAGES: weakref.WeakKeyDictionary[object, ScrapedPage] = weakref.WeakKeyDictionary()
+
+
+def _get_scraped_page(page: object) -> ScrapedPage:
+    return _SCRIPT_SCRAPED_PAGES[page]
+
+
+def _set_scraped_page(page: object, scraped_page: ScrapedPage) -> None:
+    _SCRIPT_SCRAPED_PAGES[page] = scraped_page
+
+
+def _redact_termination_payload(
+    reason: str, errors: list[UserDefinedError] | None = None
+) -> tuple[str, list[UserDefinedError] | None]:
+    context = skyvern_context.current()
+    workflow_run_id = context.workflow_run_id if context else None
+    manager = app.WORKFLOW_CONTEXT_MANAGER
+    secrets = (
+        manager.get_secret_values_for_run(workflow_run_id)
+        if manager.artifact_redaction_enabled(workflow_run_id)
+        else manager.runtime_secret_values_for_artifacts()
+    )
+    reason = redact_secrets_from_text(reason, secrets)
+    if errors is not None:
+        errors = [
+            error.model_copy(
+                update={
+                    "reasoning": redact_secrets_from_text(error.reasoning, secrets)[
+                        :ERROR_CODE_REASONING_MAX_LENGTH
+                    ].strip()
+                }
+            )
+            for error in errors
+            if not any(secret and secret in error.error_code for secret in secrets)
+            and redact_secrets_from_text(error.error_code, secrets) == error.error_code
+        ]
+    return reason, errors
 
 
 class ScriptSkyvernPage(SkyvernPage):
@@ -70,35 +142,78 @@ class ScriptSkyvernPage(SkyvernPage):
         ai: SkyvernPageAi,
         *,
         recorder: Callable[[ActionCall], None] | None = None,
+        engine_selection: BrowserEngineSelection | None = None,
     ) -> None:
-        super().__init__(page=page, ai=ai)
+        super().__init__(page=page, ai=ai, engine_selection=engine_selection)
         self.scraped_page = scraped_page
+        _set_scraped_page(self, scraped_page)
         self._record = recorder or (lambda ac: None)
 
+    @property
+    def latest_scrape_url(self) -> str | None:
+        """URL of the page AI's latest scrape, which an extract replaces before it reads; not `scraped_page.url`."""
+        ai = object.__getattribute__(self, "_ai")
+        return ai.scraped_page.url if isinstance(ai, RealSkyvernPageAi) else None
+
+    def _raise_if_browser_connection_lost(self) -> None:
+        context = skyvern_context.current()
+        raise_if_browser_connection_lost(
+            _get_scraped_page(self)._browser_state, workflow_run_id=context.workflow_run_id if context else None
+        )
+
     @classmethod
-    async def _get_or_create_browser_state(cls, browser_session_id: str | None = None) -> BrowserState:
+    async def _get_or_create_browser_state(
+        cls, browser_session_id: str | None = None, url: str | None = None
+    ) -> BrowserState:
         context = skyvern_context.current()
         if context and context.workflow_run_id and context.organization_id:
-            workflow_run = await app.DATABASE.get_workflow_run(
+            workflow_run = await app.DATABASE.workflow_runs.get_workflow_run(
                 workflow_run_id=context.workflow_run_id, organization_id=context.organization_id
             )
             if workflow_run:
+                # url selects the proxy at browser-context creation; navigate=False because the
+                # generated script issues its own goto, so navigating here would double-load.
                 browser_state = await app.BROWSER_MANAGER.get_or_create_for_workflow_run(
                     workflow_run=workflow_run,
+                    url=url,
                     browser_session_id=browser_session_id,
                     browser_profile_id=workflow_run.browser_profile_id,
+                    navigate=False,
                 )
             else:
                 raise WorkflowRunNotFound(workflow_run_id=context.workflow_run_id)
         else:
-            browser_state = await app.BROWSER_MANAGER.get_or_create_for_script(browser_session_id=browser_session_id)
+            script_id = context.script_id if context else None
+            bound_session_id = context.browser_session_id if context else None
+            if (
+                browser_session_id is not None
+                and browser_session_id != bound_session_id
+                and app.BROWSER_MANAGER.get_for_script(script_id) is not None
+            ):
+                # A browser is already pinned under this script_id (first acquire); get_or_create_for_script
+                # would return that cached state and ignore a different requested session. Reject the switch
+                # before recording, so terminal cleanup keeps the bound identity rather than releasing an
+                # unattached session and leaking the cached browser.
+                raise BrowserSessionSwitchNotAllowed(script_id, bound_session_id, browser_session_id)
+            # Key the session off the run context (like organization_id).
+            effective_session_id = browser_session_id or bound_session_id
+            browser_state = await app.BROWSER_MANAGER.get_or_create_for_script(
+                script_id=script_id,
+                browser_session_id=effective_session_id,
+                organization_id=context.organization_id if context else None,
+            )
+            # Record the effective session on context ONLY after a successful attach, so run_script's terminal
+            # cleanup releases exactly the session acquired here — and a fail-closed acquire (cold/evicted
+            # session) leaves the prior binding intact rather than releasing a session never acquired.
+            if context is not None:
+                context.browser_session_id = effective_session_id
         return browser_state
 
     @classmethod
     async def _get_browser_state(cls) -> BrowserState | None:
         context = skyvern_context.current()
         if context and context.workflow_run_id and context.organization_id:
-            workflow_run = await app.DATABASE.get_workflow_run(
+            workflow_run = await app.DATABASE.workflow_runs.get_workflow_run(
                 workflow_run_id=context.workflow_run_id, organization_id=context.organization_id
             )
             if workflow_run:
@@ -113,26 +228,37 @@ class ScriptSkyvernPage(SkyvernPage):
     async def create(
         cls,
         browser_session_id: str | None = None,
+        url: str | None = None,
     ) -> ScriptSkyvernPage:
-        scraped_page = await cls.create_scraped_page(browser_session_id=browser_session_id)
+        scraped_page = await cls.create_scraped_page(browser_session_id=browser_session_id, url=url)
         page = await scraped_page._browser_state.must_get_working_page()
         ai = RealSkyvernPageAi(scraped_page, page)
-        return cls(scraped_page=scraped_page, page=page, ai=ai)
+        return cls(
+            scraped_page=scraped_page,
+            page=page,
+            ai=ai,
+            engine_selection=scraped_page._browser_state.engine_selection,
+        )
 
     @classmethod
     async def create_scraped_page(
         cls,
         browser_session_id: str | None = None,
+        url: str | None = None,
     ) -> ScrapedPage:
         # initialize browser state
-        # TODO: add workflow_run_id or eventually script_id/script_run_id
-        browser_state = await cls._get_or_create_browser_state(browser_session_id=browser_session_id)
+        browser_state = await cls._get_or_create_browser_state(browser_session_id=browser_session_id, url=url)
         return await browser_state.scrape_website(
             url="",
-            cleanup_element_tree=app.AGENT_FUNCTION.cleanup_element_tree_factory(),
+            cleanup_element_tree=app.AGENT_FUNCTION.cleanup_element_tree_factory(
+                engine_selection=browser_state.engine_selection
+            ),
             scrape_exclude=app.scrape_exclude,
             max_screenshot_number=settings.MAX_NUM_SCREENSHOTS,
-            draw_boxes=True,
+            # DEPRECATED: visual bounding box overlays are no longer rendered during scraping.
+            # ``draw_boxes`` is wired through the scrape pipeline as False; the overlay helpers
+            # are retained briefly for backwards compatibility and scheduled for removal.
+            draw_boxes=False,
             scroll=True,
             support_empty_page=True,
         )
@@ -141,6 +267,8 @@ class ScriptSkyvernPage(SkyvernPage):
         self,
         download_dir: Path,
         browser_session_id: str | None = None,
+        *,
+        attempt_started_at: datetime | None = None,
     ) -> None:
         context = skyvern_context.current()
         if not context or not context.organization_id:
@@ -150,7 +278,7 @@ class ScriptSkyvernPage(SkyvernPage):
         organization_id = context.organization_id
         download_timeout = BROWSER_DOWNLOAD_TIMEOUT
         if context.task_id:
-            task = await app.DATABASE.get_task(context.task_id, organization_id=organization_id)
+            task = await app.DATABASE.tasks.get_task(context.task_id, organization_id=organization_id)
             if task and task.download_timeout:
                 download_timeout = task.download_timeout
         await check_downloading_files_and_wait_for_download_to_complete(
@@ -158,6 +286,7 @@ class ScriptSkyvernPage(SkyvernPage):
             organization_id=organization_id,
             browser_session_id=browser_session_id,
             timeout=download_timeout,
+            attempt_started_at=attempt_started_at,
         )
 
     async def _decorate_call(
@@ -173,22 +302,7 @@ class ScriptSkyvernPage(SkyvernPage):
         Auto-creates action records in DB before action execution
         and screenshot artifacts after action execution.
         """
-
-        # Emoji mapping for different action types
-        ACTION_EMOJIS = {
-            ActionType.CLICK: "👆",
-            ActionType.INPUT_TEXT: "⌨️",
-            ActionType.UPLOAD_FILE: "📤",
-            ActionType.DOWNLOAD_FILE: "📥",
-            ActionType.HOVER: "🖱️",
-            ActionType.SELECT_OPTION: "🎯",
-            ActionType.WAIT: "⏳",
-            ActionType.SOLVE_CAPTCHA: "🔓",
-            ActionType.VERIFICATION_CODE: "🔐",
-            ActionType.SCROLL: "📜",
-            ActionType.COMPLETE: "✅",
-            ActionType.TERMINATE: "🛑",
-        }
+        self._raise_if_browser_connection_lost()
 
         prompt = kwargs.get("prompt", "")
 
@@ -203,43 +317,67 @@ class ScriptSkyvernPage(SkyvernPage):
 
         action_status = ActionStatus.completed
 
-        # Print action in script mode
         context = skyvern_context.current()
         if context and context.script_mode:
-            emoji = ACTION_EMOJIS.get(action, "🔧")
             action_name = action.value if hasattr(action, "value") else str(action)
-            print(f"{emoji} {action_name.replace('_', ' ').title()}", end="")
-            if prompt:
-                print(f": {prompt}")
-            else:
-                print()
+            LOG.debug("Script action", action=action_name, prompt=prompt)
 
         # Download detection for click actions
         download_triggered: bool | None = None
         downloaded_files: list[str] | None = None
-        files_before: list[str] = []
+        local_files_before: list[str] | None = None
+        session_files_before: list[str] | None = None
         download_dir: Path | None = None
+        download_run_id: str | None = None
+        attempt_started_at: datetime | None = None
+
+        async def list_session_downloads() -> list[str] | None:
+            if context is None or not context.browser_session_id or not context.organization_id:
+                return []
+            cell_downloads = (
+                _get_scraped_page(self)._browser_state.browser_artifacts.download_binding
+                is DownloadBinding.CELL_SESSION
+            )
+            try:
+                session_files, _ = await scope_session_downloads(
+                    organization_id=context.organization_id,
+                    browser_session_id=context.browser_session_id,
+                    run_id=download_run_id,
+                    attempt_started_at=attempt_started_at,
+                    cell_session=cell_downloads,
+                    raise_on_lookup_error=cell_downloads,
+                )
+            except Exception:
+                if not cell_downloads:
+                    raise
+                return None
+            return session_files
 
         # Capture files before click action for download detection
         if action == ActionType.CLICK and context and context.workflow_run_id:
             try:
+                download_run_id = resolve_run_download_id(context, fallback_run_id=context.workflow_run_id)
+                attempt_started_at = await get_download_retry_started_at(context.organization_id, download_run_id)
                 download_dir = get_path_for_workflow_download_directory(context.workflow_run_id)
-                if download_dir.exists():
-                    files_before = list_files_in_directory(download_dir)
-                if context.browser_session_id and context.organization_id:
-                    browser_session_downloaded_files = await app.STORAGE.list_downloaded_files_in_browser_session(
-                        organization_id=context.organization_id,
-                        browser_session_id=context.browser_session_id,
-                    )
-                    files_before = files_before + browser_session_downloaded_files
+                local_files_before = (
+                    list_files_in_directory(download_dir, attempt_started_at=attempt_started_at)
+                    if download_dir.exists()
+                    else []
+                )
+                session_files_before = await list_session_downloads()
 
             except Exception:
                 pass  # Don't block action execution if file listing fails
 
+        # Stamped after the download-detection baseline (a listdir plus an awaited storage
+        # lookup): the window starts at the action itself, matching finished_at's cut before
+        # the post-action scan.
+        started_at = naive_utc_now()
         try:
             # Wait for page to be ready before executing action
             # This helps prevent issues where cached actions execute before the page is fully loaded
             await self._wait_for_page_ready_before_action()
+            self._raise_if_browser_connection_lost()
             # NOTE: _ensure_element_ids_on_page() removed from here.
             # unique_id attrs are only needed by the AI fallback path, which
             # already calls _refresh_scraped_page() → build_tree_from_body()
@@ -250,23 +388,47 @@ class ScriptSkyvernPage(SkyvernPage):
 
             # Note: Action status would be updated to completed here if update method existed
 
-            # Print success in script mode
             if context and context.script_mode:
-                print("  ✓ Completed")
+                LOG.debug("Action completed")
 
             return call.result
         except Exception as e:
             call.error = e
             action_status = ActionStatus.failed
-            # Note: Action status would be updated to failed here if update method existed
+            if action == ActionType.TERMINATE and isinstance(e, ScriptTerminationException):
+                prompt, _ = _redact_termination_payload(prompt)
+                args = ()
+                kwargs = {"errors": e.user_defined_errors or [], "reasoning": str(e)}
+                call.args = args
+                call.kwargs = kwargs
+                call.meta = ActionMetadata(prompt, None)
 
-            # Print failure in script mode
-            if context and context.script_mode:
-                print(f"  ✗ Failed: {str(e)}")
+            # Build a readable representation of the failed call.
+            # Only log the first positional arg (selector) — the second arg
+            # is often a value that could contain passwords or PII.
+            call_parts = [f"page.{fn.__name__}("]
+            if args:
+                call_parts.append(repr(args[0]))
+            key_kwargs = {k: v for k, v in kwargs.items() if k in ("selector", "prompt", "mode") and v is not None}
+            if key_kwargs:
+                if args:
+                    call_parts.append(", ")
+                call_parts.append(", ".join(f"{k}={repr(v)}" for k, v in key_kwargs.items()))
+            call_parts.append(")")
+            call_repr = "".join(call_parts)
 
-            # LLM fallback hook could go here ...
+            LOG.warning(
+                "Script action failed",
+                action_type=action.value if hasattr(action, "value") else str(action),
+                call=call_repr,
+                error=str(e),
+                script_id=context.script_id if context else None,
+                workflow_run_id=context.workflow_run_id if context else None,
+            )
+
             raise
         finally:
+            finished_at = naive_utc_now()
             # Add a small buffer between cached actions to give slow pages time to settle
             if settings.CACHED_ACTION_DELAY_SECONDS > 0:
                 await asyncio.sleep(settings.CACHED_ACTION_DELAY_SECONDS)
@@ -278,18 +440,21 @@ class ScriptSkyvernPage(SkyvernPage):
                         await self._ensure_download_to_complete(
                             download_dir=download_dir,
                             browser_session_id=context.browser_session_id,
+                            attempt_started_at=attempt_started_at,
                         )
-                        files_after = list_files_in_directory(download_dir)
-                        if context.browser_session_id and context.organization_id:
-                            browser_session_downloaded_files = (
-                                await app.STORAGE.list_downloaded_files_in_browser_session(
-                                    organization_id=context.organization_id,
-                                    browser_session_id=context.browser_session_id,
-                                )
-                            )
-                            files_after = files_after + browser_session_downloaded_files
+                        files_after = (
+                            list_files_in_directory(download_dir, attempt_started_at=attempt_started_at)
+                            if local_files_before is not None
+                            else []
+                        )
+                        session_files_after = (
+                            await list_session_downloads() if session_files_before is not None else None
+                        )
+                        files_after += session_files_after or []
 
-                        new_file_paths = set(files_after) - set(files_before)
+                        new_file_paths = set(files_after) - set(
+                            (local_files_before or []) + (session_files_before or [])
+                        )
                         if new_file_paths:
                             download_triggered = True
                             downloaded_files = [os.path.basename(fp) for fp in new_file_paths]
@@ -298,26 +463,53 @@ class ScriptSkyvernPage(SkyvernPage):
                                 downloaded_files=downloaded_files,
                                 workflow_run_id=context.workflow_run_id,
                             )
-                        else:
+                        elif session_files_after is not None:
                             download_triggered = False
                 except Exception:
                     pass  # Don't block if download detection fails
 
-            self._record(call)
-            # Auto-create action after execution and store result
-            await self._create_action_and_result_after_execution(
-                action_type=action,
-                intention=prompt,
-                status=action_status,
-                kwargs=kwargs,
-                call_result=call.result,
-                call_error=call.error,
-                download_triggered=download_triggered,
-                downloaded_files=downloaded_files,
-            )
+            try:
+                self._record(call)
+                # Bind positional args to parameter names so subclass-specific fields
+                # (e.g. MoveAction.x/y, ScrollAction.scroll_x/scroll_y) are accessible
+                # by name in _create_action_and_result_after_execution. Copy to avoid
+                # mutating the caller's dict.
+                recording_kwargs = dict(kwargs)
+                try:
+                    bound = inspect.signature(fn).bind_partial(self, *args, **kwargs)
+                    for name, value in bound.arguments.items():
+                        if name in ("self", "kwargs"):
+                            continue
+                        recording_kwargs.setdefault(name, value)
+                except TypeError:
+                    if "selector" not in recording_kwargs and args:
+                        first_arg = args[0]
+                        if isinstance(first_arg, str):
+                            recording_kwargs["selector"] = first_arg
+                # Auto-create action after execution and store result
+                await self._create_action_and_result_after_execution(
+                    action_type=action,
+                    intention=prompt,
+                    status=action_status,
+                    kwargs=recording_kwargs,
+                    call_result=call.result,
+                    call_error=call.error,
+                    download_triggered=download_triggered,
+                    downloaded_files=downloaded_files,
+                    started_at=started_at,
+                    finished_at=finished_at,
+                )
 
-            # Auto-create screenshot artifact after execution
-            await self._create_screenshot_after_execution()
+                # Auto-create screenshot artifact after execution
+                await self._create_screenshot_after_execution()
+
+                # Auto-create HTML artifact after execution
+                await self._create_html_action_after_execution()
+            except Exception:
+                if not isinstance(call.error, ScriptTerminationException):
+                    raise
+                with contained_effect("script termination recording failure"):
+                    LOG.warning("Failed to record script termination", action_type=action)
 
     async def _update_action_reasoning(
         self,
@@ -352,7 +544,7 @@ class ScriptSkyvernPage(SkyvernPage):
             )
 
             # Call secondary LLM to generate reasoning
-            json_response = await app.SECONDARY_LLM_API_HANDLER(
+            json_response = await get_org_aware_secondary_llm_api_handler(default=app.SECONDARY_LLM_API_HANDLER)(
                 prompt=reasoning_prompt,
                 prompt_name="generate-action-reasoning",
                 organization_id=context.organization_id,
@@ -362,7 +554,7 @@ class ScriptSkyvernPage(SkyvernPage):
 
         except Exception:
             LOG.warning("Failed to generate action reasoning, using fallback", action_type=action_type)
-        await app.DATABASE.update_action_reasoning(
+        await app.DATABASE.workflow_params.update_action_reasoning(
             organization_id=organization_id,
             action_id=action_id,
             reasoning=reasoning,
@@ -379,6 +571,8 @@ class ScriptSkyvernPage(SkyvernPage):
         call_error: Exception | None = None,
         download_triggered: bool | None = None,
         downloaded_files: list[str] | None = None,
+        started_at: datetime | None = None,
+        finished_at: datetime | None = None,
     ) -> tuple[Action | None, list[ActionResult]]:
         """Create an action record and result in the database after execution if task_id and step_id are available.
 
@@ -404,9 +598,16 @@ class ScriptSkyvernPage(SkyvernPage):
             select_option = None
             response: str | None = kwargs.get("response")
             file_url = kwargs.get("file_url")
+
+            # Mask sensitive values (passwords, etc.) by checking if the
+            # input value matches any registered sensitive value on the context.
+            selector = kwargs.get("selector", "")
+            sensitive = context.sensitive_values if context else set()
+            is_sensitive = bool(call_result and str(call_result) in sensitive)
+
             if not response:
                 if action_type == ActionType.INPUT_TEXT:
-                    text = str(call_result)
+                    text = "••••••••" if is_sensitive else str(call_result)
                     response = text
                 elif action_type == ActionType.SELECT_OPTION:
                     option_value = str(call_result) or ""
@@ -415,7 +616,7 @@ class ScriptSkyvernPage(SkyvernPage):
                 elif action_type == ActionType.UPLOAD_FILE:
                     file_url = str(call_result)
 
-            action = Action(
+            common_fields: dict[str, Any] = dict(
                 element_id="",
                 action_type=action_type,
                 status=status,
@@ -434,38 +635,87 @@ class ScriptSkyvernPage(SkyvernPage):
                 download=download_triggered,
                 download_triggered=download_triggered,
                 downloaded_files=downloaded_files,
+                started_at=started_at,
+                finished_at=finished_at,
                 created_by="script",
             )
-            data_extraction_goal = None
-            data_extraction_schema = None
+            data_extraction_goal: str | None = None
+            data_extraction_schema: dict[str, Any] | list | str | None = None
             if action_type == ActionType.EXTRACT:
+                # ExtractAction is special-cased because the script kwargs use
+                # `prompt`/`schema` while the subclass fields are
+                # `data_extraction_goal`/`data_extraction_schema`.
                 data_extraction_goal = kwargs.get("prompt")
                 data_extraction_schema = kwargs.get("schema")
-                action = ExtractAction(
-                    element_id="",
-                    action_type=action_type,
-                    status=status,
-                    organization_id=context.organization_id,
-                    workflow_run_id=context.workflow_run_id,
-                    task_id=context.task_id,
-                    step_id=context.step_id,
-                    step_order=0,
-                    action_order=context.action_order,
-                    intention=intention,
+                action: Action = ExtractAction(
+                    **common_fields,
                     data_extraction_goal=data_extraction_goal,
                     data_extraction_schema=data_extraction_schema,
-                    option=select_option,
-                    response=response,
-                    created_by="script",
                 )
+            elif action_type == ActionType.TERMINATE and isinstance(call_error, ScriptTerminationException):
+                action = TerminateAction(
+                    **common_fields,
+                    errors=call_error.user_defined_errors or [],
+                    reasoning=str(call_error),
+                )
+            else:
+                subclass = ACTION_TYPE_TO_CLASS.get(action_type, Action)
+                subclass_extra_fields = {
+                    name: kwargs[name] for name in subclass.model_fields if name in kwargs and name not in common_fields
+                }
+                # Drop None values so subclasses with stricter types (e.g.
+                # ClickAction.download: bool = False) can fall back to their
+                # defaults instead of raising ValidationError on None.
+                subclass_fields = {
+                    **{k: v for k, v in common_fields.items() if v is not None},
+                    **subclass_extra_fields,
+                }
+                try:
+                    action = subclass(**subclass_fields)
+                except pydantic.ValidationError as exc:
+                    LOG.warning(
+                        "Failed to instantiate action subclass, falling back to base Action",
+                        action_type=action_type,
+                        subclass=subclass.__name__,
+                        errors=exc.errors(),
+                    )
+                    action = Action(**common_fields)
 
-            created_action = await app.DATABASE.create_action(action)
-            # Skip LLM reasoning in script mode — use static string instead
-            if context and context.script_mode:
-                await app.DATABASE.update_action_reasoning(
+            created_action = await app.DATABASE.workflow_params.create_action(
+                skyvern_context.action_for_multi_field_totp_persistence(
+                    action, app.WORKFLOW_CONTEXT_MANAGER.get_one_time_codes_for_run(action.workflow_run_id)
+                )
+            )
+            # Skip LLM reasoning in script mode — use static string instead.
+            # Build a descriptive label from the selector for the timeline.
+            if action_type == ActionType.TERMINATE and isinstance(call_error, ScriptTerminationException):
+                pass  # Keep the scrubbed termination reason recorded with the action.
+            elif context and context.script_mode:
+                label = intention[:80] if intention else ""
+                if not label and selector:
+                    # Extract a human-readable name from the selector
+
+                    name_match = re.search(r'name="([^"]+)"', selector)
+                    id_match = re.search(r'id="([^"]+)"', selector) if not name_match else None
+                    auto_match = (
+                        re.search(r'data-automation-id="([^"]+)"', selector)
+                        if not name_match and not id_match
+                        else None
+                    )
+                    match = name_match or id_match or auto_match
+                    if match:
+                        raw = match.group(1)
+                        # Convert camelCase/kebab-case to readable: "legalName--firstName" → "First Name"
+                        readable = re.sub(r"[-_]+", " ", raw).strip()
+                        readable = re.sub(r"([a-z])([A-Z])", r"\1 \2", readable).title()
+                        label = readable
+                    else:
+                        label = selector[:60]
+                reasoning = f"Script execution: {label}" if label else "Script execution"
+                await app.DATABASE.workflow_params.update_action_reasoning(
                     organization_id=str(context.organization_id),
                     action_id=str(created_action.action_id),
-                    reasoning=f"Script execution: {intention[:80]}",
+                    reasoning=reasoning,
                 )
             else:
                 asyncio.create_task(
@@ -527,23 +777,126 @@ class ScriptSkyvernPage(SkyvernPage):
             screenshot = await browser_state.take_post_action_screenshot(scrolling_number=0)
 
             if screenshot:
-                # Create a minimal Step object for artifact creation
-                step = await app.DATABASE.get_step(
+                step = await app.DATABASE.tasks.get_step(
                     context.step_id,
                     organization_id=context.organization_id,
                 )
                 if not step:
                     return
 
-                await app.ARTIFACT_MANAGER.create_artifact(
+                app.ARTIFACT_MANAGER.accumulate_screenshot_to_step_archive(
                     step=step,
+                    screenshots=[screenshot],
                     artifact_type=ArtifactType.SCREENSHOT_ACTION,
-                    data=screenshot,
+                    workflow_run_id=context.workflow_run_id,
+                    workflow_run_block_id=context.workflow_run_block_id,
+                    run_id=context.run_id,
                 )
 
         except Exception:
-            # If screenshot creation fails, don't block execution
-            pass
+            ctx = skyvern_context.current()
+            LOG.warning(
+                "Failed to create screenshot after action",
+                step_id=ctx.step_id if ctx else None,
+                exc_info=True,
+            )
+
+    async def capture_action_screenshot(self) -> None:
+        """Persist a SCREENSHOT_ACTION of the current page as timeline-visible evidence.
+
+        Same persistence path as the per-action hook, callable on demand so a script can
+        record a screenshot at a specific moment (e.g. a confirmed submission). The run
+        timeline renders SCREENSHOT_ACTION / SCREENSHOT_LLM only, never SCREENSHOT_FINAL.
+        """
+        await self._create_screenshot_after_execution()
+
+    @classmethod
+    async def _create_html_action_after_execution(cls) -> None:
+        """Create an HTML_ACTION artifact after action execution.
+
+        Mirrors Agent.record_artifacts_after_action() so that cached script runs
+        produce the same HTML artifacts that customers consume via the
+        /runs/{run_id}/artifacts API.
+        """
+        try:
+            context = skyvern_context.ensure_context()
+            if not context or not context.task_id or not context.step_id:
+                return
+
+            browser_state = await cls._get_browser_state()
+            if not browser_state:
+                return
+
+            working_page = await browser_state.get_working_page()
+            if not working_page:
+                return
+
+            skyvern_frame = await SkyvernFrame.create_instance(
+                frame=working_page,
+                engine_selection=browser_state.engine_selection,
+            )
+            html = await skyvern_frame.get_content()
+
+            if html:
+                step = await app.DATABASE.tasks.get_step(
+                    context.step_id,
+                    organization_id=context.organization_id,
+                )
+                if not step:
+                    return
+
+                html_bytes = html.encode("utf-8")
+                app.ARTIFACT_MANAGER.accumulate_action_html_to_archive(
+                    step=step,
+                    html_action=html_bytes,
+                    workflow_run_id=context.workflow_run_id,
+                    workflow_run_block_id=context.workflow_run_block_id,
+                    run_id=context.run_id,
+                )
+
+        except Exception:
+            LOG.warning("Failed to create HTML artifact after action", exc_info=True)
+
+    @classmethod
+    async def _create_final_screenshot(cls) -> None:
+        """Create a SCREENSHOT_FINAL artifact at block completion.
+
+        Mirrors the final screenshot in Agent.send_task_response() so that cached
+        script runs produce the same end-of-block screenshot.
+        """
+        try:
+            context = skyvern_context.ensure_context()
+            if not context or not context.task_id or not context.step_id:
+                return
+
+            browser_state = await cls._get_browser_state()
+            if not browser_state:
+                return
+
+            if await browser_state.get_working_page() is None:
+                return
+
+            screenshot = await browser_state.take_fullpage_screenshot()
+
+            if screenshot:
+                step = await app.DATABASE.tasks.get_step(
+                    context.step_id,
+                    organization_id=context.organization_id,
+                )
+                if not step:
+                    return
+
+                app.ARTIFACT_MANAGER.accumulate_screenshot_to_step_archive(
+                    step=step,
+                    screenshots=[screenshot],
+                    artifact_type=ArtifactType.SCREENSHOT_FINAL,
+                    workflow_run_id=context.workflow_run_id,
+                    workflow_run_block_id=context.workflow_run_block_id,
+                    run_id=context.run_id,
+                )
+
+        except Exception:
+            LOG.warning("Failed to create final screenshot", exc_info=True)
 
     async def _wait_for_page_ready_before_action(self) -> None:
         """
@@ -562,7 +915,10 @@ class ScriptSkyvernPage(SkyvernPage):
             if not self.page:
                 return
 
-            skyvern_frame = await SkyvernFrame.create_instance(frame=self.page)
+            skyvern_frame = await SkyvernFrame.create_instance(
+                frame=self.page,
+                engine_selection=self.engine_selection,
+            )
             await skyvern_frame.wait_for_page_ready(
                 network_idle_timeout_ms=settings.PAGE_READY_NETWORK_IDLE_TIMEOUT_MS,
                 loading_indicator_timeout_ms=settings.PAGE_READY_LOADING_INDICATOR_TIMEOUT_MS,
@@ -593,7 +949,10 @@ class ScriptSkyvernPage(SkyvernPage):
 
             # Inject domUtils.js and build the element tree to set unique_id attrs.
             # Use a short timeout since this is best-effort; we don't want to hang for 60s.
-            skyvern_frame = await SkyvernFrame.create_instance(frame=self.page)
+            skyvern_frame = await SkyvernFrame.create_instance(
+                frame=self.page,
+                engine_selection=self.engine_selection,
+            )
             await skyvern_frame.build_tree_from_body(
                 frame_name="main.frame",
                 frame_index=0,
@@ -626,23 +985,44 @@ class ScriptSkyvernPage(SkyvernPage):
             if is_totp_value:
                 value = generate_totp_value(context.workflow_run_id, original_value)
             elif (totp_identifier or totp_url) and organization_id:
-                # Try credential TOTP first (higher priority than webhook/totp_identifier)
-                credential_totp = try_generate_totp_from_credential(workflow_run_id)
-                if credential_totp:
-                    value = credential_totp.value
-                else:
-                    totp_value = await poll_otp_value(
-                        organization_id=organization_id,
-                        task_id=task_id,
-                        workflow_run_id=workflow_run_id,
-                        totp_verification_url=totp_url,
-                        totp_identifier=totp_identifier,
-                    )
-                    if totp_value:
-                        # use the totp verification code
-                        value = totp_value.value
+                # Render Jinja templates (e.g. "{{identifier}}") to actual parameter values
+                if totp_identifier:
+                    totp_identifier = render_template(totp_identifier)
+                if totp_url:
+                    totp_url = render_template(totp_url)
+                totp_value = await poll_otp_value(
+                    organization_id=organization_id,
+                    task_id=task_id,
+                    workflow_run_id=workflow_run_id,
+                    otp_request_id=context.otp_request_id,
+                    totp_verification_url=totp_url,
+                    totp_identifier=totp_identifier,
+                    expected_otp_type=OTPType.TOTP,
+                )
+                if totp_value:
+                    # use the totp verification code
+                    value = totp_value.value
+                    context.register_secret_value(value)
+                    _register_runtime_otp_value_best_effort(workflow_run_id, value)
 
         return value
+
+    def _is_secret_reference(self, value: str) -> bool:
+        context = skyvern_context.current()
+        if context is None or not context.workflow_run_id:
+            return False
+        workflow_run_context = app.WORKFLOW_CONTEXT_MANAGER.get_workflow_run_context(context.workflow_run_id)
+        return bool(workflow_run_context and workflow_run_context.get_original_secret_value_or_none(value) is not None)
+
+    def _mask_secrets_enabled(self) -> bool:
+        context = skyvern_context.current()
+        return context is not None and app.WORKFLOW_CONTEXT_MANAGER.mask_secrets_enabled_for_run(
+            context.workflow_run_id
+        )
+
+    def _is_card_secret_reference(self, value: str) -> bool:
+        context = skyvern_context.current()
+        return context is not None and app.WORKFLOW_CONTEXT_MANAGER.is_card_secret_text(context.workflow_run_id, value)
 
     # Class-level cache for TOTP codes to ensure all digits in a sequence use the same code
     # Key: (workflow_run_id, credential_key), Value: totp_code
@@ -729,9 +1109,18 @@ class ScriptSkyvernPage(SkyvernPage):
                             totp_secret = workflow_run_context.get_original_secret_value_or_none(totp_secret_key)
                             if totp_secret:
                                 try:
-                                    totp_code = pyotp.TOTP(totp_secret).now()
+                                    totp_code = generate_totp_code(totp_secret)
                                     # Cache the code for subsequent digit requests in this sequence
                                     self._totp_sequence_cache[cache_key] = totp_code
+                                    try:
+                                        workflow_run_context.register_runtime_otp_value(totp_code)
+                                    except Exception:
+                                        LOG.debug(
+                                            "Failed to register runtime TOTP for redaction",
+                                            workflow_run_id=workflow_run_id,
+                                            credential_key=key,
+                                            exc_info=True,
+                                        )
                                     LOG.info(
                                         "Generated fresh TOTP and cached for sequence",
                                         field_name=field_name,
@@ -753,7 +1142,7 @@ class ScriptSkyvernPage(SkyvernPage):
 
         # Return the specific digit
         if digit_index < len(totp_code):
-            return totp_code[digit_index]
+            return ResolvedSensitiveValue(totp_code[digit_index])
         LOG.warning(
             "TOTP digit index out of range",
             field_name=field_name,
@@ -762,64 +1151,45 @@ class ScriptSkyvernPage(SkyvernPage):
         )
         return ""
 
-    async def _auto_solve_captchas(self) -> bool:
-        """Proactively detect and solve captchas after page load.
-        Returns True if a captcha was detected and solved."""
-        context = skyvern_context.current()
-        is_script = context and context.script_mode
-        try:
-            from cloud.webeye.utils.captcha import cloudflare_detect_and_wait_for_resolve
-
-            # Wait for CapMonster extension to inject its addon div into the DOM.
-            # The extension needs a moment after page load to detect any Turnstile
-            # widget and inject its overlay. We use wait_for with a short timeout
-            # so non-captcha pages only add ~5s latency (acceptable since code mode
-            # saves minutes vs agent mode).
-            capmonster_div = self.page.locator('div[class~="cm-addon-turnstile"]')
-            try:
-                await capmonster_div.wait_for(state="attached", timeout=5_000)
-            except Exception:
-                # No CapMonster div appeared — no Cloudflare captcha on this page
-                return False
-
-            if is_script:
-                print("  🔓 Cloudflare captcha detected, solving...")
-
-            detected, solved = await cloudflare_detect_and_wait_for_resolve(self.page, timeout=90)
-            if detected and is_script:
-                print(f"  {'✓' if solved else '✗'} Cloudflare captcha {'solved' if solved else 'not solved'}")
-            return detected and solved
-        except ImportError:
-            # cloud module not available (open source)
-            return False
-        except Exception:
-            LOG.warning("Auto captcha solve failed", exc_info=True)
-            return False
-
     async def goto(self, url: str, **kwargs: Any) -> None:
         url = render_template(url)
-        url = prepend_scheme_and_validate_url(url)
+        url = await asyncio.to_thread(validate_fetch_url, url)
 
         # Print navigation in script mode
         context = skyvern_context.current()
         is_script_mode = context and context.script_mode
         if is_script_mode:
-            print(f"🌐 Navigating to: {url}")
+            LOG.debug("Navigating to URL", url=url)
 
         timeout = kwargs.pop("timeout", settings.BROWSER_LOADING_TIMEOUT_MS)
         max_retries = kwargs.pop("max_retries", NAVIGATION_MAX_RETRY_TIME)
 
         # Retry logic matching agent mode (real_browser_state.navigate_to_url)
         last_error: Exception | None = None
+        _get_scraped_page(self)._browser_state.begin_navigation()
         for attempt in range(max_retries):
+            # The URL check and the retry backoff both await, and a loss latched meanwhile must not reach a dispatch.
+            connection_loss = get_browser_connection_loss(_get_scraped_page(self)._browser_state)
+            if connection_loss is not None:
+                last_error = last_error or MissingBrowserState(
+                    workflow_run_id=context.workflow_run_id if context else None,
+                    diagnostic=connection_loss,
+                    detected_at=datetime.now(UTC),
+                    failure_reason=BROWSER_CONNECTION_LOST_ERROR_CODE,
+                )
+                break
             try:
                 await self.page.goto(url, timeout=timeout, **kwargs)
+                await _get_scraped_page(self)._browser_state.record_navigation_result(None, url=url)
                 if is_script_mode:
-                    print("  ✓ Page loaded")
+                    LOG.debug("Page loaded")
                 return
             except Exception as e:
                 last_error = e
-                if attempt >= max_retries - 1:
+                if (
+                    attempt >= max_retries - 1
+                    or get_browser_connection_loss(_get_scraped_page(self)._browser_state) is not None
+                ):
                     break
                 LOG.warning(
                     "Navigation attempt failed, retrying",
@@ -832,7 +1202,70 @@ class ScriptSkyvernPage(SkyvernPage):
 
         if last_error is None:
             raise RuntimeError("Navigation failed but no error was captured")
+        await _get_scraped_page(self)._browser_state.record_navigation_result(last_error)
         raise last_error
+
+    async def magic_link(
+        self,
+        totp_identifier: str | None = None,
+        totp_url: str | None = None,
+    ) -> None:
+        """Poll for an emailed sign-in link and open it on this page.
+
+        The polled URL is never passed through ``render_template``: it is single-use, opaque, and
+        may contain sequences the renderer would treat as markup.
+        """
+        context = skyvern_context.current()
+        organization_id = context.organization_id if context else None
+        if not organization_id:
+            raise RuntimeError("A sign-in link is unavailable: no organization is associated with this run.")
+
+        if totp_identifier:
+            totp_identifier = render_template(totp_identifier)
+        if totp_url:
+            totp_url = render_template(totp_url)
+        if not totp_identifier and not totp_url:
+            raise RuntimeError("A sign-in link is unavailable: this step has no email/SMS identifier to receive it on.")
+
+        task = (
+            await app.DATABASE.tasks.get_task(context.task_id, organization_id=organization_id)
+            if context and context.task_id
+            else None
+        )
+        task_url = task.url if task else None
+
+        polled = await poll_otp_value(
+            organization_id=organization_id,
+            task_id=context.task_id if context else None,
+            workflow_run_id=context.workflow_run_id if context else None,
+            otp_request_id=context.otp_request_id if context else None,
+            totp_verification_url=totp_url,
+            totp_identifier=totp_identifier,
+            created_after=naive_utc_now() - MAGIC_LINK_ANCHOR_GRACE,
+            expected_otp_type=OTPType.MAGIC_LINK,
+            task_url=task_url,
+        )
+        if polled is None:
+            raise RuntimeError("A sign-in link could not be retrieved for this step.")
+        # A configured webhook answers without honouring expected_otp_type, so a one-time code can
+        # come back here; navigating to it would report a confusing blocked-destination instead.
+        if polled.get_otp_type() is not OTPType.MAGIC_LINK:
+            raise RuntimeError(
+                f"Expected a sign-in link but this step received {polled.get_otp_type().value}. "
+                "Use the one-time code verb for this site instead of magic_link."
+            )
+
+        await navigate_with_retry(
+            navigate=lambda strategy: self.page.goto(
+                polled.value, timeout=settings.BROWSER_LOADING_TIMEOUT_MS, wait_until=strategy
+            ),
+            url=polled.value,
+            retry_times=NAVIGATION_MAX_RETRY_TIME,
+            settle=default_navigation_settle,
+            log_url=redact_url_secrets(polled.value),
+            stop_retrying=lambda: get_browser_connection_loss(_get_scraped_page(self)._browser_state) is not None,
+            browser_context=getattr(self.page, "context", None),
+        )
 
     @action_wrap(ActionType.SOLVE_CAPTCHA)
     async def solve_captcha(
@@ -840,12 +1273,20 @@ class ScriptSkyvernPage(SkyvernPage):
     ) -> None:
         context = skyvern_context.current()
         if not context or not context.organization_id or not context.task_id or not context.step_id:
-            # Fallback: solve directly without DB context
-            await self._auto_solve_captchas()
+            # Fallback: solve directly without DB context. Arm the vendor solver lifecycle around the
+            # solve so a factory-created (solver-off) session is armed on this path too.
+            with app.AGENT_FUNCTION.challenge_solve_recording(
+                "cached_script",
+                page=self.page,
+                organization_id=context.organization_id if context else None,
+                workflow_run_id=context.workflow_run_id if context else None,
+            ) as record:
+                async with app.AGENT_FUNCTION.captcha_solver_lifecycle_scope(self.page):
+                    record.extension_solved = await app.AGENT_FUNCTION.auto_solve_captchas(self.page)
             return None
 
-        task = await app.DATABASE.get_task(context.task_id, context.organization_id)
-        step = await app.DATABASE.get_step(context.step_id, context.organization_id)
+        task = await app.DATABASE.tasks.get_task(context.task_id, context.organization_id)
+        step = await app.DATABASE.tasks.get_step(context.step_id, context.organization_id)
         if task and step:
             solve_captcha_handler = ActionHandler._handled_action_types[ActionType.SOLVE_CAPTCHA]
             action = SolveCaptchaAction(
@@ -853,7 +1294,12 @@ class ScriptSkyvernPage(SkyvernPage):
                 task_id=context.task_id,
                 step_id=context.step_id,
             )
-            await solve_captcha_handler(action, self.page, self.scraped_page, task, step)
+            # The v1 handler records the call after its own fast-fail guards; this names the cached script as client.
+            client = calling_solve_client.set("cached_script")
+            try:
+                await solve_captcha_handler(action, self.page, self.scraped_page, task, step)
+            finally:
+                calling_solve_client.reset(client)
         else:
             await asyncio.sleep(30)
 
@@ -875,17 +1321,27 @@ class ScriptSkyvernPage(SkyvernPage):
             return
         if context.skip_complete_verification:
             if context.script_mode:
-                print("  ⏭ Skipping complete() verification (--no-verify)")
+                LOG.debug("Skipping complete() verification (--no-verify)")
             return
-        task = await app.DATABASE.get_task(context.task_id, context.organization_id)
-        step = await app.DATABASE.get_step(context.step_id, context.organization_id)
+
+        # In script mode, add a settle delay before verification. Scripts execute
+        # actions sequentially with no pause — page.complete() fires immediately
+        # after the last click/fill. The page may still be mid-redirect or
+        # rendering the post-action state. In agent mode, the step loop naturally
+        # introduces 5-15 seconds of latency (re-scrape + LLM processing) which
+        # gives the page time to settle. This delay bridges that gap.
+        if (context.code_version or 0) >= 2:
+            await asyncio.sleep(3)
+
+        task = await app.DATABASE.tasks.get_task(context.task_id, context.organization_id)
+        step = await app.DATABASE.tasks.get_step(context.step_id, context.organization_id)
         if task and step:
             # CRITICAL: Update step.output with actions_and_results BEFORE validation
             # This ensures complete_verify() can access action history (including download info)
             # when checking if the goal was achieved
             await self._update_step_output_before_complete(context)
             # Refresh step to get updated output for validation
-            step = await app.DATABASE.get_step(context.step_id, context.organization_id)
+            step = await app.DATABASE.tasks.get_step(context.step_id, context.organization_id)
             if not step:
                 return
 
@@ -895,11 +1351,50 @@ class ScriptSkyvernPage(SkyvernPage):
                 step_id=context.step_id,
                 step_order=step.order,
                 action_order=context.action_order,
+                # Static (pinned) scripts verify page state themselves —
+                # skip LLM verification which can reject valid completions
+                # (e.g. sign-in page with pending email verification).
+                # AI-generated cached scripts still get LLM verification.
+                verified=bool(context.is_static_script),
             )
             # result = await ActionHandler.handle_action(self.scraped_page, task, step, self.page, action)
             result = await handle_complete_action(action, self.page, self.scraped_page, task, step)
             if result and result[-1].success is False:
-                raise ScriptTerminationException(result[-1].exception_message)
+                # Coerce empty/None messages so downstream str(e) is meaningful.
+                msg = result[-1].exception_message or "complete-verify rejected without a message"
+                raise IllegitCompleteScriptTermination(msg)
+
+        # Capture final full-page screenshot at block completion
+        await self._create_final_screenshot()
+
+    @action_wrap(ActionType.TERMINATE)
+    async def terminate(self, errors: list[str], **kwargs: Any) -> None:
+        reasoning, _ = _redact_termination_payload("; ".join(errors))
+        msg = "Terminate called" + (": " + reasoning if errors else "")
+        user_defined_errors: list[UserDefinedError] | None = None
+        context = skyvern_context.current()
+        if context and context.organization_id and context.workflow_run_id and context.task_id and context.step_id:
+            try:
+                task = await app.DATABASE.tasks.get_task(context.task_id, context.organization_id)
+                step = await app.DATABASE.tasks.get_step(context.step_id, context.organization_id)
+                if task and step:
+                    action = TerminateAction(
+                        organization_id=context.organization_id,
+                        workflow_run_id=context.workflow_run_id,
+                        task_id=context.task_id,
+                        step_id=context.step_id,
+                        step_order=step.order,
+                        action_order=context.action_order,
+                        errors=[],
+                        reasoning=reasoning or None,
+                    )
+                    await handle_terminate_action(action, self.page, self.scraped_page, task, step)
+                    user_defined_errors, _ = filter_to_user_defined_codes(action.errors, task.error_code_mapping)
+            except Exception as exc:  # noqa: BLE001 - Termination must survive classifier failures without logging secrets.
+                LOG.warning("Failed to classify script termination", error_type=type(exc).__name__)
+
+        msg, user_defined_errors = _redact_termination_payload(msg, user_defined_errors)
+        raise ScriptTerminationException(msg, user_defined_errors=user_defined_errors)
 
     async def _update_step_output_before_complete(self, context: skyvern_context.SkyvernContext) -> None:
         """Update step.output with actions_and_results before complete validation.
@@ -930,11 +1425,12 @@ class ScriptSkyvernPage(SkyvernPage):
             errors=errors,
         )
 
-        await app.DATABASE.update_step(
+        await app.DATABASE.tasks.update_step(
             step_id=context.step_id,
             task_id=context.task_id,
             organization_id=context.organization_id,
             output=step_output,
+            write_authority_for_run=run_write_authority,
         )
         LOG.info(
             "Updated step output with cached actions before complete validation",

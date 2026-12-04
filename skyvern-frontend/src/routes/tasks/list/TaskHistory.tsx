@@ -2,14 +2,7 @@ import { getClient } from "@/api/AxiosClient";
 import { Status, TaskApiResponse } from "@/api/types";
 import { StatusBadge } from "@/components/StatusBadge";
 import { StatusFilterDropdown } from "@/components/StatusFilterDropdown";
-import {
-  Pagination,
-  PaginationContent,
-  PaginationItem,
-  PaginationLink,
-  PaginationNext,
-  PaginationPrevious,
-} from "@/components/ui/pagination";
+import { SimplePagination } from "@/components/ui/pagination";
 import {
   Table,
   TableBody,
@@ -19,16 +12,24 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useCredentialGetter } from "@/hooks/useCredentialGetter";
+import { useWorkflowTaggingEnabled } from "@/hooks/useWorkflowTaggingEnabled";
+import { TagChipList } from "@/routes/workflows/components/tagging/TagChipList";
+import { useTagKeysQuery } from "@/routes/workflows/hooks/useTagKeysQuery";
+import { useTagValuesQuery } from "@/routes/workflows/hooks/useTagValuesQuery";
 import { basicLocalTimeFormat, basicTimeFormat } from "@/util/timeFormat";
-import { cn } from "@/util/utils";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { TaskActions } from "./TaskActions";
 import { TaskListSkeletonRows } from "./TaskListSkeletonRows";
 import { Button } from "@/components/ui/button";
 import { DownloadIcon } from "@radix-ui/react-icons";
 import { downloadBlob } from "@/util/downloadBlob";
+import { useRunTagsBatchQuery } from "../hooks/useRunTagsBatchQuery";
+
+const EMPTY_LABEL_SUGGESTIONS: Array<string> = [];
+
+const PAGE_SIZE = 10;
 
 function TaskHistory() {
   const credentialGetter = useCredentialGetter();
@@ -36,6 +37,7 @@ function TaskHistory() {
   const page = searchParams.get("page") ? Number(searchParams.get("page")) : 1;
   const navigate = useNavigate();
   const [statusFilters, setStatusFilters] = useState<Array<Status>>([]);
+  const taggingEnabled = useWorkflowTaggingEnabled();
 
   const {
     data: tasks,
@@ -49,6 +51,7 @@ function TaskHistory() {
 
       const params = new URLSearchParams();
       params.append("page", String(page));
+      params.append("page_size", String(PAGE_SIZE));
       statusFilters.forEach((status) => {
         params.append("task_status", status);
       });
@@ -61,6 +64,31 @@ function TaskHistory() {
         .then((response) => response.data);
     },
   });
+
+  const workflowRunIds = useMemo(
+    () =>
+      (tasks ?? [])
+        .map((task) => task.workflow_run_id)
+        .filter((id): id is string => Boolean(id)),
+    [tasks],
+  );
+  const { data: runTagsMap = {} } = useRunTagsBatchQuery(workflowRunIds, {
+    enabled: taggingEnabled,
+  });
+  const { data: tagKeys = [] } = useTagKeysQuery({ enabled: taggingEnabled });
+  const tagDescriptions = useMemo(
+    () =>
+      new Map(
+        tagKeys.map((tagKey): [string, string | null] => [
+          tagKey.key,
+          tagKey.description,
+        ]),
+      ),
+    [tagKeys],
+  );
+  const { data: tagColors } = useTagValuesQuery({ enabled: taggingEnabled });
+  const visibleTasks = tasks ?? [];
+  const showRowsPending = isPending;
 
   if (isError) {
     return <div>Error: {error?.message}</div>;
@@ -83,7 +111,7 @@ function TaskHistory() {
       return; // should never happen
     }
     const data = ["id,url,status,created,failure_reason"];
-    tasks.forEach((task) => {
+    visibleTasks.forEach((task) => {
       const row = [
         task.task_id,
         task.request.url,
@@ -106,12 +134,19 @@ function TaskHistory() {
 
   return (
     <div className="space-y-4">
-      <header className="flex items-center justify-between">
+      <header className="flex flex-wrap items-center justify-between gap-y-2">
         <h1 className="text-2xl">Task Runs</h1>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <StatusFilterDropdown
             values={statusFilters}
-            onChange={setStatusFilters}
+            onChange={(values) => {
+              setStatusFilters(values);
+              if (page !== 1) {
+                const params = new URLSearchParams(searchParams);
+                params.set("page", "1");
+                setSearchParams(params, { replace: true });
+              }
+            }}
           />
           <Button variant="secondary" onClick={handleExport}>
             <DownloadIcon className="mr-2" />
@@ -131,21 +166,38 @@ function TaskHistory() {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {isPending ? (
+            {showRowsPending ? (
               <TaskListSkeletonRows />
-            ) : tasks?.length === 0 ? (
+            ) : visibleTasks.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={5}>No tasks found</TableCell>
               </TableRow>
             ) : (
-              tasks?.map((task) => {
+              visibleTasks.map((task) => {
+                const workflowRunId = task.workflow_run_id;
+                const runTags = workflowRunId
+                  ? runTagsMap[workflowRunId]
+                  : undefined;
                 return (
                   <TableRow key={task.task_id}>
                     <TableCell
                       className="w-1/4 cursor-pointer"
                       onClick={(event) => handleNavigate(event, task.task_id)}
                     >
-                      {task.task_id}
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="min-w-0 truncate">{task.task_id}</span>
+                        {taggingEnabled && runTags && runTags.length > 0 ? (
+                          <TagChipList
+                            tags={runTags}
+                            descriptions={tagDescriptions}
+                            colors={tagColors}
+                            maxVisible={2}
+                            hideSystemTags
+                            compact
+                            className="shrink-0"
+                          />
+                        ) : null}
+                      </div>
                     </TableCell>
                     <TableCell
                       className="w-1/4 max-w-64 cursor-pointer overflow-hidden overflow-ellipsis whitespace-nowrap"
@@ -167,7 +219,13 @@ function TaskHistory() {
                       {basicLocalTimeFormat(task.created_at)}
                     </TableCell>
                     <TableCell className="w-1/12">
-                      <TaskActions task={task} />
+                      <TaskActions
+                        task={task}
+                        taggingEnabled={taggingEnabled}
+                        tagKeys={tagKeys}
+                        labelSuggestions={EMPTY_LABEL_SUGGESTIONS}
+                        currentTags={runTags}
+                      />
                     </TableCell>
                   </TableRow>
                 );
@@ -175,35 +233,16 @@ function TaskHistory() {
             )}
           </TableBody>
         </Table>
-        <Pagination className="pt-2">
-          <PaginationContent>
-            <PaginationItem>
-              <PaginationPrevious
-                className={cn({ "cursor-not-allowed": page === 1 })}
-                onClick={() => {
-                  if (page === 1) {
-                    return;
-                  }
-                  const params = new URLSearchParams();
-                  params.set("page", String(Math.max(1, page - 1)));
-                  setSearchParams(params, { replace: true });
-                }}
-              />
-            </PaginationItem>
-            <PaginationItem>
-              <PaginationLink>{page}</PaginationLink>
-            </PaginationItem>
-            <PaginationItem>
-              <PaginationNext
-                onClick={() => {
-                  const params = new URLSearchParams();
-                  params.set("page", String(page + 1));
-                  setSearchParams(params, { replace: true });
-                }}
-              />
-            </PaginationItem>
-          </PaginationContent>
-        </Pagination>
+        <SimplePagination
+          className="pt-2"
+          page={page}
+          hasNext={(tasks?.length ?? 0) >= PAGE_SIZE}
+          onPageChange={(nextPage) => {
+            const params = new URLSearchParams();
+            params.set("page", String(nextPage));
+            setSearchParams(params, { replace: true });
+          }}
+        />
       </div>
     </div>
   );

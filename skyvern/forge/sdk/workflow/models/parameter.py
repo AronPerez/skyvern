@@ -47,6 +47,15 @@ class ParameterType(StrEnum):
             ParameterType.AZURE_SECRET,
         ]
 
+    def is_login_credential(self) -> bool:
+        """Return True for credential types that carry login (username/password) data."""
+        return self in [
+            ParameterType.CREDENTIAL,
+            ParameterType.ONEPASSWORD,
+            ParameterType.AZURE_VAULT_CREDENTIAL,
+            ParameterType.BITWARDEN_LOGIN_CREDENTIAL,
+        ]
+
 
 class Parameter(BaseModel, abc.ABC):
     # TODO (kerem): Should we also have organization_id here?
@@ -60,6 +69,28 @@ class Parameter(BaseModel, abc.ABC):
     @classmethod
     def get_subclasses(cls) -> tuple[type["Parameter"], ...]:
         return tuple(cls.__subclasses__())
+
+
+# Sentinel aws_key for AWSSecretParameter stubs synthesized for custom-SMTP-only send email
+# blocks: the model requires the platform-sender parameters structurally, but the custom path
+# never reads them and they must never be registered for secret resolution.
+UNUSED_CUSTOM_SMTP_PLACEHOLDER_AWS_KEY = "UNUSED_CUSTOM_SMTP_PLACEHOLDER"
+
+# Parameter key -> AWS Secrets Manager key for the platform SMTP sender. The parameter keys
+# must match the ones the workflow editor declares, or synthesis would duplicate them.
+PLATFORM_SMTP_AWS_KEYS = {
+    "smtp_host": "SKYVERN_SMTP_HOST_AWS_SES",
+    "smtp_port": "SKYVERN_SMTP_PORT_AWS_SES",
+    "smtp_username": "SKYVERN_SMTP_USERNAME_SES",
+    "smtp_password": "SKYVERN_SMTP_PASSWORD_SES",
+}
+
+
+BITWARDEN_AWS_KEY_DEFAULTS = {
+    "bitwarden_client_id_aws_secret_key": "SKYVERN_BITWARDEN_CLIENT_ID",
+    "bitwarden_client_secret_aws_secret_key": "SKYVERN_BITWARDEN_CLIENT_SECRET",
+    "bitwarden_master_password_aws_secret_key": "SKYVERN_BITWARDEN_MASTER_PASSWORD",
+}
 
 
 class AWSSecretParameter(Parameter):
@@ -102,6 +133,7 @@ class BitwardenLoginCredentialParameter(Parameter):
     bitwarden_collection_id: str | None = None
     # bitwarden item id to request the login credential
     bitwarden_item_id: str | None = None
+    totp_identifier: str | None = None
 
     created_at: datetime
     modified_at: datetime
@@ -116,6 +148,10 @@ class CredentialParameter(Parameter):
     workflow_id: str
 
     credential_id: str
+    credential_ids: list[str] | None = None
+    selection_strategy: str | None = None
+    fallback_credential_ids: list[str] | None = None
+    fallback_trigger: str | None = None
 
     created_at: datetime
     modified_at: datetime
@@ -172,6 +208,11 @@ class OnePasswordCredentialParameter(Parameter):
     workflow_id: str
     vault_id: str
     item_id: str
+    # Item field id or label to treat as the TOTP secret, overriding 1Password's own field-type
+    # detection. Needed for items whose OTP is stored in a plain field (e.g. named "digits") rather
+    # than a native 1Password one-time-password field.
+    totp_field_name: str | None = None
+    totp_identifier: str | None = None
 
     created_at: datetime
     modified_at: datetime
@@ -220,16 +261,54 @@ class WorkflowParameterType(StrEnum):
                     return value
                 lower_case = str(value).lower()
                 if lower_case not in ["true", "false", "1", "0"]:
-                    raise InvalidWorkflowParameter(expected_parameter_type=self, value=str(value))
+                    raise InvalidWorkflowParameter(expected_parameter_type=self)
                 return lower_case in ["true", "1"]
             elif self == WorkflowParameterType.JSON:
+                if isinstance(value, (dict, list)):
+                    return value
                 return json.loads(value)
             elif self == WorkflowParameterType.FILE_URL:
                 return value
             elif self == WorkflowParameterType.CREDENTIAL_ID:
                 return value
         except Exception:
-            raise InvalidWorkflowParameter(expected_parameter_type=self, value=str(value))
+            raise InvalidWorkflowParameter(expected_parameter_type=self)
+
+    def convert_default_value(self, value: Any) -> str | int | float | bool | dict | list | None:
+        # A JSON default keeps its YAML shape: a string stays a string instead of being parsed.
+        return self.convert_value(json.dumps(value) if self == WorkflowParameterType.JSON else value)
+
+
+def is_sensitive_workflow_parameter(param: dict[str, Any] | Parameter) -> bool:
+    """Return True if a workflow parameter carries credential/secret data.
+
+    Accepts either a parameter dict (workflow-definition shape, used by the
+    script generator) or a typed ``Parameter`` object (loaded from DB tuples,
+    used by the reviewer). Single source of truth for sensitive-parameter
+    filtering across both paths — combines ``ParameterType.is_secret_or_credential``
+    with the ``workflow_parameter_type==credential_id`` sub-check.
+    """
+    if isinstance(param, dict):
+        ptype: Any = param.get("parameter_type")
+        sub: Any = param.get("workflow_parameter_type")
+    else:
+        ptype = getattr(param, "parameter_type", None)
+        sub = getattr(param, "workflow_parameter_type", None)
+
+    if ptype is not None:
+        try:
+            if ParameterType(ptype).is_secret_or_credential():
+                return True
+        except (ValueError, TypeError):
+            pass
+    if ptype == ParameterType.WORKFLOW.value or ptype == ParameterType.WORKFLOW:
+        if sub is not None:
+            try:
+                if WorkflowParameterType(sub).is_credential_type():
+                    return True
+            except (ValueError, TypeError):
+                pass
+    return False
 
 
 class WorkflowParameter(Parameter):

@@ -1,5 +1,10 @@
+import { RunEngine } from "@/api/types";
+import { useWorkflowTitleStore } from "@/store/WorkflowTitleStore";
+import { refuseMutationDuringYamlCommit } from "@/store/WorkflowYamlEditorStore";
 import { useReactFlow } from "@xyflow/react";
 import { useCallback } from "react";
+
+import { useWorkflowScopeReadOnly } from "./WorkflowScopeContext";
 
 type UseUpdateOptions = {
   id: string;
@@ -24,14 +29,25 @@ export function useUpdate<T extends Record<string, unknown>>({
   editable,
 }: UseUpdateOptions) {
   const { updateNodeData } = useReactFlow();
+  // Comparison/diff canvases mount read-only; no control may persist to the reviewed snapshot.
+  const readOnlyScope = useWorkflowScopeReadOnly();
 
   const update = useCallback(
-    (updates: Partial<T>) => {
-      if (!editable) return;
-
-      updateNodeData(id, updates);
+    (updates: Partial<T>, options?: { source: "workflow" }) => {
+      if (!editable || readOnlyScope || refuseMutationDuringYamlCommit())
+        return false;
+      if (options?.source !== "workflow")
+        useWorkflowTitleStore.getState().recordEmberGraphEdit();
+      // Only a pick in the engine dropdown marks skyvern-1.0 as a pin; a load carries the stored marker.
+      updateNodeData(
+        id,
+        "engine" in updates
+          ? { ...updates, enginePinned: updates.engine === RunEngine.SkyvernV1 }
+          : updates,
+      );
+      return true;
     },
-    [id, editable, updateNodeData],
+    [id, editable, readOnlyScope, updateNodeData],
   );
 
   return update;

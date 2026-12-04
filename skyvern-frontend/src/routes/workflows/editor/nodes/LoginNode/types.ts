@@ -4,6 +4,8 @@ import { RunEngine } from "@/api/types";
 import { debuggableWorkflowBlockTypes } from "@/routes/workflows/types/workflowTypes";
 
 export type LoginNodeData = NodeBaseData & {
+  completeVerification?: boolean;
+  skipSavedProfile?: boolean;
   url: string;
   navigationGoal: string;
   errorCodeMapping: string;
@@ -15,6 +17,7 @@ export type LoginNodeData = NodeBaseData & {
   disableCache: boolean;
   completeCriterion: string;
   terminateCriterion: string;
+  includeActionHistoryInVerification: boolean;
   engine: RunEngine | null;
 };
 
@@ -37,8 +40,10 @@ export const loginNodeDefaultData: LoginNodeData = {
   disableCache: false,
   completeCriterion: "",
   terminateCriterion: "",
-  engine: RunEngine.SkyvernV1,
+  includeActionHistoryInVerification: false,
+  engine: null,
   model: null,
+  ignoreWorkflowSystemPrompt: false,
 } as const;
 
 export function isLoginNode(node: Node): node is LoginNode {

@@ -12,11 +12,14 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { toast } from "@/components/ui/use-toast";
-import CloudContext from "@/store/CloudContext";
-import { Cross2Icon } from "@radix-ui/react-icons";
-import { useContext, useState } from "react";
+import { cn } from "@/util/utils";
+import { CodeIcon, Cross2Icon } from "@radix-ui/react-icons";
+import { useEffect, useRef, useState } from "react";
+import { BitwardenItemSelector } from "../../components/BitwardenItemSelector";
 import { CredentialParameterSourceSelector } from "../../components/CredentialParameterSourceSelector";
+import { OnePasswordItemSelector } from "../../components/OnePasswordItemSelector";
 import { SourceParameterKeySelector } from "../../components/SourceParameterKeySelector";
+import { useOnePasswordItemsQuery } from "../../hooks/useOnePasswordItemsQuery";
 import {
   WorkflowEditorParameterType,
   WorkflowParameterValueType,
@@ -28,16 +31,37 @@ import {
   parameterIsOnePasswordCredential,
   ParametersState,
   parameterIsAzureVaultCredential,
+  AUTO_GENERATED_CREDENTIAL_KEY_PATTERN,
 } from "../types";
+import { applySkyvernCredentialEdit } from "../utils";
 import { getDefaultValueForParameterType } from "../workflowEditorUtils";
 import { validateBitwardenLoginCredential } from "./util";
 import { HelpTooltip } from "@/components/HelpTooltip";
+import { useCustomCredentialServiceConfig } from "@/hooks/useCustomCredentialServiceConfig";
+import { getInvalidJsonMessage } from "@/util/jsonParseError";
+import {
+  CredentialDataType,
+  CredentialSource,
+  detectInitialBitwardenManualEntry,
+  detectInitialCredentialDataType,
+  detectInitialCredentialSource,
+  detectInitialParameterTypeSelection,
+  header,
+  ParameterTypeSelection,
+} from "./WorkflowParameterEditPanel.helpers";
+import { useSkyvernCredentialSourceAvailable } from "../../hooks/useSkyvernCredentialSourceAvailable";
+import {
+  RESERVED_PARAMETER_KEYS,
+  validateParameterKey,
+} from "../parameterEdits";
 
 type Props = {
   type: WorkflowEditorParameterType;
   onClose: () => void;
   onSave: (value: ParametersState[number]) => void;
   initialValues?: ParametersState[number];
+  /** The values are a placeholder the caller just created, so this is still an Add. */
+  isNew?: boolean;
 };
 
 const workflowParameterTypeOptions = [
@@ -50,124 +74,109 @@ const workflowParameterTypeOptions = [
   { label: "JSON", value: WorkflowParameterValueType.JSON },
 ];
 
-type CredentialDataType = "password" | "secret" | "creditCard";
-type CredentialSource = "bitwarden" | "skyvern" | "onepassword" | "azurevault";
-
-// When selecting from the Value Type dropdown, "credential" is a special value that triggers
-// credential-specific UI. This is separate from WorkflowParameterValueType which only includes
-// data types like string, integer, etc.
-type ParameterTypeSelection = WorkflowParameterValueType | "credential";
-
 // Determine available sources based on credential data type
 function getAvailableSourcesForDataType(
   dataType: CredentialDataType,
-  isCloud: boolean,
+  skyvernCredentialSourceAvailable: boolean,
+  hasCustomCredentialService: boolean,
 ): Array<{ value: CredentialSource; label: string }> {
+  const customOption = hasCustomCredentialService
+    ? [
+        {
+          value: "custom" as const,
+          label: "Custom Credential Service",
+        },
+      ]
+    : [];
+
   switch (dataType) {
     case "password":
       return [
-        ...(isCloud ? [{ value: "skyvern" as const, label: "Skyvern" }] : []),
+        ...(skyvernCredentialSourceAvailable
+          ? [{ value: "skyvern" as const, label: "Skyvern" }]
+          : []),
         { value: "bitwarden" as const, label: "Bitwarden" },
         { value: "onepassword" as const, label: "1Password" },
         { value: "azurevault" as const, label: "Azure Key Vault" },
+        ...customOption,
       ];
     case "secret":
       return [
-        ...(isCloud ? [{ value: "skyvern" as const, label: "Skyvern" }] : []),
+        ...(skyvernCredentialSourceAvailable
+          ? [{ value: "skyvern" as const, label: "Skyvern" }]
+          : []),
         { value: "bitwarden" as const, label: "Bitwarden" },
+        ...customOption,
       ];
     case "creditCard":
       return [
-        ...(isCloud ? [{ value: "skyvern" as const, label: "Skyvern" }] : []),
+        ...(skyvernCredentialSourceAvailable
+          ? [{ value: "skyvern" as const, label: "Skyvern" }]
+          : []),
         { value: "bitwarden" as const, label: "Bitwarden" },
         { value: "onepassword" as const, label: "1Password" },
+        ...customOption,
       ];
   }
 }
 
-function header(
-  type: WorkflowEditorParameterType,
-  isEdit: boolean,
-  isCredentialSelected: boolean,
-) {
-  const prefix = isEdit ? "Edit" : "Add";
-  if (type === "workflow" && !isEdit) {
-    // Unified add mode
-    return `${prefix} Parameter`;
-  }
-  if (type === "workflow") {
-    return `${prefix} Input Parameter`;
-  }
-  if (type === "credential" || (!isEdit && isCredentialSelected)) {
-    return `${prefix} Credential Parameter`;
-  }
-  return `${prefix} Context Parameter`;
+function BitwardenItemFieldHeader({
+  manualEntry,
+  onToggle,
+  tooltip,
+}: {
+  manualEntry: boolean;
+  onToggle: () => void;
+  tooltip: string;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-2">
+      <div className="flex items-center gap-2">
+        <Label className="text-xs text-tertiary-foreground">
+          Bitwarden Item
+        </Label>
+        <HelpTooltip content={tooltip} />
+      </div>
+      <button
+        type="button"
+        aria-pressed={manualEntry}
+        title={
+          manualEntry
+            ? "Pick from your Bitwarden items"
+            : "Enter a custom value"
+        }
+        className={cn(
+          "rounded p-1 text-muted-foreground transition-colors hover:text-foreground dark:hover:text-slate-200",
+          manualEntry && "bg-muted text-foreground dark:bg-slate-700",
+        )}
+        onClick={onToggle}
+      >
+        <CodeIcon className="size-4" />
+      </button>
+    </div>
+  );
 }
 
-/**
- * Validates that a parameter key is a valid Python/Jinja2 identifier.
- * Parameter keys are used in Jinja2 templates, so they must be valid identifiers.
- * Returns an error message if invalid, or null if valid.
- */
-function validateParameterKey(key: string): string | null {
-  if (!key) return null; // Empty key is handled separately
-
-  // Check for whitespace
-  if (/\s/.test(key)) {
-    return "Key cannot contain whitespace characters. Consider using underscores (_) instead.";
-  }
-
-  // Check if it's a valid Python identifier:
-  // - Must start with a letter (a-z, A-Z) or underscore (_)
-  // - Can only contain letters, digits (0-9), and underscores
-  const validIdentifierRegex = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
-  if (!validIdentifierRegex.test(key)) {
-    if (/^[0-9]/.test(key)) {
-      return "Key cannot start with a digit. Parameter keys must start with a letter or underscore.";
-    }
-    if (key.includes("/")) {
-      return "Key cannot contain '/' characters. Use underscores instead (e.g., 'State_or_Province' instead of 'State/Province').";
-    }
-    if (key.includes("-")) {
-      return "Key cannot contain '-' characters. Use underscores instead (e.g., 'my_parameter' instead of 'my-parameter').";
-    }
-    if (key.includes(".")) {
-      return "Key cannot contain '.' characters. Use underscores instead.";
-    }
-    return "Key must be a valid identifier (only letters, digits, and underscores; cannot start with a digit).";
-  }
-
-  return null;
-}
-
-// Helper to detect initial credential data type from existing parameter
-function detectInitialCredentialDataType(
-  initialValues: ParametersState[number] | undefined,
-): CredentialDataType {
-  if (!initialValues) return "password";
-  if (initialValues.parameterType === "secret") return "secret";
-  if (initialValues.parameterType === "creditCardData") return "creditCard";
-  return "password";
-}
-
-// Helper to detect initial credential source from existing parameter
-function detectInitialCredentialSource(
-  initialValues: ParametersState[number] | undefined,
-  isCloud: boolean,
-): CredentialSource {
-  if (!initialValues) return isCloud ? "skyvern" : "bitwarden";
-
-  if (initialValues.parameterType === "secret") return "bitwarden";
-  if (initialValues.parameterType === "creditCardData") return "bitwarden";
-  if (initialValues.parameterType === "onepassword") return "onepassword";
-
-  if (initialValues.parameterType === "credential") {
-    if (parameterIsSkyvernCredential(initialValues)) return "skyvern";
-    if (parameterIsBitwardenCredential(initialValues)) return "bitwarden";
-    if (parameterIsAzureVaultCredential(initialValues)) return "azurevault";
-  }
-
-  return isCloud ? "skyvern" : "bitwarden";
+function BitwardenManualInput({
+  label,
+  onChange,
+  tooltip,
+  value,
+}: {
+  label: string;
+  onChange: (value: string) => void;
+  tooltip: string;
+  value: string;
+}) {
+  return (
+    <div className="space-y-1">
+      <div className="flex gap-2">
+        <Label className="text-xs text-tertiary-foreground">{label}</Label>
+        <HelpTooltip content={tooltip} />
+      </div>
+      <Input value={value} onChange={(e) => onChange(e.target.value)} />
+    </div>
+  );
 }
 
 function WorkflowParameterEditPanel({
@@ -175,21 +184,13 @@ function WorkflowParameterEditPanel({
   onClose,
   onSave,
   initialValues,
+  isNew = false,
 }: Props) {
-  const reservedKeys = [
-    "current_item",
-    "current_value",
-    "current_index",
-    "current_date",
-    "workflow_title",
-    "workflow_id",
-    "workflow_permanent_id",
-    "workflow_run_id",
-    "workflow_run_outputs",
-    "workflow_run_summary",
-  ];
-  const isCloud = useContext(CloudContext);
-  const isEditMode = !!initialValues;
+  const skyvernCredentialSourceAvailable =
+    useSkyvernCredentialSourceAvailable();
+  const { isConfigured: hasCustomCredentialService } =
+    useCustomCredentialServiceConfig();
+  const isEditMode = !!initialValues && !isNew;
   const [key, setKey] = useState(initialValues?.key ?? "");
   const keyValidationError = validateParameterKey(key);
 
@@ -213,11 +214,34 @@ function WorkflowParameterEditPanel({
       detectInitialCredentialDataType(initialValues),
     );
   const [credentialSource, setCredentialSource] = useState<CredentialSource>(
-    detectInitialCredentialSource(initialValues, isCloud),
+    detectInitialCredentialSource(
+      initialValues,
+      skyvernCredentialSourceAvailable,
+    ),
+  );
+  const credentialSourceUserChangedRef = useRef(false);
+  const previousSkyvernCredentialSourceAvailableRef = useRef(
+    skyvernCredentialSourceAvailable,
   );
 
+  useEffect(() => {
+    const becameAvailable =
+      !previousSkyvernCredentialSourceAvailableRef.current &&
+      skyvernCredentialSourceAvailable;
+    previousSkyvernCredentialSourceAvailableRef.current =
+      skyvernCredentialSourceAvailable;
+
+    if (
+      becameAvailable &&
+      !initialValues &&
+      !credentialSourceUserChangedRef.current
+    ) {
+      setCredentialSource("skyvern");
+    }
+  }, [initialValues, skyvernCredentialSourceAvailable]);
+
   const [urlParameterKey, setUrlParameterKey] = useState(
-    isBitwardenCredential ? initialValues?.urlParameterKey ?? "" : "",
+    isBitwardenCredential ? (initialValues?.urlParameterKey ?? "") : "",
   );
   const [description, setDescription] = useState(
     initialValues?.description ?? "",
@@ -226,15 +250,13 @@ function WorkflowParameterEditPanel({
     isBitwardenCredential ||
       initialValues?.parameterType === "secret" ||
       initialValues?.parameterType === "creditCardData"
-      ? initialValues?.collectionId ?? ""
+      ? (initialValues?.collectionId ?? "")
       : "",
   );
+  const initialParameterTypeSelection =
+    detectInitialParameterTypeSelection(initialValues);
   const [parameterType, setParameterType] = useState<ParameterTypeSelection>(
-    type === "credential"
-      ? "credential"
-      : initialValues?.parameterType === "workflow"
-        ? initialValues.dataType
-        : "string",
+    initialParameterTypeSelection ?? "string",
   );
 
   const [defaultValueState, setDefaultValueState] = useState<{
@@ -250,6 +272,16 @@ function WorkflowParameterEditPanel({
           hasDefaultValue: false,
           defaultValue: null,
         },
+  );
+
+  // A Skyvern/custom credential can be left without a default so the workflow runs at-will
+  // (the credential is supplied at run time, or the run proceeds unauthenticated). This
+  // mirrors the "Use Default Value" opt-in on other input parameters, defaulting to on.
+  const [useDefaultCredential, setUseDefaultCredential] = useState(
+    initialValues?.parameterType === "credential" &&
+      parameterIsSkyvernCredential(initialValues)
+      ? initialValues.credentialId !== ""
+      : true,
   );
 
   const [sourceParameterKey, setSourceParameterKey] = useState<
@@ -285,9 +317,24 @@ function WorkflowParameterEditPanel({
   const [opItemId, setOpItemId] = useState(
     isOnePasswordCredential ? initialValues.itemId : "",
   );
+  const [opManualEntry, setOpManualEntry] = useState(
+    isOnePasswordCredential &&
+      (initialValues.vaultId.includes("{{") ||
+        initialValues.itemId.includes("{{")),
+  );
+  const [opTotpFieldName, setOpTotpFieldName] = useState(
+    isOnePasswordCredential ? (initialValues.totpFieldName ?? "") : "",
+  );
+  const opEditModeInitializedRef = useRef(false);
+  const opUserTouchedRef = useRef(false);
+  const savedOpVaultId = isOnePasswordCredential ? initialValues.vaultId : "";
+  const savedOpItemId = isOnePasswordCredential ? initialValues.itemId : "";
 
   const [bitwardenLoginCredentialItemId, setBitwardenLoginCredentialItemId] =
-    useState(isBitwardenCredential ? initialValues?.itemId ?? "" : "");
+    useState(isBitwardenCredential ? (initialValues?.itemId ?? "") : "");
+  const [bitwardenManualEntry, setBitwardenManualEntry] = useState(
+    detectInitialBitwardenManualEntry(initialValues),
+  );
 
   const [azureVaultName, setAzureVaultName] = useState(
     isAzureVaultCredential ? initialValues.vaultName : "",
@@ -299,15 +346,23 @@ function WorkflowParameterEditPanel({
     isAzureVaultCredential ? initialValues.passwordKey : "",
   );
   const [azureTotpSecretKey, setAzureTotpKey] = useState(
-    isAzureVaultCredential ? initialValues.totpSecretKey ?? "" : "",
+    isAzureVaultCredential ? (initialValues.totpSecretKey ?? "") : "",
   );
 
   // Handle credential data type change - reset source to first available
   const handleCredentialDataTypeChange = (newDataType: CredentialDataType) => {
     setCredentialDataType(newDataType);
+    setOpVaultId("");
+    setOpItemId("");
+    setBitwardenLoginCredentialItemId("");
+    setBitwardenCollectionId("");
+    setUrlParameterKey("");
+    setSensitiveInformationItemId("");
+    setBitwardenManualEntry(false);
     const availableSources = getAvailableSourcesForDataType(
       newDataType,
-      isCloud,
+      skyvernCredentialSourceAvailable,
+      hasCustomCredentialService,
     );
     if (!availableSources.find((s) => s.value === credentialSource)) {
       setCredentialSource(availableSources[0]?.value ?? "bitwarden");
@@ -316,14 +371,19 @@ function WorkflowParameterEditPanel({
 
   const availableSources = getAvailableSourcesForDataType(
     credentialDataType,
-    isCloud,
+    skyvernCredentialSourceAvailable,
+    hasCustomCredentialService,
   );
 
-  // Check if we're in unified add mode and credential is selected
   const isCredentialSelected = parameterType === "credential";
-  const showCredentialFields =
-    type === "credential" ||
-    (type === "workflow" && !isEditMode && isCredentialSelected);
+  const showCredentialFields = type === "workflow" && isCredentialSelected;
+  // A rotation pool or fallback config serializes to a block-scoped credential parameter,
+  // which cannot be left without a default — force the default on there.
+  const skyvernCredentialHasPoolConfig =
+    initialValues?.parameterType === "credential" &&
+    parameterIsSkyvernCredential(initialValues) &&
+    ((initialValues.credentialIds?.length ?? 0) >= 2 ||
+      (initialValues.fallbackCredentialIds?.length ?? 0) > 0);
 
   // Determine what fields to show based on credential data type and source
   const showBitwardenPasswordFields =
@@ -343,25 +403,72 @@ function WorkflowParameterEditPanel({
   const showAzureVaultFields =
     showCredentialFields && credentialSource === "azurevault";
   const showSkyvernCredentialSelector =
-    showCredentialFields && credentialSource === "skyvern" && isCloud;
+    showCredentialFields &&
+    credentialSource === "skyvern" &&
+    skyvernCredentialSourceAvailable;
+  const showCustomCredentialSelector =
+    showCredentialFields &&
+    credentialSource === "custom" &&
+    hasCustomCredentialService;
+  const onePasswordItemsQuery = useOnePasswordItemsQuery({
+    enabled: showOnePasswordFields,
+  });
+
+  useEffect(() => {
+    if (
+      !showOnePasswordFields ||
+      !isOnePasswordCredential ||
+      opEditModeInitializedRef.current ||
+      opUserTouchedRef.current
+    ) {
+      return;
+    }
+
+    // Keep the saved vault/item IDs visible (manual mode) when the item list can't load.
+    if (onePasswordItemsQuery.isError) {
+      opEditModeInitializedRef.current = true;
+      setOpManualEntry(true);
+      return;
+    }
+
+    if (!onePasswordItemsQuery.data) {
+      return;
+    }
+
+    opEditModeInitializedRef.current = true;
+    const savedItemExists = onePasswordItemsQuery.data.items.some(
+      (item) =>
+        item.vault_id === savedOpVaultId && item.item_id === savedOpItemId,
+    );
+    setOpManualEntry(!savedItemExists);
+  }, [
+    isOnePasswordCredential,
+    onePasswordItemsQuery.data,
+    onePasswordItemsQuery.isError,
+    savedOpItemId,
+    savedOpVaultId,
+    showOnePasswordFields,
+  ]);
 
   return (
     <ScrollArea>
-      <ScrollAreaViewport className="max-h-[500px]">
+      <ScrollAreaViewport className="max-h-[calc(100vh-8rem)]">
         <div className="space-y-4 p-1 px-4">
           <header className="flex items-center justify-between">
-            <span>{header(type, isEditMode, isCredentialSelected)}</span>
+            <span>{header(type, isEditMode)}</span>
             <Cross2Icon className="h-6 w-6 cursor-pointer" onClick={onClose} />
           </header>
           <div className="space-y-1">
-            <Label className="text-xs text-slate-300">Key</Label>
+            <Label className="text-xs text-tertiary-foreground">Key</Label>
             <Input value={key} onChange={(e) => setKey(e.target.value)} />
             {keyValidationError && (
               <p className="text-xs text-destructive">{keyValidationError}</p>
             )}
           </div>
           <div className="space-y-1">
-            <Label className="text-xs text-slate-300">Description</Label>
+            <Label className="text-xs text-tertiary-foreground">
+              Description
+            </Label>
             <Input
               value={description}
               onChange={(e) => setDescription(e.target.value)}
@@ -383,9 +490,14 @@ function WorkflowParameterEditPanel({
                     // Clear credential-specific state when switching away from credential
                     // to prevent stale data if user switches back
                     if (wasCredential && !isNowCredential) {
+                      credentialSourceUserChangedRef.current = false;
                       setCredentialId("");
                       setCredentialDataType("password");
-                      setCredentialSource(isCloud ? "skyvern" : "bitwarden");
+                      setCredentialSource(
+                        skyvernCredentialSourceAvailable
+                          ? "skyvern"
+                          : "bitwarden",
+                      );
                       setBitwardenLoginCredentialItemId("");
                       setBitwardenCollectionId("");
                       setUrlParameterKey("");
@@ -403,6 +515,7 @@ function WorkflowParameterEditPanel({
                     // Clear default value state when switching to credential type
                     // since credentials don't use default values
                     if (!wasCredential && isNowCredential) {
+                      setUseDefaultCredential(true);
                       setDefaultValueState({
                         hasDefaultValue: false,
                         defaultValue: null,
@@ -426,22 +539,22 @@ function WorkflowParameterEditPanel({
                   </SelectTrigger>
                   <SelectContent>
                     <SelectGroup>
-                      {workflowParameterTypeOptions
-                        .filter((option) => {
-                          // In edit mode, don't show credential option
-                          if (isEditMode && option.value === "credential") {
-                            return false;
-                          }
-                          return true;
-                        })
-                        .map((option) => (
-                          <SelectItem key={option.value} value={option.value}>
-                            {option.label}
-                          </SelectItem>
-                        ))}
+                      {workflowParameterTypeOptions.map((option) => (
+                        <SelectItem key={option.value} value={option.value}>
+                          {option.label}
+                        </SelectItem>
+                      ))}
                     </SelectGroup>
                   </SelectContent>
                 </Select>
+                {isEditMode &&
+                  initialParameterTypeSelection !== null &&
+                  initialParameterTypeSelection !== parameterType && (
+                    <p className="text-xs text-amber-700 dark:text-amber-400">
+                      Changing the type of an existing parameter may break
+                      blocks that reference it.
+                    </p>
+                  )}
               </div>
               {/* Default value section - only for non-credential types */}
               {!isCredentialSelected && (
@@ -465,7 +578,7 @@ function WorkflowParameterEditPanel({
                         });
                       }}
                     />
-                    <Label className="text-xs text-slate-300">
+                    <Label className="text-xs text-tertiary-foreground">
                       Use Default Value
                     </Label>
                   </div>
@@ -508,7 +621,7 @@ function WorkflowParameterEditPanel({
               {/* Step 1: Credential Type */}
               <div className="space-y-1">
                 <div className="flex gap-2">
-                  <Label className="text-xs text-slate-300">
+                  <Label className="text-xs text-tertiary-foreground">
                     Credential Type
                   </Label>
                   <HelpTooltip content="Select the type of credential you want to use. Password for login credentials, Secret for sensitive data fields, Credit Card for payment information." />
@@ -535,14 +648,17 @@ function WorkflowParameterEditPanel({
               {/* Step 2: Source */}
               <div className="space-y-1">
                 <div className="flex gap-2">
-                  <Label className="text-xs text-slate-300">Source</Label>
-                  <HelpTooltip content="Select where your credentials are stored. Skyvern uses managed credentials, while Bitwarden, 1Password, and Azure Key Vault connect directly to your vault." />
+                  <Label className="text-xs text-tertiary-foreground">
+                    Source
+                  </Label>
+                  <HelpTooltip content="Select the storage location for your credentials. Skyvern supports managed credentials such as Bitwarden, 1Password, and Azure Key Vault that connect directly to your vault. If you use a custom external credential service, you can add it here as well." />
                 </div>
                 <Select
                   value={credentialSource}
-                  onValueChange={(value) =>
-                    setCredentialSource(value as CredentialSource)
-                  }
+                  onValueChange={(value) => {
+                    credentialSourceUserChangedRef.current = true;
+                    setCredentialSource(value as CredentialSource);
+                  }}
                 >
                   <SelectTrigger className="w-full">
                     <SelectValue placeholder="Select source" />
@@ -563,46 +679,54 @@ function WorkflowParameterEditPanel({
 
           {/* Bitwarden Password Fields */}
           {showBitwardenPasswordFields && (
-            <>
-              <div className="space-y-1">
-                <div className="flex gap-2">
-                  <Label className="text-xs text-slate-300">
-                    URL Parameter Key
-                  </Label>
-                  <HelpTooltip content="Optional. The workflow parameter key that holds the URL. If provided, Skyvern will match the credential based on this URL." />
-                </div>
-                <Input
-                  value={urlParameterKey}
-                  onChange={(e) => setUrlParameterKey(e.target.value)}
-                />
-              </div>
-              <div className="space-y-1">
-                <div className="flex gap-2">
-                  <Label className="text-xs text-slate-300">
-                    Bitwarden Collection ID
-                  </Label>
-                  <HelpTooltip content="The Bitwarden collection ID. You can find this in the URL when viewing a collection in Bitwarden (e.g., https://vault.bitwarden.com/#/organizations/.../collections/[COLLECTION_ID])." />
-                </div>
-                <Input
-                  value={bitwardenCollectionId}
-                  onChange={(e) => setBitwardenCollectionId(e.target.value)}
-                />
-              </div>
-              <div className="space-y-1">
-                <div className="flex gap-2">
-                  <Label className="text-xs text-slate-300">
-                    Bitwarden Item ID
-                  </Label>
-                  <HelpTooltip content="The Bitwarden item ID. You can find this in the URL when viewing the item in Bitwarden (e.g., https://vault.bitwarden.com/#/vault?itemId=[ITEM_ID])." />
-                </div>
-                <Input
-                  value={bitwardenLoginCredentialItemId}
-                  onChange={(e) =>
-                    setBitwardenLoginCredentialItemId(e.target.value)
+            <div className="space-y-1">
+              <BitwardenItemFieldHeader
+                manualEntry={bitwardenManualEntry}
+                tooltip="Pick an item from your connected Bitwarden account. Click the </> button to pass in a custom value instead, for example a dynamic {{ input }} reference or raw Bitwarden IDs."
+                onToggle={() => {
+                  if (bitwardenManualEntry) {
+                    if (bitwardenLoginCredentialItemId.includes("{{")) {
+                      setBitwardenLoginCredentialItemId("");
+                    }
+                    setUrlParameterKey("");
+                    setBitwardenCollectionId("");
                   }
+                  setBitwardenManualEntry((prev) => !prev);
+                }}
+              />
+              {bitwardenManualEntry ? (
+                <div className="space-y-3">
+                  <BitwardenManualInput
+                    label="URL Parameter Key"
+                    value={urlParameterKey}
+                    onChange={setUrlParameterKey}
+                    tooltip="Optional. The agent input key that holds the URL. If provided, Skyvern will match the credential based on this URL."
+                  />
+                  <BitwardenManualInput
+                    label="Bitwarden Collection ID"
+                    value={bitwardenCollectionId}
+                    onChange={setBitwardenCollectionId}
+                    tooltip="Find in the Bitwarden collection URL. Supports agent inputs."
+                  />
+                  <BitwardenManualInput
+                    label="Bitwarden Item ID"
+                    value={bitwardenLoginCredentialItemId}
+                    onChange={setBitwardenLoginCredentialItemId}
+                    tooltip="Find in /#/vault?itemId=[ITEM_ID]. Supports agent inputs."
+                  />
+                </div>
+              ) : (
+                <BitwardenItemSelector
+                  itemId={bitwardenLoginCredentialItemId}
+                  credentialDataType="password"
+                  onSelect={(collectionId, itemId) => {
+                    setBitwardenLoginCredentialItemId(itemId);
+                    setBitwardenCollectionId(collectionId ?? "");
+                    setUrlParameterKey("");
+                  }}
                 />
-              </div>
-            </>
+              )}
+            </div>
           )}
 
           {/* Bitwarden Secret Fields */}
@@ -610,10 +734,10 @@ function WorkflowParameterEditPanel({
             <>
               <div className="space-y-1">
                 <div className="flex gap-2">
-                  <Label className="text-xs text-slate-300">
+                  <Label className="text-xs text-tertiary-foreground">
                     Bitwarden Collection ID
                   </Label>
-                  <HelpTooltip content="Required. The Bitwarden collection ID containing the identity item. You can find this in the URL when viewing a collection in Bitwarden." />
+                  <HelpTooltip content="Collection containing the identity, such as {{ parameter_name }}." />
                 </div>
                 <Input
                   value={bitwardenCollectionId}
@@ -622,8 +746,10 @@ function WorkflowParameterEditPanel({
               </div>
               <div className="space-y-1">
                 <div className="flex gap-2">
-                  <Label className="text-xs text-slate-300">Identity Key</Label>
-                  <HelpTooltip content="The key used to identify which identity to use from Bitwarden (e.g., the identity name or a custom identifier)." />
+                  <Label className="text-xs text-tertiary-foreground">
+                    Identity Key
+                  </Label>
+                  <HelpTooltip content="Identity name or identifier, such as {{ parameter_name }}." />
                 </div>
                 <Input
                   value={identityKey}
@@ -632,7 +758,7 @@ function WorkflowParameterEditPanel({
               </div>
               <div className="space-y-1">
                 <div className="flex gap-2">
-                  <Label className="text-xs text-slate-300">
+                  <Label className="text-xs text-tertiary-foreground">
                     Identity Fields
                   </Label>
                   <HelpTooltip content="Comma-separated list of field names to extract from the Bitwarden identity (e.g., 'ssn, address, phone')." />
@@ -648,66 +774,165 @@ function WorkflowParameterEditPanel({
 
           {/* Bitwarden Credit Card Fields */}
           {showBitwardenCreditCardFields && (
-            <>
-              <div className="space-y-1">
-                <div className="flex gap-2">
-                  <Label className="text-xs text-slate-300">
-                    Bitwarden Collection ID
-                  </Label>
-                  <HelpTooltip content="Required. The Bitwarden collection ID containing the credit card. You can find this in the URL when viewing a collection in Bitwarden." />
-                </div>
-                <Input
-                  value={bitwardenCollectionId}
-                  onChange={(e) => setBitwardenCollectionId(e.target.value)}
-                />
-              </div>
-              <div className="space-y-1">
-                <div className="flex gap-2">
-                  <Label className="text-xs text-slate-300">
-                    Bitwarden Item ID
-                  </Label>
-                  <HelpTooltip content="Required. The Bitwarden item ID of the credit card. You can find this in the URL when viewing the item in Bitwarden." />
-                </div>
-                <Input
-                  value={sensitiveInformationItemId}
-                  onChange={(e) =>
-                    setSensitiveInformationItemId(e.target.value)
+            <div className="space-y-1">
+              <BitwardenItemFieldHeader
+                manualEntry={bitwardenManualEntry}
+                tooltip="Pick a credit card from your connected Bitwarden account. Click the </> button to pass in custom collection/item IDs or dynamic {{ input }} references."
+                onToggle={() => {
+                  if (
+                    bitwardenManualEntry &&
+                    (bitwardenCollectionId.includes("{{") ||
+                      sensitiveInformationItemId.includes("{{"))
+                  ) {
+                    setBitwardenCollectionId("");
+                    setSensitiveInformationItemId("");
                   }
+                  setBitwardenManualEntry((prev) => !prev);
+                }}
+              />
+              {bitwardenManualEntry ? (
+                <div className="space-y-3">
+                  <BitwardenManualInput
+                    label="Bitwarden Collection ID"
+                    value={bitwardenCollectionId}
+                    onChange={setBitwardenCollectionId}
+                    tooltip="Collection containing the credit card. Supports agent inputs."
+                  />
+                  <BitwardenManualInput
+                    label="Bitwarden Item ID"
+                    value={sensitiveInformationItemId}
+                    onChange={setSensitiveInformationItemId}
+                    tooltip="Credit card item ID. Supports agent inputs."
+                  />
+                </div>
+              ) : (
+                <BitwardenItemSelector
+                  itemId={sensitiveInformationItemId}
+                  credentialDataType="creditCard"
+                  onSelect={(collectionId, itemId) => {
+                    setBitwardenCollectionId(collectionId ?? "");
+                    setSensitiveInformationItemId(itemId);
+                  }}
                 />
-              </div>
-            </>
+              )}
+            </div>
           )}
 
           {/* 1Password Fields */}
           {showOnePasswordFields && (
             <>
               <div className="space-y-1">
-                <div className="flex gap-2">
-                  <Label className="text-xs text-slate-300">
-                    1Password Vault ID
-                  </Label>
-                  <HelpTooltip content="You can find the Vault ID in the URL when viewing the vault in 1Password on the web (e.g., https://my.1password.com/vaults/[VAULT_ID])." />
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Label className="text-xs text-tertiary-foreground">
+                      1Password Item
+                    </Label>
+                    <HelpTooltip
+                      content={
+                        "Pick an item from your connected 1Password account. Click the </> button to pass in a custom value instead — for example a dynamic {{ input }} reference or a raw vault/item ID."
+                      }
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    aria-pressed={opManualEntry}
+                    title={
+                      opManualEntry
+                        ? "Pick from your 1Password items"
+                        : "Enter a custom value"
+                    }
+                    className={cn(
+                      "rounded p-1 text-muted-foreground transition-colors hover:text-foreground dark:hover:text-slate-200",
+                      opManualEntry &&
+                        "bg-muted text-foreground dark:bg-slate-700",
+                    )}
+                    onClick={() => {
+                      opUserTouchedRef.current = true;
+                      if (opManualEntry) {
+                        const items = onePasswordItemsQuery.data?.items ?? [];
+                        const matches = items.some(
+                          (item) =>
+                            item.vault_id === opVaultId &&
+                            item.item_id === opItemId,
+                        );
+                        if (!matches) {
+                          setOpVaultId("");
+                          setOpItemId("");
+                        }
+                      }
+                      setOpManualEntry((prev) => !prev);
+                    }}
+                  >
+                    <CodeIcon className="size-4" />
+                  </button>
                 </div>
-                <Input
-                  value={opVaultId}
-                  onChange={(e) => setOpVaultId(e.target.value)}
-                />
+                {opManualEntry ? (
+                  <div className="space-y-3">
+                    <div className="space-y-1">
+                      <div className="flex gap-2">
+                        <Label className="text-xs text-tertiary-foreground">
+                          1Password Vault ID
+                        </Label>
+                        <HelpTooltip content="Find this in the 1Password vault URL. Supports dynamic agent inputs like {{ my_input }}." />
+                      </div>
+                      <Input
+                        value={opVaultId}
+                        onChange={(e) => {
+                          opUserTouchedRef.current = true;
+                          setOpVaultId(e.target.value);
+                        }}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <div className="flex gap-2">
+                        <Label className="text-xs text-tertiary-foreground">
+                          1Password Item ID
+                        </Label>
+                        <HelpTooltip content="Find this in the 1Password item URL. Supports dynamic agent inputs like {{ my_input }}." />
+                      </div>
+                      <Input
+                        value={opItemId}
+                        onChange={(e) => {
+                          opUserTouchedRef.current = true;
+                          setOpItemId(e.target.value);
+                        }}
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <OnePasswordItemSelector
+                    vaultId={opVaultId}
+                    itemId={opItemId}
+                    credentialDataType={credentialDataType}
+                    onSelect={(vaultId, itemId) => {
+                      opUserTouchedRef.current = true;
+                      setOpVaultId(vaultId);
+                      setOpItemId(itemId);
+                    }}
+                  />
+                )}
               </div>
-              <div className="space-y-1">
-                <div className="flex gap-2">
-                  <Label className="text-xs text-slate-300">
-                    1Password Item ID
-                  </Label>
-                  <HelpTooltip content="You can find the Item ID in the URL when viewing the item in 1Password on the web. Supports all item types: Logins, Passwords, Credit Cards, Secure Notes, and more." />
+              {credentialDataType === "password" && (
+                <div className="space-y-1">
+                  <div className="flex gap-2">
+                    <Label className="text-xs text-tertiary-foreground">
+                      1Password TOTP Field (optional)
+                    </Label>
+                    <HelpTooltip content="Item field id or label holding the TOTP secret. Set this if the OTP is stored in a plain field (e.g. a custom field named 'digits') rather than 1Password's own one-time-password field type. Leave empty to auto-detect." />
+                  </div>
+                  <Input
+                    value={opTotpFieldName}
+                    onChange={(e) => {
+                      opUserTouchedRef.current = true;
+                      setOpTotpFieldName(e.target.value);
+                    }}
+                    placeholder="Leave empty to auto-detect"
+                  />
                 </div>
-                <Input
-                  value={opItemId}
-                  onChange={(e) => setOpItemId(e.target.value)}
-                />
-              </div>
+              )}
               {credentialDataType === "creditCard" && (
-                <div className="rounded-md bg-slate-800 p-2">
-                  <div className="space-y-1 text-xs text-slate-400">
+                <div className="rounded-md bg-muted p-2">
+                  <div className="space-y-1 text-xs text-muted-foreground">
                     Credit Cards: Due to a 1Password limitation, add the
                     expiration date as a separate text field named "Expire Date"
                     in the format MM/YYYY (e.g. 09/2027).
@@ -722,7 +947,7 @@ function WorkflowParameterEditPanel({
             <>
               <div className="space-y-1">
                 <div className="flex gap-2">
-                  <Label className="text-xs text-slate-300">
+                  <Label className="text-xs text-tertiary-foreground">
                     Azure Key Vault Name
                   </Label>
                   <HelpTooltip content="The name of your Azure Key Vault instance (e.g., 'my-company-vault'). This is the name you see in the Azure portal." />
@@ -734,7 +959,7 @@ function WorkflowParameterEditPanel({
               </div>
               <div className="space-y-1">
                 <div className="flex gap-2">
-                  <Label className="text-xs text-slate-300">
+                  <Label className="text-xs text-tertiary-foreground">
                     Azure Username Secret Key
                   </Label>
                   <HelpTooltip content="The secret name in Azure Key Vault that stores the username (e.g., 'my-app-username')." />
@@ -747,7 +972,7 @@ function WorkflowParameterEditPanel({
               </div>
               <div className="space-y-1">
                 <div className="flex gap-2">
-                  <Label className="text-xs text-slate-300">
+                  <Label className="text-xs text-tertiary-foreground">
                     Azure Password Secret Key
                   </Label>
                   <HelpTooltip content="The secret name in Azure Key Vault that stores the password (e.g., 'my-app-password')." />
@@ -759,7 +984,7 @@ function WorkflowParameterEditPanel({
               </div>
               <div className="space-y-1">
                 <div className="flex gap-2">
-                  <Label className="text-xs text-slate-300">
+                  <Label className="text-xs text-tertiary-foreground">
                     Azure TOTP Secret Key
                   </Label>
                   <HelpTooltip content="Optional. The secret name in Azure Key Vault that stores the TOTP secret for two-factor authentication." />
@@ -774,23 +999,86 @@ function WorkflowParameterEditPanel({
 
           {/* Skyvern Managed Credential Selector */}
           {showSkyvernCredentialSelector && (
-            <div className="space-y-1">
-              <div className="flex gap-2">
-                <Label className="text-xs text-slate-300">
-                  Skyvern Credential
-                </Label>
-                <HelpTooltip content="Select a credential from your Skyvern credential store. These are managed credentials you've previously added to Skyvern." />
-              </div>
-              <CredentialParameterSourceSelector
-                value={credentialId}
-                onChange={(value) => setCredentialId(value)}
-              />
+            <div className="space-y-2">
+              {!skyvernCredentialHasPoolConfig && (
+                <div className="flex items-center gap-2">
+                  <Checkbox
+                    checked={useDefaultCredential}
+                    onCheckedChange={(checked) => {
+                      const next = Boolean(checked);
+                      setUseDefaultCredential(next);
+                      if (!next) {
+                        setCredentialId("");
+                      }
+                    }}
+                  />
+                  <Label className="text-xs text-tertiary-foreground">
+                    Use Default Value
+                  </Label>
+                  <HelpTooltip content="A default credential is applied on every run. Uncheck to leave it unset — the workflow runs without a credential unless one is supplied at run time." />
+                </div>
+              )}
+              {useDefaultCredential && (
+                <div className="space-y-1">
+                  <div className="flex gap-2">
+                    <Label className="text-xs text-tertiary-foreground">
+                      Skyvern Credential
+                    </Label>
+                    <HelpTooltip content="Select a credential from your Skyvern credential store. These are managed credentials you've previously added to Skyvern." />
+                  </div>
+                  <CredentialParameterSourceSelector
+                    value={credentialId}
+                    onChange={(value) => setCredentialId(value)}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Custom Credential Service Selector */}
+          {showCustomCredentialSelector && (
+            <div className="space-y-2">
+              {!skyvernCredentialHasPoolConfig && (
+                <div className="flex items-center gap-2">
+                  <Checkbox
+                    checked={useDefaultCredential}
+                    onCheckedChange={(checked) => {
+                      const next = Boolean(checked);
+                      setUseDefaultCredential(next);
+                      if (!next) {
+                        setCredentialId("");
+                      }
+                    }}
+                  />
+                  <Label className="text-xs text-tertiary-foreground">
+                    Use Default Value
+                  </Label>
+                  <HelpTooltip content="A default credential is applied on every run. Uncheck to leave it unset — the workflow runs without a credential unless one is supplied at run time." />
+                </div>
+              )}
+              {useDefaultCredential && (
+                <div className="space-y-1">
+                  <div className="flex gap-2">
+                    <Label className="text-xs text-tertiary-foreground">
+                      Custom Credential
+                    </Label>
+                    <HelpTooltip content="Select a credential managed by your custom credential service. These credentials are stored in your external credential vault." />
+                  </div>
+                  <CredentialParameterSourceSelector
+                    value={credentialId}
+                    onChange={(value) => setCredentialId(value)}
+                    vault_type="custom"
+                  />
+                </div>
+              )}
             </div>
           )}
 
           {type === "context" && (
             <div className="space-y-1">
-              <Label className="text-xs text-slate-300">Source Parameter</Label>
+              <Label className="text-xs text-tertiary-foreground">
+                Source Input
+              </Label>
               <SourceParameterKeySelector
                 value={sourceParameterKey}
                 onChange={setSourceParameterKey}
@@ -804,7 +1092,7 @@ function WorkflowParameterEditPanel({
                 if (!key) {
                   toast({
                     variant: "destructive",
-                    title: "Failed to save parameter",
+                    title: "Failed to save input",
                     description: "Key is required",
                   });
                   return;
@@ -812,48 +1100,60 @@ function WorkflowParameterEditPanel({
                 if (keyValidationError) {
                   toast({
                     variant: "destructive",
-                    title: "Failed to save parameter",
+                    title: "Failed to save input",
                     description: keyValidationError,
                   });
                   return;
                 }
-                if (!isEditMode && reservedKeys.includes(key)) {
+                if (!isEditMode && RESERVED_PARAMETER_KEYS.includes(key)) {
                   toast({
                     variant: "destructive",
-                    title: "Failed to add parameter",
+                    title: "Failed to add input",
                     description: `${key} is reserved, please use another key`,
+                  });
+                  return;
+                }
+                // `credentials`/`credentials_N` keys are reserved for the Login
+                // block's auto-generated credential wrappers — letting a user author
+                // one would make the auto-gen-vs-user-authored provenance heuristic
+                // ambiguous. Block only when the key is newly set to a reserved name.
+                if (
+                  (type === "credential" || isCredentialSelected) &&
+                  key !== initialValues?.key &&
+                  AUTO_GENERATED_CREDENTIAL_KEY_PATTERN.test(key)
+                ) {
+                  toast({
+                    variant: "destructive",
+                    title: "Failed to save input",
+                    description: `"${key}" is reserved for auto-generated credential variables. Please choose a different key.`,
                   });
                   return;
                 }
 
                 // Handle workflow parameters (non-credential)
                 if (type === "workflow" && !isCredentialSelected) {
+                  let defaultValue = defaultValueState.defaultValue;
+
                   if (
                     parameterType === "json" &&
                     typeof defaultValueState.defaultValue === "string"
                   ) {
                     try {
-                      JSON.parse(defaultValueState.defaultValue);
+                      defaultValue = JSON.parse(defaultValueState.defaultValue);
                     } catch (e) {
                       toast({
                         variant: "destructive",
-                        title: "Failed to save parameter",
-                        description: "Invalid JSON for default value",
+                        title: "Failed to save input",
+                        description: getInvalidJsonMessage(
+                          defaultValueState.defaultValue,
+                          e,
+                        ),
                       });
                       return;
                     }
                   }
-                  let defaultValue = defaultValueState.defaultValue;
-
-                  // Handle JSON parsing
-                  if (
-                    parameterType === "json" &&
-                    typeof defaultValueState.defaultValue === "string"
-                  ) {
-                    defaultValue = JSON.parse(defaultValueState.defaultValue);
-                  }
                   // Convert boolean to string for backend storage
-                  else if (
+                  if (
                     parameterType === "boolean" &&
                     typeof defaultValueState.defaultValue === "boolean"
                   ) {
@@ -886,8 +1186,8 @@ function WorkflowParameterEditPanel({
                   if (!sourceParameterKey) {
                     toast({
                       variant: "destructive",
-                      title: "Failed to save parameter",
-                      description: "Source parameter key is required",
+                      title: "Failed to save input",
+                      description: "Source input key is required",
                     });
                     return;
                   }
@@ -900,24 +1200,31 @@ function WorkflowParameterEditPanel({
                   return;
                 }
 
-                // Handle credential parameters based on type + source combination
-                if (type === "credential" || isCredentialSelected) {
-                  // Skyvern managed credentials
-                  if (credentialSource === "skyvern") {
-                    if (!credentialId) {
+                // Handle credential parameters based on source + data-type combination
+                if (isCredentialSelected) {
+                  // Skyvern managed credentials or Custom credential service
+                  if (
+                    credentialSource === "skyvern" ||
+                    credentialSource === "custom"
+                  ) {
+                    const requireCredential =
+                      useDefaultCredential || skyvernCredentialHasPoolConfig;
+                    if (requireCredential && !credentialId) {
                       toast({
                         variant: "destructive",
-                        title: "Failed to save parameter",
-                        description: "Credential is required",
+                        title: "Failed to save input",
+                        description:
+                          "Select a credential, or uncheck Use Default Value to leave it unset",
                       });
                       return;
                     }
-                    onSave({
-                      key,
-                      parameterType: "credential",
-                      credentialId,
-                      description,
-                    });
+                    onSave(
+                      applySkyvernCredentialEdit(initialValues, {
+                        key,
+                        credentialId: requireCredential ? credentialId : "",
+                        description,
+                      }),
+                    );
                     return;
                   }
 
@@ -933,7 +1240,7 @@ function WorkflowParameterEditPanel({
                       if (errorMessage) {
                         toast({
                           variant: "destructive",
-                          title: "Failed to save parameter",
+                          title: "Failed to save input",
                           description: errorMessage,
                         });
                         return;
@@ -961,7 +1268,7 @@ function WorkflowParameterEditPanel({
                       if (!bitwardenCollectionId) {
                         toast({
                           variant: "destructive",
-                          title: "Failed to save parameter",
+                          title: "Failed to save input",
                           description: "Bitwarden Collection ID is required",
                         });
                         return;
@@ -985,7 +1292,7 @@ function WorkflowParameterEditPanel({
                       if (!bitwardenCollectionId) {
                         toast({
                           variant: "destructive",
-                          title: "Failed to save parameter",
+                          title: "Failed to save input",
                           description: "Bitwarden Collection ID is required",
                         });
                         return;
@@ -993,7 +1300,7 @@ function WorkflowParameterEditPanel({
                       if (!sensitiveInformationItemId) {
                         toast({
                           variant: "destructive",
-                          title: "Failed to save parameter",
+                          title: "Failed to save input",
                           description: "Bitwarden Item ID is required",
                         });
                         return;
@@ -1014,7 +1321,7 @@ function WorkflowParameterEditPanel({
                     if (opVaultId.trim() === "" || opItemId.trim() === "") {
                       toast({
                         variant: "destructive",
-                        title: "Failed to save parameter",
+                        title: "Failed to save input",
                         description:
                           "1Password Vault ID and Item ID are required",
                       });
@@ -1025,6 +1332,8 @@ function WorkflowParameterEditPanel({
                       parameterType: "onepassword",
                       vaultId: opVaultId,
                       itemId: opItemId,
+                      totpFieldName:
+                        opTotpFieldName.trim() === "" ? null : opTotpFieldName,
                       description,
                     });
                     return;
@@ -1039,7 +1348,7 @@ function WorkflowParameterEditPanel({
                     ) {
                       toast({
                         variant: "destructive",
-                        title: "Failed to add parameter",
+                        title: "Failed to add input",
                         description:
                           "Azure Vault Name, Username Key and Password Key are required",
                       });

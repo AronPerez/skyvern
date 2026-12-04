@@ -1,7 +1,13 @@
 import typing as t
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
+
+from skyvern.schemas.runs import ProxyLocationInput
+
+PREWARM_BOUND_WORKFLOW_PERMANENT_ID = "debug-session-prewarm"
+PREWARM_PENDING_RUNNABLE_TYPE = "debug_session_prewarm_pending"
+PREWARM_DISPATCHED_RUNNABLE_TYPE = "debug_session_prewarm_dispatched"
 
 DebugSessionStatus = t.Literal["created", "completed"]
 
@@ -22,10 +28,18 @@ class DebugSession(BaseModel):
     browser_session_id: str
     vnc_streaming_supported: bool | None = None
     workflow_permanent_id: str | None = None
+    user_id: str | None = Field(default=None, exclude=True)
+    # Mirrors the visible PBS's saved profile so the UI can warn before a debug
+    # run with a credential profile diverges from the user's stream.
+    pbs_browser_profile_id: str | None = None
     created_at: datetime
     modified_at: datetime
     deleted_at: datetime | None = None
     status: DebugSessionStatus
+
+
+class DebugSessionPrewarmRequest(BaseModel):
+    proxy_location: ProxyLocationInput = None
 
 
 class DebugSessionRun(BaseModel):
@@ -56,3 +70,19 @@ class DebugSessionRuns(BaseModel):
 
     debug_session: DebugSession
     runs: list[DebugSessionRun]
+
+
+class DebugSessionViewerState(BaseModel):
+    active_run_session_id: str | None = None
+
+
+# Backend-authoritative verdict for a single LoginBlock in a debug session.
+# The FE pre-check works off a bounded credentials window; this endpoint
+# resolves the credential through the org-scoped lookup the run path uses
+# so a Play retry can recover even when pagination would miss the credential.
+DebugLoginBlockCompatibilityReason = t.Literal["pbs_no_profile", "pbs_different_profile"]
+
+
+class DebugLoginBlockCompatibility(BaseModel):
+    compatible: bool
+    reason: DebugLoginBlockCompatibilityReason | None = None

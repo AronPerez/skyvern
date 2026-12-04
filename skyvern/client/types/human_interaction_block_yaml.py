@@ -19,15 +19,16 @@ class HumanInteractionBlockYaml(UniversalBaseModel):
 
     continue_on_failure: typing.Optional[bool] = None
     model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
     next_loop_on_failure: typing.Optional[bool] = None
     instructions: typing.Optional[str] = None
     positive_descriptor: typing.Optional[str] = None
     negative_descriptor: typing.Optional[str] = None
-    timeout_seconds: int
-    sender: str
+    timeout_seconds: typing.Optional[int] = None
+    sender: typing.Optional[str] = None
     recipients: typing.List[str]
-    subject: str
-    body: str
+    subject: typing.Optional[str] = None
+    body: typing.Optional[str] = None
 
     if IS_PYDANTIC_V2:
         model_config: typing.ClassVar[pydantic.ConfigDict] = pydantic.ConfigDict(extra="allow", frozen=True)  # type: ignore # Pydantic v2

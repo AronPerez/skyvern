@@ -1,19 +1,47 @@
 // nodes have 1000 Z index and we want edges above
 export const REACT_FLOW_EDGE_Z_INDEX = 1001;
 
+// Mirrors xyflow's internal SELECTED_NODE_Z constant (see @xyflow/system
+// adoptUserNodes). Edges inside parent nodes (e.g. for-loop) get
+// `edge.zIndex + sourceNode.internals.z` applied, where internals.z bubbles
+// up from the parent and tops out near this value. Edge labels need to clear
+// it to stay above the elevated edge SVG.
+export const REACT_FLOW_SELECTED_NODE_Z = 1000;
+
 export const SKYVERN_DOWNLOAD_DIRECTORY = "SKYVERN_DOWNLOAD_DIRECTORY";
 
-export const SMTP_HOST_PARAMETER_KEY = "smtp_host";
-export const SMTP_PORT_PARAMETER_KEY = "smtp_port";
-export const SMTP_USERNAME_PARAMETER_KEY = "smtp_username";
-export const SMTP_PASSWORD_PARAMETER_KEY = "smtp_password";
-
-export const SMTP_HOST_AWS_KEY = "SKYVERN_SMTP_HOST_AWS_SES";
-export const SMTP_PORT_AWS_KEY = "SKYVERN_SMTP_PORT_AWS_SES";
-export const SMTP_USERNAME_AWS_KEY = "SKYVERN_SMTP_USERNAME_SES";
-export const SMTP_PASSWORD_AWS_KEY = "SKYVERN_SMTP_PASSWORD_SES";
-
 export const EMAIL_BLOCK_SENDER = "hello@skyvern.com";
+
+// Reserved parameters that are always available
+// See: skyvern/forge/sdk/workflow/models/parameter.py RESERVED_PARAMETER_KEYS
+export const GLOBAL_RESERVED_PARAMETERS = [
+  { key: "current_date", description: "Current UTC date (YYYY-MM-DD format)" },
+  {
+    key: "workflow_run_outputs",
+    description: "JSON of all block outputs collected so far",
+  },
+  {
+    key: "workflow_run_summary",
+    description: "Merged summary of all block outputs",
+  },
+  { key: "workflow_run_id", description: "Unique ID of the current run" },
+  { key: "workflow_id", description: "The agent's ID" },
+  {
+    key: "workflow_permanent_id",
+    description: "The agent's permanent ID",
+  },
+  { key: "workflow_title", description: "The agent's title" },
+] as const;
+
+// Reserved parameters only available inside loop blocks
+export const LOOP_RESERVED_PARAMETERS = [
+  { key: "current_value", description: "The current item being iterated" },
+  { key: "current_item", description: "Alias for current_value" },
+  {
+    key: "current_index",
+    description: "Zero-based index of the current iteration",
+  },
+] as const;
 
 export const BITWARDEN_CLIENT_ID_AWS_SECRET_KEY = "SKYVERN_BITWARDEN_CLIENT_ID";
 export const BITWARDEN_CLIENT_SECRET_AWS_SECRET_KEY =

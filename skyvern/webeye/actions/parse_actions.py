@@ -1,25 +1,39 @@
 import ast
 import re
-from typing import Any, Dict, Match
+from typing import Any, Dict, Match, Sequence
+from urllib.parse import urlparse
 
 import structlog
 from openai.types.responses.response import Response as OpenAIResponse
+from opentelemetry import trace as otel_trace
 from pydantic import ValidationError
 
 from skyvern.constants import EXTRACT_ACTION_SCROLL_AMOUNT, SCROLL_AMOUNT_MULTIPLIER
-from skyvern.exceptions import FailedToGetTOTPVerificationCode, NoTOTPVerificationCodeFound, UnsupportedActionType
+from skyvern.errors.errors import GetTOTPVerificationCodeError, MissingTOTPSourceError
+from skyvern.exceptions import (
+    FailedToGetTOTPVerificationCode,
+    InvalidUrl,
+    NoTOTPVerificationCodeFound,
+    UnsupportedActionType,
+)
 from skyvern.forge import app
 from skyvern.forge.prompts import prompt_engine
+from skyvern.forge.sdk.api.llm.api_handler_factory import get_org_aware_primary_llm_api_handler
+from skyvern.forge.sdk.api.llm.utils import llm_response_log_metadata
 from skyvern.forge.sdk.core import skyvern_context
 from skyvern.forge.sdk.models import Step
 from skyvern.forge.sdk.schemas.tasks import Task
 from skyvern.forge.sdk.schemas.totp_codes import OTPType
+from skyvern.forge.sdk.trace import traced
 from skyvern.services.otp_service import (
-    extract_totp_from_navigation_inputs,
+    describe_sources_checked,
+    describe_webhook_contract_failure,
+    has_credential_totp_candidate,
     poll_otp_value,
-    try_generate_totp_from_credential,
+    resolve_otp_value,
 )
 from skyvern.utils.image_resizer import Resolution, scale_coordinates
+from skyvern.utils.url_validators import is_blocked_host, prepend_scheme_and_validate_url, strip_query_params
 from skyvern.webeye.actions.action_types import ActionType
 from skyvern.webeye.actions.actions import (
     Action,
@@ -31,6 +45,7 @@ from skyvern.webeye.actions.actions import (
     CompleteAction,
     DownloadFileAction,
     DragAction,
+    ExtractAction,
     GotoUrlAction,
     HoverAction,
     InputOrSelectContext,
@@ -38,11 +53,15 @@ from skyvern.webeye.actions.actions import (
     KeypressAction,
     LeftMouseAction,
     MoveAction,
+    NewTabAction,
     NullAction,
+    PasteTextAction,
+    ReloadPageAction,
     ScrollAction,
     SelectOption,
     SelectOptionAction,
     SolveCaptchaAction,
+    SwitchTabAction,
     TerminateAction,
     UploadFileAction,
     VerificationCodeAction,
@@ -57,6 +76,7 @@ def parse_action(
     action: Dict[str, Any],
     scraped_page: ScrapedPage,
     data_extraction_goal: str | None = None,
+    extracted_information_schema: dict[str, Any] | list | str | None = None,
     totp_code_required: bool = False,
 ) -> Action:
     if "id" in action:
@@ -75,6 +95,13 @@ def parse_action(
     # When we start supporting click action, intention will be the reasoning for the click action (why take the action)
     intention = action["user_detail_query"] if "user_detail_query" in action else None
     response = action["user_detail_answer"] if "user_detail_answer" in action else None
+
+    # Inject the page URL into element data so the script reviewer can detect
+    # URL changes between consecutive actions (e.g. SSO redirects).
+    if skyvern_element_data is not None:
+        skyvern_element_data = {**skyvern_element_data, "page_url": scraped_page.url}
+    else:
+        skyvern_element_data = {"page_url": scraped_page.url}
 
     base_action_dict = {
         "element_id": element_id,
@@ -95,6 +122,11 @@ def parse_action(
     # Backward compat: map PRESS_ENTER to KEYPRESS (old prompt used PRESS_ENTER)
     if action_type_str == "PRESS_ENTER":
         action_type_str = "KEYPRESS"
+    # The prompt exposes EXTRACT as EXTRACT_INFORMATION; map it back to the internal enum name
+    if action_type_str == "EXTRACT_INFORMATION":
+        action_type_str = "EXTRACT"
+    if action_type_str not in ActionType.__members__:
+        raise UnsupportedActionType(action_type=action_type_str)
     action_type = ActionType[action_type_str]
 
     if not action_type.is_web_action() and action_type != ActionType.SCROLL:
@@ -111,11 +143,13 @@ def parse_action(
         click_context = action.get("click_context", None)
         if click_context:
             click_context = ClickContext.model_validate(click_context)
+        double_click = action.get("double_click", False)
         return ClickAction(
             **base_action_dict,
             file_url=file_url,
-            download=action.get("download", False),
+            download=action.get("download") or False,
             click_context=click_context,
+            repeat=2 if double_click else 1,
         )
 
     if action_type == ActionType.INPUT_TEXT:
@@ -125,26 +159,34 @@ def parse_action(
             input_or_select_context = InputOrSelectContext.model_validate(context_dict)
         return InputTextAction(
             **base_action_dict,
-            text=action["text"],
+            text=action.get("text"),
             input_or_select_context=input_or_select_context,
             totp_code_required=totp_code_required,
+        )
+
+    if action_type == ActionType.PASTE_TEXT:
+        return PasteTextAction(
+            **base_action_dict,
+            text=action.get("text"),
         )
 
     if action_type == ActionType.UPLOAD_FILE:
         # TODO: see if the element is a file input element. if it's not, convert this action into a click action
         return UploadFileAction(
             **base_action_dict,
-            file_url=action["file_url"],
+            file_url=action.get("file_url"),
         )
 
     # This action is not used in the current implementation. Click actions are used instead.
     if action_type == ActionType.DOWNLOAD_FILE:
-        return DownloadFileAction(**base_action_dict, file_name=action["file_name"])
+        return DownloadFileAction(**base_action_dict, file_name=action.get("file_name"))
 
     if action_type == ActionType.SELECT_OPTION:
-        option = action["option"]
+        option = action.get("option")
         if option is None:
             raise ValueError("SelectOptionAction requires an 'option' field")
+        if not isinstance(option, dict):
+            raise ValueError("SelectOptionAction requires 'option' to be an object")
 
         context_dict = action.get("context", {})
         if context_dict and len(context_dict) > 0:
@@ -164,13 +206,13 @@ def parse_action(
                 index=index,
             ),
             input_or_select_context=input_or_select_context,
-            download=action.get("download", False),
+            download=action.get("download") or False,
         )
 
     if action_type == ActionType.CHECKBOX:
         return CheckboxAction(
             **base_action_dict,
-            is_checked=action["is_checked"],
+            is_checked=action.get("is_checked"),
         )
 
     if action_type == ActionType.WAIT:
@@ -200,17 +242,23 @@ def parse_action(
         base_action_dict["skyvern_element_hash"] = None
         base_action_dict["skyvern_element_data"] = None
         # Support both "key" (single key from prompt) and "keys" (list, from code/legacy)
-        # Limited to navigation/submission keys to prevent misuse on regular form fields
+        # Navigation/submission keys are always allowed. Single digits and letters are allowed
+        # as a fallback for typing into hidden/overlay input components (e.g., 2FA digit boxes).
         allowed_keys = {"Enter", "Tab", "Escape", "ArrowDown", "ArrowUp"}
         key = action.get("key")
         if key:
-            if key not in allowed_keys:
-                LOG.warning("KEYPRESS action has unsupported key, skipping action", key=key)
+            is_single_char = len(key) == 1 and (key.isdigit() or key.isalpha())
+            if key not in allowed_keys and not is_single_char:
+                LOG.warning(
+                    "KEYPRESS action has unsupported key, skipping action",
+                    **llm_response_log_metadata(key),
+                )
                 return NullAction(**base_action_dict)
             keys = [key]
         else:
             keys = action.get("keys", ["Enter"])
-        return KeypressAction(**base_action_dict, keys=keys)
+        repeat = max(1, int(action.get("repeat", 1) or 1))
+        return KeypressAction(**base_action_dict, keys=keys, repeat=repeat)
 
     if action_type == ActionType.SCROLL:
         # SCROLL from extract-action prompt provides a direction and optionally an element_id
@@ -219,7 +267,10 @@ def parse_action(
         base_action_dict["skyvern_element_data"] = None
         direction = action.get("direction", "down").lower()
         if direction not in ("up", "down"):
-            LOG.warning("SCROLL action has unexpected direction, defaulting to down", direction=direction)
+            LOG.warning(
+                "SCROLL action has unexpected direction, defaulting to down",
+                **llm_response_log_metadata(direction),
+            )
             direction = "down"
         if direction == "up":
             scroll_x = 0
@@ -230,24 +281,140 @@ def parse_action(
         return ScrollAction(**base_action_dict, scroll_x=scroll_x, scroll_y=scroll_y)
 
     if action_type == ActionType.CLOSE_PAGE:
-        return ClosePageAction(**base_action_dict)
+        raw_index = action.get("tab_index")
+        if raw_index is None:
+            return ClosePageAction(**base_action_dict)
+        try:
+            tab_index = int(raw_index)
+        except (TypeError, ValueError):
+            LOG.warning(
+                "CLOSE_PAGE action returned with a non-integer tab_index, closing the current tab instead",
+                **llm_response_log_metadata(action),
+            )
+            return ClosePageAction(**base_action_dict)
+        return ClosePageAction(**base_action_dict, tab_index=tab_index)
+
+    if action_type == ActionType.EXTRACT:
+        # EXTRACT is a global page action, not element-targeted
+        base_action_dict["skyvern_element_hash"] = None
+        base_action_dict["skyvern_element_data"] = None
+        if not data_extraction_goal:
+            LOG.warning(
+                "EXTRACT action returned without a data extraction goal, skipping action",
+                **llm_response_log_metadata(action),
+            )
+            return NullAction(**base_action_dict)
+        return ExtractAction(
+            **base_action_dict,
+            data_extraction_goal=data_extraction_goal,
+            data_extraction_schema=extracted_information_schema,
+        )
+
+    if action_type == ActionType.GOTO_URL:
+        # GOTO_URL is a global navigation action, not element-targeted
+        base_action_dict["skyvern_element_hash"] = None
+        base_action_dict["skyvern_element_data"] = None
+        url = action.get("url")
+        if not url or not isinstance(url, str):
+            LOG.warning(
+                "GOTO_URL action returned without a url, skipping action",
+                **llm_response_log_metadata(action),
+            )
+            return NullAction(**base_action_dict)
+        try:
+            validated_url = prepend_scheme_and_validate_url(url.strip())
+        except InvalidUrl:
+            LOG.warning(
+                "GOTO_URL action returned with an invalid url, skipping action",
+                **llm_response_log_metadata(url),
+            )
+            return NullAction(**base_action_dict)
+        # LLM-generated navigation targets can be steered by page content, so block
+        # private/loopback/link-local hosts the same way the task URL boundary does.
+        host = urlparse(validated_url).hostname
+        if not host or is_blocked_host(host, resolve_dns=False):
+            LOG.warning(
+                "GOTO_URL action targets a blocked host, skipping action",
+                **llm_response_log_metadata(validated_url),
+            )
+            return NullAction(**base_action_dict)
+        return GotoUrlAction(**base_action_dict, url=validated_url)
+
+    if action_type == ActionType.RELOAD_PAGE:
+        base_action_dict["skyvern_element_hash"] = None
+        base_action_dict["skyvern_element_data"] = None
+        return ReloadPageAction(**base_action_dict)
+
+    if action_type == ActionType.NEW_TAB:
+        url = action.get("url")
+        if not url or not isinstance(url, str):
+            LOG.warning(
+                "NEW_TAB action returned without a url, skipping action",
+                **llm_response_log_metadata(action),
+            )
+            return NullAction(**base_action_dict)
+        try:
+            validated_url = prepend_scheme_and_validate_url(url.strip())
+        except InvalidUrl:
+            LOG.warning(
+                "NEW_TAB action returned with an invalid url, skipping action",
+                **llm_response_log_metadata(url),
+            )
+            return NullAction(**base_action_dict)
+        host = urlparse(validated_url).hostname
+        if not host or is_blocked_host(host, resolve_dns=False):
+            LOG.warning(
+                "NEW_TAB action targets a blocked host, skipping action",
+                **llm_response_log_metadata(validated_url),
+            )
+            return NullAction(**base_action_dict)
+        return NewTabAction(**base_action_dict, url=validated_url)
+
+    if action_type == ActionType.SWITCH_TAB:
+        raw_index = action.get("tab_index")
+        if raw_index is None:
+            LOG.warning(
+                "SWITCH_TAB action returned without a tab_index, skipping action",
+                **llm_response_log_metadata(action),
+            )
+            return NullAction(**base_action_dict)
+        try:
+            tab_index = int(raw_index)
+        except (TypeError, ValueError):
+            LOG.warning(
+                "SWITCH_TAB action returned with a non-integer tab_index, skipping action",
+                **llm_response_log_metadata(action),
+            )
+            return NullAction(**base_action_dict)
+        return SwitchTabAction(**base_action_dict, tab_index=tab_index)
 
     raise UnsupportedActionType(action_type=action_type)
 
 
+@traced(name="skyvern.agent.parse_actions")
 def parse_actions(
-    task: Task, step_id: str, step_order: int, scraped_page: ScrapedPage, json_response: list[Dict[str, Any]]
+    task: Task, step_id: str, step_order: int, scraped_page: ScrapedPage, json_response: list[Any]
 ) -> list[Action]:
     actions: list[Action] = []
+    _span = otel_trace.get_current_span()
+    _span.set_attribute("raw_action_count", len(json_response))
     context = skyvern_context.ensure_context()
     totp_code = context.totp_codes.get(task.task_id)
     totp_code_required = bool(totp_code)
+    non_object_entries: list[Any] = []
     for idx, action in enumerate(json_response):
+        # A planner refusal repaired into the actions array arrives as prose, and one bad
+        # response can carry dozens of such fragments. Collect them for a single log rather
+        # than letting each one fail inside parse_action.
+        if not isinstance(action, dict):
+            non_object_entries.append(action)
+            continue
         try:
             action_instance = parse_action(
                 action=action,
                 scraped_page=scraped_page,
                 data_extraction_goal=task.data_extraction_goal,
+                extracted_information_schema=task.extracted_information_schema,
                 totp_code_required=totp_code_required,
             )
             action_instance.organization_id = task.organization_id
@@ -260,33 +427,41 @@ def parse_actions(
                 LOG.warning(
                     "Agent decided to terminate",
                     task_id=task.task_id,
-                    llm_response=json_response,
-                    reasoning=action_instance.reasoning,
-                    actions=actions,
+                    **llm_response_log_metadata(json_response),
+                    action_type=type(action_instance).__name__,
                 )
             actions.append(action_instance)
 
-        except UnsupportedActionType:
+        except UnsupportedActionType as exc:
             LOG.error(
                 "Unsupported action type when parsing actions",
                 task_id=task.task_id,
-                raw_action=action,
-                exc_info=True,
+                error_type=type(exc).__name__,
+                **llm_response_log_metadata(action),
             )
-        except (ValidationError, ValueError):
+        except (ValidationError, ValueError) as exc:
             LOG.warning(
                 "Invalid action",
                 task_id=task.task_id,
-                raw_action=action,
-                exc_info=True,
+                error_type=type(exc).__name__,
+                **llm_response_log_metadata(action),
             )
-        except Exception:
+        except Exception as exc:
             LOG.error(
                 "Failed to marshal action",
                 task_id=task.task_id,
-                raw_action=action,
-                exc_info=True,
+                error_type=type(exc).__name__,
+                **llm_response_log_metadata(action),
             )
+
+    if non_object_entries:
+        LOG.warning(
+            "Skipped non-object entries in the actions array",
+            task_id=task.task_id,
+            skipped_count=len(non_object_entries),
+            raw_action_count=len(json_response),
+            parsed_action_count=len(actions),
+        )
 
     ############################ This part of code might not be needed ############################
     # Reason #1. validation can be done in action handler but not in parser
@@ -300,8 +475,8 @@ def parse_actions(
         LOG.warning(
             "Missing elements in scraped page",
             task_id=task.task_id,
-            missing_element_ids=missing_element_ids,
-            all_element_ids=all_element_ids,
+            missing_element_ids_count=len(missing_element_ids),
+            all_element_ids_count=len(all_element_ids),
         )
     ############################ This part of code might not be needed ############################
     return actions
@@ -311,6 +486,7 @@ async def parse_cua_actions(
     task: Task,
     step: Step,
     response: OpenAIResponse,
+    allowed_credential_parameter_keys: Sequence[str] | None = None,
 ) -> list[Action]:
     computer_calls = [item for item in response.output if item.type == "computer_call"]
     reasonings = [item for item in response.output if item.type == "reasoning"]
@@ -324,13 +500,15 @@ async def parse_cua_actions(
             if idx < len(reasonings):
                 try:
                     reasoning = reasonings[idx].summary[0].text
-                except Exception:
-                    LOG.exception(
+                except Exception as exc:
+                    LOG.error(
                         "Failed to parse reasoning",
                         task_id=task.task_id,
                         step_id=step.step_id,
                         step_order=step.order,
                         action_order=idx,
+                        error_type=type(exc).__name__,
+                        **llm_response_log_metadata(reasonings[idx]),
                     )
 
             match action_type:
@@ -404,7 +582,7 @@ async def parse_cua_actions(
                             step_id=step.step_id,
                             step_order=step.order,
                             action_order=idx,
-                            whole_path=whole_path,
+                            **llm_response_log_metadata(whole_path),
                         )
                         action = WaitAction(
                             seconds=5,
@@ -436,13 +614,15 @@ async def parse_cua_actions(
             action.step_order = step.order
             action.action_order = idx
             actions.append(action)
-        except Exception:
-            LOG.exception(
+        except Exception as exc:
+            LOG.error(
                 "Failed to parse action",
                 task_id=task.task_id,
                 step_id=step.step_id,
                 step_order=step.order,
                 action_order=idx,
+                error_type=type(exc).__name__,
+                **llm_response_log_metadata(cua_action),
             )
             break
     if not actions:
@@ -452,11 +632,13 @@ async def parse_cua_actions(
             step_id=step.step_id,
             organization_id=task.organization_id,
             workflow_run_id=task.workflow_run_id,
-            response=response.model_dump(),
+            **llm_response_log_metadata(response.model_dump()),
         )
         reasoning = reasonings[0].summary[0].text if reasonings and reasonings[0].summary else None
         assistant_message = assistant_messages[0].content[0].text if assistant_messages else None
-        actions = await generate_cua_fallback_actions(task, step, assistant_message, reasoning)
+        actions = await generate_cua_fallback_actions(
+            task, step, assistant_message, reasoning, allowed_credential_parameter_keys
+        )
     return actions
 
 
@@ -466,16 +648,22 @@ async def parse_anthropic_actions(
     assistant_content: list[dict[str, Any]],
     browser_window_dimension: Resolution,
     screenshot_resize_target_dimension: Resolution,
+    allowed_credential_parameter_keys: Sequence[str] | None = None,
 ) -> list[Action]:
     tool_calls = [block for block in assistant_content if block["type"] == "tool_use" and block["name"] == "computer"]
     reasonings = [block for block in assistant_content if block["type"] == "thinking"]
-    LOG.info("Anthropic tool calls", tool_calls=tool_calls, reasonings=reasonings, assistant_content=assistant_content)
+    LOG.info(
+        "Anthropic tool calls",
+        tool_call_count=len(tool_calls),
+        reasoning_count=len(reasonings),
+        assistant_content_count=len(assistant_content),
+    )
     if len(reasonings) > 1:
         LOG.warning(
             "Anthropic CUA: multiple reasonings in assistant content",
             task_id=task.task_id,
             step_id=step.step_id,
-            assistant_content=assistant_content,
+            assistant_content_count=len(assistant_content),
         )
     reasoning = reasonings[0]["thinking"] if reasonings else None
     idx = 0
@@ -494,7 +682,8 @@ async def parse_anthropic_actions(
                 if not coordinate:
                     LOG.warning(
                         "Anthropic CUA error: mouse move action has no coordinate",
-                        tool_call=tool_call,
+                        tool_call_type=type(tool_call).__name__,
+                        tool_call_keys_count=len(tool_call),
                     )
                     idx += 1
                     continue
@@ -531,7 +720,8 @@ async def parse_anthropic_actions(
                 if not coordinate:
                     LOG.warning(
                         "Anthropic CUA error: left click action has no coordinate and it doesn't have mouse_move before it",
-                        tool_call=tool_call,
+                        tool_call_type=type(tool_call).__name__,
+                        tool_call_keys_count=len(tool_call),
                     )
                     idx += 1
                     continue
@@ -556,6 +746,7 @@ async def parse_anthropic_actions(
                         y=y,
                         button=button,
                         repeat=repeat,
+                        held_keys=tool_call_input.get("text") or None,
                         reasoning=reasoning,
                         intention=reasoning,
                         response=response,
@@ -573,7 +764,8 @@ async def parse_anthropic_actions(
                 if not text:
                     LOG.warning(
                         "Anthropic CUA error: type action has no text",
-                        tool_call=tool_call,
+                        tool_call_type=type(tool_call).__name__,
+                        tool_call_keys_count=len(tool_call),
                     )
                     idx += 1
                     continue
@@ -598,7 +790,8 @@ async def parse_anthropic_actions(
                 if not text:
                     LOG.warning(
                         "Anthropic CUA error: key action has no text",
-                        tool_call=tool_call,
+                        tool_call_type=type(tool_call).__name__,
+                        tool_call_keys_count=len(tool_call),
                     )
                     idx += 1
                     continue
@@ -646,7 +839,7 @@ async def parse_anthropic_actions(
                 coordinate = tool_call_input.get("coordinate")
                 if coordinate:
                     x, y = validate_and_get_coordinates(
-                        coordinate, browser_window_dimension, screenshot_resize_target_dimension
+                        coordinate, screenshot_resize_target_dimension, browser_window_dimension
                     )
                 scroll_direction = tool_call_input.get("scroll_direction")
                 scroll_amount = tool_call_input.get("scroll_amount")
@@ -665,7 +858,8 @@ async def parse_anthropic_actions(
                 else:
                     LOG.warning(
                         "Anthropic CUA error: unsupported scroll direction",
-                        tool_call=tool_call,
+                        tool_call_type=type(tool_call).__name__,
+                        tool_call_keys_count=len(tool_call),
                     )
                     idx += 1
                     continue
@@ -695,7 +889,7 @@ async def parse_anthropic_actions(
                 x, y = None, None
                 if coordinate:
                     x, y = validate_and_get_coordinates(
-                        coordinate, browser_window_dimension, screenshot_resize_target_dimension
+                        coordinate, screenshot_resize_target_dimension, browser_window_dimension
                     )
                 direction = "down" if action == "left_mouse_down" else "up"
                 response = f"Left mouse {direction} at: ({x}, {y})"
@@ -721,20 +915,27 @@ async def parse_anthropic_actions(
                 coordinate = tool_call_input.get("coordinate")
                 start_coordinate = tool_call_input.get("start_coordinate")
                 LOG.info(
-                    "Anthropic CUA left click drag action", coordinate=coordinate, start_coordinate=start_coordinate
+                    "Anthropic CUA left click drag action",
+                    coordinate_type=type(coordinate).__name__,
+                    coordinate_length=len(coordinate) if isinstance(coordinate, (list, tuple, str)) else None,
+                    start_coordinate_type=type(start_coordinate).__name__,
+                    start_coordinate_length=(
+                        len(start_coordinate) if isinstance(start_coordinate, (list, tuple, str)) else None
+                    ),
                 )
                 if not coordinate or not start_coordinate:
                     LOG.warning(
                         "Anthropic CUA error: left click drag action has no coordinate or start coordinate",
-                        tool_call=tool_call,
+                        tool_call_type=type(tool_call).__name__,
+                        tool_call_keys_count=len(tool_call),
                     )
                     idx += 1
                     continue
                 x, y = validate_and_get_coordinates(
-                    coordinate, browser_window_dimension, screenshot_resize_target_dimension
+                    coordinate, screenshot_resize_target_dimension, browser_window_dimension
                 )
                 start_x, start_y = validate_and_get_coordinates(
-                    start_coordinate, browser_window_dimension, screenshot_resize_target_dimension
+                    start_coordinate, screenshot_resize_target_dimension, browser_window_dimension
                 )
                 response = f"Drag from ({start_x}, {start_y}) to ({x}, {y})"
                 reasoning = reasoning or response
@@ -775,22 +976,27 @@ async def parse_anthropic_actions(
             else:
                 LOG.error(
                     "Anthropic CUA error: unsupported action",
-                    tool_call=tool_call,
+                    tool_call_type=type(tool_call).__name__,
+                    tool_call_keys_count=len(tool_call),
                 )
             idx += 1
-        except Exception:
-            LOG.exception(
+        except Exception as exc:
+            LOG.error(
                 "Anthropic CUA error: failed to parse action",
                 task_id=task.task_id,
                 step_id=step.step_id,
-                tool_call=tool_call,
+                tool_call_type=type(tool_call).__name__,
+                tool_call_keys_count=len(tool_call),
+                error_type=type(exc).__name__,
             )
             break
     if not actions:
         reasoning = reasonings[0]["thinking"] if reasonings else None
         assistant_messages = [block for block in assistant_content if block["type"] == "text"]
         assistant_message = assistant_messages[0]["text"] if assistant_messages else None
-        actions = await generate_cua_fallback_actions(task, step, assistant_message, reasoning)
+        actions = await generate_cua_fallback_actions(
+            task, step, assistant_message, reasoning, allowed_credential_parameter_keys
+        )
     return actions
 
 
@@ -814,6 +1020,7 @@ async def generate_cua_fallback_actions(
     step: Step,
     assistant_message: str | None,
     reasoning: str | None,
+    allowed_credential_parameter_keys: Sequence[str] | None = None,
 ) -> list[Action]:
     fallback_action_prompt = prompt_engine.load_prompt(
         "cua-fallback-action",
@@ -822,14 +1029,13 @@ async def generate_cua_fallback_actions(
         assistant_reasoning=reasoning,
     )
 
-    action_response = await app.LLM_API_HANDLER(
+    action_response = await get_org_aware_primary_llm_api_handler(default=app.LLM_API_HANDLER)(
         prompt=fallback_action_prompt,
         prompt_name="cua-fallback-action",
         step=step,
     )
-    LOG.info("Fallback action response", action_response=action_response)
+    LOG.info("Fallback action response", **llm_response_log_metadata(action_response))
     skyvern_action_type = action_response.get("action")
-    useful_information = action_response.get("useful_information")
 
     # use 'other' action as fallback in the 'cua-fallback-action' prompt
     # it can avoid LLM returning unreasonable actions, and fallback to use 'wait' action in agent instead
@@ -843,11 +1049,9 @@ async def generate_cua_fallback_actions(
             "Updating task with useful information",
             task_id=task.task_id,
             organization_id=task.organization_id,
-            useful_information=useful_information,
-            assistant_message=assistant_message,
-            reasoning=reasoning,
+            **llm_response_log_metadata(action_response),
         )
-        await app.DATABASE.update_task(
+        await app.DATABASE.tasks.update_task(
             task.task_id,
             organization_id=task.organization_id,
             extracted_information=assistant_message,
@@ -883,8 +1087,11 @@ async def generate_cua_fallback_actions(
                     organization_id=task.organization_id,
                     task_id=task.task_id,
                     workflow_run_id=task.workflow_run_id,
+                    otp_request_id=task.otp_request_id,
                     totp_verification_url=task.totp_verification_url,
                     totp_identifier=task.totp_identifier,
+                    expected_otp_type=OTPType.MAGIC_LINK,
+                    task_url=task.url,
                 )
                 if not otp_value or otp_value.get_otp_type() != OTPType.MAGIC_LINK:
                     raise NoTOTPVerificationCodeFound()
@@ -896,12 +1103,16 @@ async def generate_cua_fallback_actions(
                     intention=reasoning,
                     is_magic_link=True,
                 )
-            except NoTOTPVerificationCodeFound:
-                reasoning_suffix = "No magic link found"
+            except NoTOTPVerificationCodeFound as e:
+                reasoning_suffix = (
+                    f"No magic link found.{describe_webhook_contract_failure(e.webhook_diagnostics)}"
+                    f"{describe_sources_checked(e.sources_checked)}"
+                )
                 reasoning = f"{reasoning}. {reasoning_suffix}" if reasoning else reasoning_suffix
                 action = TerminateAction(
                     reasoning=reasoning,
                     intention=reasoning,
+                    errors=[GetTOTPVerificationCodeError(reason=reasoning_suffix).to_user_defined_error()],
                 )
             except FailedToGetTOTPVerificationCode as e:
                 reasoning_suffix = f"Failed to get magic link. Reason: {e.reason}"
@@ -909,59 +1120,125 @@ async def generate_cua_fallback_actions(
                 action = TerminateAction(
                     reasoning=reasoning,
                     intention=reasoning,
+                    errors=[GetTOTPVerificationCodeError(reason=reasoning_suffix).to_user_defined_error()],
                 )
         else:
+            missing_source_error = MissingTOTPSourceError()
+            LOG.warning(
+                "Magic-link action requested but no TOTP source configured",
+                task_id=task.task_id,
+                workflow_run_id=task.workflow_run_id,
+                totp_verification_url=strip_query_params(task.totp_verification_url)
+                if task.totp_verification_url
+                else None,
+                totp_identifier=task.totp_identifier,
+                organization_id=task.organization_id,
+            )
+            reasoning = (
+                f"{reasoning}. {missing_source_error.reasoning}" if reasoning else missing_source_error.reasoning
+            )
             action = TerminateAction(
                 reasoning=reasoning,
                 intention=reasoning,
+                errors=[missing_source_error.to_user_defined_error()],
             )
 
     elif skyvern_action_type == "get_verification_code":
-        # 1. Check navigation payload first for inline OTP.
-        otp_value = extract_totp_from_navigation_inputs(task.navigation_payload)
-        # 2. Then try to generate TOTP from credential if payload has no OTP.
-        if not otp_value:
-            otp_value = try_generate_totp_from_credential(task.workflow_run_id)
-        # 3. Lastly, poll for OTP if organization has config and no OTP was found yet.
-        if not otp_value and task.organization_id:
-            LOG.info(
-                "Getting verification code for CUA",
-                task_id=task.task_id,
-                organization_id=task.organization_id,
-                workflow_run_id=task.workflow_run_id,
-                totp_verification_url=task.totp_verification_url,
-                totp_identifier=task.totp_identifier,
+        try:
+            otp_value = await resolve_otp_value(
+                task,
+                expected_otp_type=OTPType.TOTP,
+                allowed_credential_parameter_keys=allowed_credential_parameter_keys,
             )
-            try:
-                otp_value = await poll_otp_value(
-                    organization_id=task.organization_id,
-                    task_id=task.task_id,
-                    workflow_run_id=task.workflow_run_id,
-                    totp_verification_url=task.totp_verification_url,
-                    totp_identifier=task.totp_identifier,
-                )
-            except NoTOTPVerificationCodeFound:
-                reasoning_suffix = "No verification code found"
-                reasoning = f"{reasoning}. {reasoning_suffix}" if reasoning else reasoning_suffix
-            except FailedToGetTOTPVerificationCode as e:
-                reasoning_suffix = f"Failed to get verification code. Reason: {e.reason}"
-                reasoning = f"{reasoning}. {reasoning_suffix}" if reasoning else reasoning_suffix
+        except NoTOTPVerificationCodeFound as e:
+            otp_value = None
+            reasoning_suffix = (
+                f"No verification code found.{describe_webhook_contract_failure(e.webhook_diagnostics)}"
+                f"{describe_sources_checked(e.sources_checked)}"
+            )
+            reasoning = f"{reasoning}. {reasoning_suffix}" if reasoning else reasoning_suffix
+        except FailedToGetTOTPVerificationCode as e:
+            otp_value = None
+            reasoning_suffix = f"Failed to get verification code. Reason: {e.reason}"
+            reasoning = f"{reasoning}. {reasoning_suffix}" if reasoning else reasoning_suffix
 
         # OTP value obtained - use it as verification code
         if otp_value and otp_value.get_otp_type() == OTPType.TOTP:
             verification_code = otp_value.value
-            reasoning = reasoning or f"Received verification code: {verification_code}"
+            reasoning = reasoning or "Received a verification code"
             action = VerificationCodeAction(
                 verification_code=verification_code,
                 reasoning=reasoning,
                 intention=reasoning,
             )
-        # Terminate the task since OTP is necessary but wasn't found/generated
         else:
-            action = TerminateAction(
-                reasoning=reasoning,
-                intention=reasoning,
+            # Three-way classification: missing config, configured-but-empty (any of
+            # URL / identifier / credential), or wrong-type otp_value. Each gets a
+            # distinct customer-visible signal so webhook consumers can branch.
+            has_credential = has_credential_totp_candidate(task.workflow_run_id, allowed_credential_parameter_keys)
+            no_source_configured = (
+                otp_value is None and not task.totp_verification_url and not task.totp_identifier and not has_credential
             )
+            configured_but_empty = otp_value is None and not no_source_configured
+            if no_source_configured:
+                missing_source_error = MissingTOTPSourceError()
+                LOG.warning(
+                    "Verification-code action requested but no TOTP source configured",
+                    task_id=task.task_id,
+                    workflow_run_id=task.workflow_run_id,
+                    totp_verification_url=strip_query_params(task.totp_verification_url)
+                    if task.totp_verification_url
+                    else None,
+                    totp_identifier=task.totp_identifier,
+                    organization_id=task.organization_id,
+                )
+                reasoning = (
+                    f"{reasoning}. {missing_source_error.reasoning}" if reasoning else missing_source_error.reasoning
+                )
+                action = TerminateAction(
+                    reasoning=reasoning,
+                    intention=reasoning,
+                    errors=[missing_source_error.to_user_defined_error()],
+                )
+            elif configured_but_empty:
+                # Source configured (URL, identifier, or credential) but no code obtained.
+                # Could be silent poll_otp_value None-return, broken delivery, or
+                # credential generation failure. Attach OTP_ERROR so programmatic
+                # consumers can branch — distinguishes from the wrong-type case below.
+                if task.totp_verification_url:
+                    polled_source = f"totp_verification_url={strip_query_params(task.totp_verification_url)}"
+                elif task.totp_identifier:
+                    polled_source = f"totp_identifier={task.totp_identifier}"
+                else:
+                    polled_source = "credential parameter with TOTP"
+                LOG.warning(
+                    "TOTP source configured but produced no code",
+                    task_id=task.task_id,
+                    workflow_run_id=task.workflow_run_id,
+                    totp_verification_url=strip_query_params(task.totp_verification_url)
+                    if task.totp_verification_url
+                    else None,
+                    totp_identifier=task.totp_identifier,
+                    has_credential_totp=has_credential,
+                    organization_id=task.organization_id,
+                )
+                reasoning_suffix = (
+                    f"Configured TOTP source ({polled_source}) produced no code — "
+                    "check delivery endpoint or contact Skyvern support if the issue persists."
+                )
+                reasoning = f"{reasoning}. {reasoning_suffix}" if reasoning else reasoning_suffix
+                action = TerminateAction(
+                    reasoning=reasoning,
+                    intention=reasoning,
+                    errors=[GetTOTPVerificationCodeError(reason=reasoning_suffix).to_user_defined_error()],
+                )
+            else:
+                # otp_value is non-None but wrong type (e.g. magic link returned for
+                # a TOTP request). Source exists, wrong shape. No new error code.
+                action = TerminateAction(
+                    reasoning=reasoning,
+                    intention=reasoning,
+                )
 
     action.organization_id = task.organization_id
     action.workflow_run_id = task.workflow_run_id
@@ -989,12 +1266,13 @@ async def parse_ui_tars_actions(
                 action = _create_ui_tars_action(parsed_action, task, step, browser_window_dimension, idx)
                 if action:
                     actions.append(action)
-            except Exception:
-                LOG.exception(
+            except Exception as exc:
+                LOG.error(
                     "Failed to create UI-TARS action",
                     task_id=task.task_id,
                     step_id=step.step_id,
-                    parsed_action=parsed_action,
+                    error_type=type(exc).__name__,
+                    **llm_response_log_metadata(parsed_action),
                 )
                 continue
 
@@ -1003,17 +1281,18 @@ async def parse_ui_tars_actions(
                 "No valid actions generated from UI-TARS response",
                 task_id=task.task_id,
                 step_id=step.step_id,
-                response_preview=response_content[:200],
+                **llm_response_log_metadata(response_content),
             )
 
         return actions
 
-    except Exception:
-        LOG.exception(
+    except Exception as exc:
+        LOG.error(
             "Failed to parse UI-TARS actions",
             task_id=task.task_id,
             step_id=step.step_id,
-            response_content=response_content[:200],
+            error_type=type(exc).__name__,
+            **llm_response_log_metadata(response_content),
         )
         return []
 
@@ -1093,11 +1372,11 @@ def _parse_ui_tars_response(response_content: str, browser_window_dimension: Res
                 parsed_action["thought"] = thought
                 parsed_action["browser_window_dimension"] = browser_window_dimension
                 parsed_actions.append(parsed_action)
-        except Exception:
+        except Exception as exc:
             LOG.warning(
                 "Failed to parse individual UI-TARS action",
-                action_str=action_str,
-                exc_info=True,
+                error_type=type(exc).__name__,
+                **llm_response_log_metadata(action_str),
             )
             continue
 
@@ -1129,20 +1408,20 @@ def _parse_single_action(action_str: str) -> dict[str, Any] | None:
         # Get arguments
         action_inputs = {}
         for kw in call.keywords:
-            if kw.arg and isinstance(kw.value, (ast.Constant, ast.Str)):
-                if isinstance(kw.value, ast.Constant):
-                    value = kw.value.value
-                else:  # ast.Str for older Python versions
-                    value = kw.value.s
-                action_inputs[kw.arg] = value
+            if kw.arg and isinstance(kw.value, ast.Constant):
+                action_inputs[kw.arg] = kw.value.value
 
         return {
             "action_type": func_name,
             "action_inputs": action_inputs,
         }
 
-    except Exception:
-        LOG.debug(f"Failed to parse action string: {action_str}", exc_info=True)
+    except Exception as exc:
+        LOG.debug(
+            "Failed to parse action string",
+            error_type=type(exc).__name__,
+            **llm_response_log_metadata(action_str),
+        )
         return None
 
 
@@ -1298,7 +1577,10 @@ def _create_ui_tars_action(
         )
 
     else:
-        LOG.warning(f"Unsupported UI-TARS action type: {action_type}")
+        LOG.warning(
+            "Unsupported UI-TARS action type",
+            **llm_response_log_metadata(action_type),
+        )
         return None
 
 
@@ -1371,6 +1653,10 @@ def _extract_ui_tars_coordinates(box_str: str, browser_window_dimension: Resolut
         else:
             return None, None
 
-    except Exception:
-        LOG.debug(f"Failed to parse UI-TARS coordinates: {box_str}", exc_info=True)
+    except Exception as exc:
+        LOG.debug(
+            "Failed to parse UI-TARS coordinates",
+            error_type=type(exc).__name__,
+            **llm_response_log_metadata(box_str),
+        )
         return None, None

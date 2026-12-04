@@ -18,12 +18,14 @@ export interface TotpCodeCreate {
     workflow_id?: string;
     /** The workflow run id that the TOTP code is for. It can be the workflow run id of the workflow run that the TOTP code is for. */
     workflow_run_id?: string;
+    /** Explicit request marker for strict run-bound OTP delivery. When present, only the exact bound run may claim this code. */
+    otp_request_id?: string;
     /** An optional field. The source of the TOTP code. e.g. email, sms, etc. */
     source?: string;
     /** The content of the TOTP code. It can be the email content that contains the TOTP code, or the sms message that contains the TOTP code. Skyvern will automatically extract the TOTP code from the content. */
     content: string;
     /** The timestamp when the TOTP code expires */
     expired_at?: string;
-    /** Optional. If provided, forces extraction of this specific OTP type (totp or magic_link). Use this when the content contains multiple OTP types and you want to specify which one to extract. */
+    /** Deprecated compatibility field. Skyvern auto-detects the OTP type from content, so this value does not constrain extraction. */
     type?: Skyvern.OtpType;
 }

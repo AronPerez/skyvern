@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 import { RunEngine } from "@/api/types";
 import {
   Select,
@@ -6,71 +8,68 @@ import {
   SelectTrigger,
   SelectValue,
 } from "./ui/select";
-import { cn } from "@/util/utils";
+import { BadgeLabel, type BadgeVariant } from "./BadgeLabel";
+
+const DEFAULT_ENGINE_VALUE = "default";
 
 type EngineOption = {
-  value: RunEngine;
-  label: string;
+  value: RunEngine | typeof DEFAULT_ENGINE_VALUE;
+  label: ReactNode;
   badge?: string;
-  badgeVariant?: "default" | "success" | "warning";
+  badgeVariant?: BadgeVariant;
 };
 
 type Props = {
   value: RunEngine | null;
-  onChange: (value: RunEngine) => void;
+  onChange: (value: RunEngine | null) => void;
   className?: string;
   availableEngines?: Array<RunEngine>;
 };
 
-const allEngineOptions: Array<EngineOption> = [
+const engineOptions: Array<EngineOption & { value: RunEngine }> = [
   {
-    value: RunEngine.SkyvernV1,
-    label: "Skyvern 1.0",
+    value: RunEngine.SkyvernV3,
+    label: "Skyvern 3.0",
     badge: "Recommended",
     badgeVariant: "success",
   },
   {
+    value: RunEngine.SkyvernV1,
+    label: "Skyvern 1.0",
+    badge: "Legacy",
+    badgeVariant: "default",
+  },
+  {
     value: RunEngine.SkyvernV2,
     label: "Skyvern 2.0",
-    badge: "Multi-Goal",
-    badgeVariant: "warning",
+    badge: "Legacy",
+    badgeVariant: "default",
   },
   {
     value: RunEngine.OpenaiCua,
     label: "OpenAI CUA",
+    badge: "Enterprise",
+    badgeVariant: "warning",
   },
   {
     value: RunEngine.AnthropicCua,
     label: "Anthropic CUA",
+    badge: "Enterprise",
+    badgeVariant: "warning",
   },
 ];
 
-// Default engines for blocks that don't support V2 mode
 const defaultEngines: Array<RunEngine> = [
   RunEngine.SkyvernV1,
+  RunEngine.SkyvernV3,
   RunEngine.OpenaiCua,
   RunEngine.AnthropicCua,
 ];
 
-function BadgeLabel({ option }: { option: EngineOption }) {
-  return (
-    <div className="flex items-center gap-2">
-      <span>{option.label}</span>
-      {option.badge && (
-        <span
-          className={cn("rounded px-1.5 py-0.5 text-[10px] font-medium", {
-            "bg-green-500/20 text-green-400": option.badgeVariant === "success",
-            "bg-amber-500/20 text-amber-400": option.badgeVariant === "warning",
-            "bg-slate-500/20 text-slate-400":
-              option.badgeVariant === "default" || !option.badgeVariant,
-          })}
-        >
-          {option.badge}
-        </span>
-      )}
-    </div>
-  );
-}
+const defaultOption: EngineOption = {
+  value: DEFAULT_ENGINE_VALUE,
+  label: "Default",
+};
 
 function RunEngineSelector({
   value,
@@ -79,25 +78,41 @@ function RunEngineSelector({
   availableEngines,
 }: Props) {
   const engines = availableEngines ?? defaultEngines;
-  const engineOptions = allEngineOptions.filter((opt) =>
-    engines.includes(opt.value),
-  );
-
-  const selectedOption = engineOptions.find(
-    (opt) => opt.value === (value ?? RunEngine.SkyvernV1),
-  );
+  const visibleEngines =
+    value && !engines.includes(value) ? [...engines, value] : engines;
+  const options: Array<EngineOption> = [
+    defaultOption,
+    ...engineOptions.filter((opt) => visibleEngines.includes(opt.value)),
+  ];
+  const selectValue = value ?? DEFAULT_ENGINE_VALUE;
+  const selectedOption = options.find((opt) => opt.value === selectValue);
 
   return (
-    <Select value={value ?? RunEngine.SkyvernV1} onValueChange={onChange}>
+    <Select
+      value={selectValue}
+      onValueChange={(next) =>
+        onChange(next === DEFAULT_ENGINE_VALUE ? null : (next as RunEngine))
+      }
+    >
       <SelectTrigger className={className}>
         <SelectValue>
-          {selectedOption && <BadgeLabel option={selectedOption} />}
+          {selectedOption && (
+            <BadgeLabel
+              label={selectedOption.label}
+              badge={selectedOption.badge}
+              badgeVariant={selectedOption.badgeVariant}
+            />
+          )}
         </SelectValue>
       </SelectTrigger>
       <SelectContent>
-        {engineOptions.map((option) => (
+        {options.map((option) => (
           <SelectItem key={option.value} value={option.value}>
-            <BadgeLabel option={option} />
+            <BadgeLabel
+              label={option.label}
+              badge={option.badge}
+              badgeVariant={option.badgeVariant}
+            />
           </SelectItem>
         ))}
       </SelectContent>

@@ -1,6 +1,5 @@
 import { useNavigate } from "react-router-dom";
-import { useQueryClient } from "@tanstack/react-query";
-import { useMutation } from "@tanstack/react-query";
+import { useQueryClient, useMutation } from "@tanstack/react-query";
 
 import { getClient } from "@/api/AxiosClient";
 import { toast } from "@/components/ui/use-toast";
@@ -20,31 +19,47 @@ function useCreateBrowserSessionMutation() {
   return useMutation({
     mutationFn: async ({
       proxyLocation = null,
+      proxySessionId = null,
       timeout = null,
       extensions = [],
       browserType = null,
+      generateBrowserProfile = false,
+      browserProfileId = null,
     }: {
       proxyLocation: ProxyLocation | null;
+      proxySessionId?: string | null;
       timeout: number | null;
       extensions?: BrowserSessionExtension[];
       browserType?: BrowserSessionType | null;
+      generateBrowserProfile?: boolean;
+      browserProfileId?: string | null;
     }) => {
       const client = await getClient(credentialGetter, "sans-api-v1");
       return client.post<string, { data: BrowserSession }>(
         "/browser_sessions",
         {
           proxy_location: proxyLocation,
+          proxy_session_id: proxySessionId,
           timeout,
           extensions,
           browser_type: browserType,
+          generate_browser_profile: generateBrowserProfile,
+          browser_profile_id: browserProfileId,
+          // Every caller of this hook starts a session the user is about to watch in the app.
+          needs_live_view: true,
         },
       );
     },
     onSuccess: (response) => {
+      const session = response.data;
+      queryClient.setQueryData(
+        ["browserSession", session.browser_session_id],
+        session,
+      );
       queryClient.invalidateQueries({
         queryKey: ["browser_sessions"],
       });
-      navigate(`/browser-session/${response.data.browser_session_id}`);
+      navigate(`/browser-session/${session.browser_session_id}`);
     },
     onError: (error: unknown) => {
       let errorMessage =

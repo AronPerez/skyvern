@@ -1,4 +1,6 @@
+import asyncio
 import hashlib
+from typing import Any
 
 import structlog
 from fastapi import BackgroundTasks, HTTPException, Request
@@ -8,15 +10,50 @@ from skyvern.config import settings
 from skyvern.exceptions import TaskNotFound
 from skyvern.forge import app
 from skyvern.forge.prompts import prompt_engine
+from skyvern.forge.sdk.api.llm.custom_llm_registry import (
+    CustomLLMNotFoundError,
+    ensure_custom_llm_model_registered_for_org,
+)
 from skyvern.forge.sdk.api.llm.exceptions import LLMProviderError
 from skyvern.forge.sdk.core.hashing import generate_url_hash
+from skyvern.forge.sdk.db.exceptions import OTPRequestAlreadyBoundError
 from skyvern.forge.sdk.executor.factory import AsyncExecutorFactory
 from skyvern.forge.sdk.schemas.organizations import Organization
 from skyvern.forge.sdk.schemas.task_generations import TaskGeneration, TaskGenerationBase
 from skyvern.forge.sdk.schemas.tasks import Task, TaskRequest, TaskResponse, TaskStatus
-from skyvern.schemas.runs import RunEngine, RunType
+from skyvern.forge.sdk.services import request_principal
+from skyvern.schemas.runs import RunEngine, RunStatus, RunType
+from skyvern.services import uploaded_file_service
+from skyvern.services.strict_otp_terminalization import fail_unclaimed_strict_task
+from skyvern.utils.deferred_cleanup import finish_cleanup_deferring_cancellation
+from skyvern.utils.secret_headers import UnresolvedMaskedHeader, resolve_masked_headers
+from skyvern.utils.url_validators import validate_fetch_url
 
 LOG = structlog.get_logger()
+
+_STRICT_OTP_ADMISSION_FAILURE_REASON = "Strict OTP task setup failed after admission."
+
+
+class InvalidTaskV1ModelError(ValueError):
+    pass
+
+
+async def _validate_task_v1_model_for_org(organization: Organization, model: dict[str, Any] | None) -> None:
+    if not model:
+        return
+
+    model_name = model.get("model_name")
+    if not isinstance(model_name, str):
+        return
+
+    try:
+        await ensure_custom_llm_model_registered_for_org(
+            model_name,
+            organization.organization_id,
+            app.DATABASE,
+        )
+    except CustomLLMNotFoundError as e:
+        raise InvalidTaskV1ModelError("Custom LLM model not found for organization") from e
 
 
 async def generate_task(user_prompt: str, organization: Organization) -> TaskGeneration:
@@ -25,11 +62,13 @@ async def generate_task(user_prompt: str, organization: Organization) -> TaskGen
     user_prompt_hash = hash_object.hexdigest()
     # check if there's a same user_prompt within the past x Hours
     # in the future, we can use vector db to fetch similar prompts
-    existing_task_generation = await app.DATABASE.get_task_generation_by_prompt_hash(
-        user_prompt_hash=user_prompt_hash, query_window_hours=settings.PROMPT_CACHE_WINDOW_HOURS
+    existing_task_generation = await app.DATABASE.workflow_params.get_task_generation_by_prompt_hash(
+        organization_id=organization.organization_id,
+        user_prompt_hash=user_prompt_hash,
+        query_window_hours=settings.PROMPT_CACHE_WINDOW_HOURS,
     )
     if existing_task_generation:
-        new_task_generation = await app.DATABASE.create_task_generation(
+        new_task_generation = await app.DATABASE.workflow_params.create_task_generation(
             organization_id=organization.organization_id,
             user_prompt=user_prompt,
             user_prompt_hash=user_prompt_hash,
@@ -53,7 +92,7 @@ async def generate_task(user_prompt: str, organization: Organization) -> TaskGen
         parsed_task_generation_obj = TaskGenerationBase.model_validate(llm_response)
 
         # generate a TaskGenerationModel
-        task_generation = await app.DATABASE.create_task_generation(
+        task_generation = await app.DATABASE.workflow_params.create_task_generation(
             organization_id=organization.organization_id,
             user_prompt=user_prompt,
             user_prompt_hash=user_prompt_hash,
@@ -76,6 +115,14 @@ async def generate_task(user_prompt: str, organization: Organization) -> TaskGen
         raise HTTPException(status_code=500, detail="Failed to generate task. Please try again later.")
 
 
+def reject_masked_extra_http_headers(headers: dict[str, str] | None) -> None:
+    # A new run has no stored headers, so a *** value could only be sent literally.
+    try:
+        resolve_masked_headers(headers, None, field_name="extra_http_headers")
+    except UnresolvedMaskedHeader as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 async def run_task(
     task: TaskRequest,
     organization: Organization,
@@ -84,53 +131,145 @@ async def run_task(
     x_api_key: str | None = None,
     request: Request | None = None,
     background_tasks: BackgroundTasks | None = None,
-) -> Task:
-    created_task = await app.agent.create_task(task, organization.organization_id)
-    url_hash = generate_url_hash(task.url)
-    run_type = RunType.task_v1
-    if engine == RunEngine.openai_cua:
-        run_type = RunType.openai_cua
-    elif engine == RunEngine.anthropic_cua:
-        run_type = RunType.anthropic_cua
-    elif engine == RunEngine.ui_tars:
-        run_type = RunType.ui_tars
-    await app.DATABASE.create_task_run(
-        task_run_type=run_type,
-        organization_id=organization.organization_id,
-        run_id=created_task.task_id,
-        title=task.title,
-        url=task.url,
-        url_hash=url_hash,
-    )
-    if x_max_steps_override:
-        LOG.info(
-            "Overriding max steps per run",
-            max_steps_override=x_max_steps_override,
-            organization_id=organization.organization_id,
+    ab_routing_eligible: bool = True,
+    file_ids: list[str] | None = None,
+) -> tuple[Task, RunEngine]:
+    reject_masked_extra_http_headers(task.extra_http_headers)
+    if task.totp_identifier is not None and not task.totp_identifier.strip():
+        task.totp_identifier = None
+    if task.browser_session_id or task.totp_identifier:
+        principal = request_principal.get_request_principal()
+        if principal is not None and principal.organization_id != organization.organization_id:
+            raise HTTPException(status_code=403, detail="Credential not accessible")
+        try:
+            if task.browser_session_id:
+                await app.AGENT_FUNCTION.enforce_browser_session_credential_use(principal, task.browser_session_id)
+            if task.totp_identifier:
+                await app.AGENT_FUNCTION.enforce_task_totp_credential_use(
+                    principal, organization.organization_id, task.totp_identifier
+                )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail="Credential not accessible") from exc
+    if engine == RunEngine.ui_tars and not settings.ENABLE_VOLCENGINE:
+        raise InvalidTaskV1ModelError("The ui-tars engine is not enabled on this server")
+    await _validate_task_v1_model_for_org(organization, task.model)
+    if task.url:
+        task.url = await asyncio.to_thread(validate_fetch_url, task.url)
+
+    try:
+        created_task = await app.agent.create_task(task, organization.organization_id)
+    except OTPRequestAlreadyBoundError as exc:
+        raise HTTPException(status_code=409, detail="otp_request_id is already bound to another run") from exc
+    try:
+        engine = await app.AGENT_FUNCTION.resolve_run_engine(
+            requested_engine=engine,
+            task=task,
+            organization=organization,
             task_id=created_task.task_id,
+            ab_eligible=ab_routing_eligible,
         )
-    await AsyncExecutorFactory.get_executor().execute_task(
-        request=request,
-        background_tasks=background_tasks,
-        task_id=created_task.task_id,
-        organization_id=organization.organization_id,
-        max_steps_override=x_max_steps_override,
-        browser_session_id=task.browser_session_id,
-        api_key=x_api_key,
-    )
-    return created_task
+        url_hash = generate_url_hash(task.url)
+        run_type = RunType.task_v1
+        if engine == RunEngine.openai_cua:
+            run_type = RunType.openai_cua
+        elif engine == RunEngine.anthropic_cua:
+            run_type = RunType.anthropic_cua
+        elif engine == RunEngine.ui_tars:
+            run_type = RunType.ui_tars
+        elif engine == RunEngine.skyvern_v3:
+            run_type = RunType.task_v3
+        await app.DATABASE.tasks.create_task_run(
+            task_run_type=run_type,
+            organization_id=organization.organization_id,
+            run_id=created_task.task_id,
+            title=task.title,
+            url=task.url,
+            url_hash=url_hash,
+            status=RunStatus.queued,
+        )
+        if x_max_steps_override:
+            LOG.info(
+                "Overriding max steps per run",
+                max_steps_override=x_max_steps_override,
+                organization_id=organization.organization_id,
+                task_id=created_task.task_id,
+            )
+        # Bound before dispatch so the run cannot reach teardown with nothing attached to delete.
+        await uploaded_file_service.attach_files_to_run(
+            file_ids=file_ids or [],
+            organization_id=organization.organization_id,
+            run_id=created_task.task_id,
+        )
+    except (Exception, asyncio.CancelledError):
+        if created_task.otp_request_id is not None:
+
+            async def finalize_admission_failure() -> None:
+                failed_task, finish_claimed = await app.DATABASE.tasks.update_task_and_claim_finish(
+                    created_task.task_id,
+                    organization_id=organization.organization_id,
+                    status=TaskStatus.failed,
+                    failure_reason=_STRICT_OTP_ADMISSION_FAILURE_REASON,
+                    keep_final_status=True,
+                )
+                if finish_claimed:
+                    await app.DATABASE.tasks.sync_task_run_status(
+                        organization_id=organization.organization_id,
+                        run_id=created_task.task_id,
+                        status=RunStatus.failed,
+                        started_at=failed_task.started_at,
+                        finished_at=failed_task.finished_at,
+                    )
+                    signing_key = x_api_key
+                    if not signing_key:
+                        api_key = await app.DATABASE.organizations.get_webhook_signing_api_key(
+                            organization.organization_id
+                        )
+                        signing_key = api_key.token if api_key is not None else None
+                    await app.agent.execute_task_webhook(task=failed_task, api_key=signing_key)
+
+            await finish_cleanup_deferring_cancellation(
+                finalize_admission_failure,
+                failure_message="Failed to finalize strict OTP task after admission error",
+                organization_id=organization.organization_id,
+                task_id=created_task.task_id,
+            )
+        raise
+    try:
+        await AsyncExecutorFactory.get_executor().execute_task(
+            request=request,
+            background_tasks=background_tasks,
+            task_id=created_task.task_id,
+            organization_id=organization.organization_id,
+            max_steps_override=x_max_steps_override,
+            browser_session_id=task.browser_session_id,
+            api_key=x_api_key,
+        )
+    except (Exception, asyncio.CancelledError):
+        # The executor may already have claimed the task, so only an unclaimed one is failed here.
+        if created_task.otp_request_id is not None:
+            await fail_unclaimed_strict_task(task_id=created_task.task_id, organization_id=organization.organization_id)
+        raise
+    # Return the resolved engine so callers report the run_type that actually executes (the A/B
+    # hook may reroute a default request to v3), not the pre-routing request engine.
+    return created_task, engine
 
 
-async def get_task_v1_response(task_id: str, organization_id: str | None = None) -> TaskResponse:
-    task_obj = await app.DATABASE.get_task(task_id, organization_id=organization_id)
+async def get_task_v1_response(
+    task_id: str,
+    organization_id: str | None = None,
+    *,
+    need_browser_log: bool = True,
+    need_final_screenshot: bool = True,
+) -> TaskResponse:
+    task_obj = await app.DATABASE.tasks.get_task(task_id, organization_id=organization_id)
     if not task_obj:
         raise TaskNotFound(task_id=task_id)
 
     # get step count efficiently via COUNT query
-    step_count = await app.DATABASE.get_task_step_count(task_id, organization_id)
+    step_count = await app.DATABASE.tasks.get_task_step_count(task_id, organization_id)
 
     # get latest step
-    latest_step = await app.DATABASE.get_latest_step(task_id, organization_id=organization_id)
+    latest_step = await app.DATABASE.tasks.get_latest_step(task_id, organization_id=organization_id)
     if not latest_step:
         return await app.agent.build_task_response(task=task_obj, step_count=step_count)
 
@@ -154,6 +293,7 @@ async def get_task_v1_response(task_id: str, organization_id: str | None = None)
         task=task_obj,
         last_step=latest_step,
         failure_reason=failure_reason,
-        need_browser_log=True,
+        need_browser_log=need_browser_log,
         step_count=step_count,
+        need_final_screenshot=need_final_screenshot,
     )

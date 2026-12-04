@@ -11,7 +11,19 @@ export interface CodeBlock {
     continue_on_failure?: boolean;
     model?: Record<string, unknown>;
     disable_cache?: boolean;
+    ignore_workflow_system_prompt?: boolean;
     next_loop_on_failure?: boolean;
     code: string;
     parameters?: Skyvern.CodeBlockParametersItem[];
+    prompt?: string;
+    steps?: Skyvern.CodeBlockStep[];
+    /** JSON schema of the object this block's return produces; keys match the return keys; null when the block returns nothing */
+    data_schema?: CodeBlock.DataSchema;
+}
+
+export namespace CodeBlock {
+    /**
+     * JSON schema of the object this block's return produces; keys match the return keys; null when the block returns nothing
+     */
+    export type DataSchema = Record<string, unknown> | unknown[] | string;
 }

@@ -8,24 +8,30 @@ import {
 } from "@xyflow/react";
 import { useRef } from "react";
 
-import { Button } from "@/components/ui/button";
 import {
   BranchContext,
   useWorkflowPanelStore,
 } from "@/store/WorkflowPanelStore";
-import { useProcessRecordingMutation } from "@/routes/browserSessions/hooks/useProcessRecordingMutation";
-import { useSopToBlocksMutation } from "@/routes/workflows/hooks/useSopToBlocksMutation";
-import { useDebugStore } from "@/store/useDebugStore";
-import { useRecordedBlocksStore } from "@/store/RecordedBlocksStore";
-import { useRecordingStore } from "@/store/useRecordingStore";
-import { useSettingsStore } from "@/store/SettingsStore";
+import { useWorkflowScopeReadOnly } from "../WorkflowScopeContext";
+import { useEmberActionStore } from "@/store/useEmberActionStore";
+import { useRecordingLauncherStore } from "@/store/useRecordingLauncherStore";
 import { cn } from "@/util/utils";
 import { toast } from "@/components/ui/use-toast";
 
-import { REACT_FLOW_EDGE_Z_INDEX } from "../constants";
-import type { NodeBaseData } from "../nodes/types";
+import {
+  REACT_FLOW_EDGE_Z_INDEX,
+  REACT_FLOW_SELECTED_NODE_Z,
+} from "../constants";
+import { SELECTED_RING_CLASSES } from "../selection/selectedRingClasses";
 import { WorkflowAddMenu } from "../WorkflowAddMenu";
-import { WorkflowAdderBusy } from "../WorkflowAdderBusy";
+import { findBranchContextForInsertion } from "../workflowInsertion";
+import {
+  blockLabelFor,
+  demonstrationInsertionFromNodes,
+  sopAttachmentDraft,
+  SOP_ACCEPT,
+  stageSopFile,
+} from "../workspaceAuthoringActions";
 
 function EdgeWithAddButton({
   source,
@@ -39,6 +45,7 @@ function EdgeWithAddButton({
   style = {},
   markerEnd,
 }: EdgeProps) {
+  const isReadOnly = useWorkflowScopeReadOnly();
   const nodes = useNodes();
   const [edgePath, labelX, labelY] = getBezierPath({
     sourceX,
@@ -48,13 +55,11 @@ function EdgeWithAddButton({
     targetY,
     targetPosition,
   });
-  const debugStore = useDebugStore();
-  const recordingStore = useRecordingStore();
-  const settingsStore = useSettingsStore();
-  const workflowStatePanel = useWorkflowPanelStore();
-  const setRecordedBlocks = useRecordedBlocksStore(
-    (state) => state.setRecordedBlocks,
+  const startDemonstration = useRecordingLauncherStore(
+    (state) => state.startDemonstration,
   );
+  const stageAttachment = useEmberActionStore((state) => state.stageAttachment);
+  const workflowStatePanel = useWorkflowPanelStore();
   const setWorkflowPanelState = useWorkflowPanelStore(
     (state) => state.setWorkflowPanelState,
   );
@@ -63,91 +68,8 @@ function EdgeWithAddButton({
 
   const sourceNode = nodes.find((node) => node.id === source);
 
-  const processRecordingMutation = useProcessRecordingMutation({
-    browserSessionId: settingsStore.browserSessionId,
-    onSuccess: (result) => {
-      setRecordedBlocks(result, {
-        previous: source,
-        next: target,
-        parent: sourceNode?.parentId,
-        connectingEdgeType: "edgeWithAddButton",
-      });
-    },
-  });
-
-  const sopToBlocksMutation = useSopToBlocksMutation({
-    onSuccess: (result) => {
-      // Reuse existing block insertion pattern
-      setRecordedBlocks(result, {
-        previous: source,
-        next: target,
-        parent: sourceNode?.parentId,
-        connectingEdgeType: "edgeWithAddButton",
-      });
-    },
-  });
-
-  // Derive upload state directly from mutation to avoid race conditions
-  const isUploadingSOP = sopToBlocksMutation.isPending;
-
-  const isProcessing = processRecordingMutation.isPending;
-
-  const isBusy =
-    (isProcessing || recordingStore.isRecording) &&
-    debugStore.isDebugMode &&
-    settingsStore.isUsingABrowser &&
-    workflowStatePanel.workflowPanelState.data?.previous === source &&
-    workflowStatePanel.workflowPanelState.data?.next === target &&
-    workflowStatePanel.workflowPanelState.data?.parent ===
-      (sourceNode?.parentId || undefined);
-
-  const isDisabled = !isBusy && recordingStore.isRecording;
-
-  const deriveBranchContext = (): BranchContext | undefined => {
-    if (
-      sourceNode &&
-      "data" in sourceNode &&
-      (sourceNode.data as NodeBaseData).conditionalBranchId &&
-      (sourceNode.data as NodeBaseData).conditionalNodeId
-    ) {
-      const sourceData = sourceNode.data as NodeBaseData;
-      return {
-        conditionalNodeId: sourceData.conditionalNodeId!,
-        conditionalLabel: sourceData.conditionalLabel ?? sourceData.label,
-        branchId: sourceData.conditionalBranchId!,
-        mergeLabel: sourceData.conditionalMergeLabel ?? null,
-      };
-    }
-
-    // If source node doesn't have branch context, check if it's inside a conditional block
-    // (e.g., StartNode or NodeAdderNode inside a conditional)
-    if (sourceNode?.parentId) {
-      const parentNode = nodes.find((n) => n.id === sourceNode.parentId);
-      if (parentNode?.type === "conditional" && "data" in parentNode) {
-        const conditionalData = parentNode.data as {
-          activeBranchId: string | null;
-          branches: Array<{ id: string }>;
-          label: string;
-          mergeLabel: string | null;
-        };
-        const activeBranchId = conditionalData.activeBranchId;
-        const activeBranch = conditionalData.branches?.find(
-          (b) => b.id === activeBranchId,
-        );
-
-        if (activeBranch) {
-          return {
-            conditionalNodeId: parentNode.id,
-            conditionalLabel: conditionalData.label,
-            branchId: activeBranch.id,
-            mergeLabel: conditionalData.mergeLabel ?? null,
-          };
-        }
-      }
-    }
-
-    return undefined;
-  };
+  const deriveBranchContext = (): BranchContext | undefined =>
+    findBranchContextForInsertion(nodes, source, sourceNode?.parentId);
 
   const updateWorkflowPanelState = (
     active: boolean,
@@ -159,7 +81,7 @@ function EdgeWithAddButton({
       data: {
         previous: source,
         next: target,
-        parent: branchContext?.conditionalNodeId ?? sourceNode?.parentId,
+        parent: sourceNode?.parentId,
         connectingEdgeType: "edgeWithAddButton",
         branchContext,
       },
@@ -167,28 +89,23 @@ function EdgeWithAddButton({
   };
 
   const onAdd = () => {
-    if (isDisabled) {
-      return;
-    }
     const branchContext = deriveBranchContext();
     updateWorkflowPanelState(true, branchContext);
   };
 
   const onRecord = () => {
-    if (recordingStore.isRecording) {
-      recordingStore.setIsRecording(false);
-    } else {
-      recordingStore.setIsRecording(true);
-      updateWorkflowPanelState(false);
+    const insertion = demonstrationInsertionFromNodes(nodes, {
+      previous: source,
+      next: target,
+      parent: sourceNode?.parentId,
+    });
+    if (!insertion) {
+      toast({
+        title: "Recording inside a loop or branch isn't supported yet",
+      });
+      return;
     }
-  };
-
-  const onEndRecord = () => {
-    if (recordingStore.isRecording) {
-      recordingStore.setIsRecording(false);
-    }
-
-    processRecordingMutation.mutate();
+    startDemonstration?.({ insertion });
   };
 
   const onUploadSOP = () => {
@@ -197,33 +114,52 @@ function EdgeWithAddButton({
 
   const handleSOPFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) {
       return;
     }
-    if (!file.name.toLowerCase().endsWith(".pdf")) {
-      toast({
-        variant: "destructive",
-        title: "Invalid file type",
-        description: "Please select a PDF file",
-      });
-      e.target.value = "";
-      return;
-    }
-    sopToBlocksMutation.mutate(file);
-    e.target.value = "";
+    stageSopFile(
+      file,
+      sopAttachmentDraft(
+        demonstrationInsertionFromNodes(nodes, {
+          previous: source,
+          next: target,
+          parent: sourceNode?.parentId,
+        }),
+        blockLabelFor(nodes, sourceNode?.parentId),
+      ),
+    );
   };
 
+  // Mirror NodeAdderNode's selection treatment so the two + CTAs feel like one affordance.
+  const isAdding =
+    workflowStatePanel.workflowPanelState.active &&
+    workflowStatePanel.workflowPanelState.content === "nodeLibrary" &&
+    workflowStatePanel.workflowPanelState.data?.previous === source &&
+    workflowStatePanel.workflowPanelState.data?.next === target &&
+    workflowStatePanel.workflowPanelState.data?.parent ===
+      (sourceNode?.parentId || undefined);
+
   const adder = (
-    <Button
-      size="icon"
-      className={cn("h-4 w-4 rounded-full transition-all hover:scale-150", {
-        "cursor-not-allowed bg-[grey] hover:scale-100 hover:bg-[grey] active:bg-[grey]":
-          isDisabled,
-      })}
+    <div
+      className={cn(
+        "flex h-6 w-6 items-center justify-center rounded-full bg-slate-50 transition-colors hover:bg-blue-50 hover:ring-2 hover:ring-blue-500/40",
+        { [SELECTED_RING_CLASSES]: isAdding },
+      )}
+      role="button"
+      tabIndex={0}
+      aria-label="Add block"
+      data-testid="edge-add-button"
       onClick={() => onAdd()}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onAdd();
+        }
+      }}
     >
-      <PlusIcon />
-    </Button>
+      <PlusIcon className="h-4 w-4 text-slate-950" />
+    </div>
   );
 
   const menu = (
@@ -233,40 +169,16 @@ function EdgeWithAddButton({
       onAdd={onAdd}
       onRecord={onRecord}
       onUploadSOP={onUploadSOP}
-      isUploadingSOP={isUploadingSOP}
+      canUploadSOP={stageAttachment !== null}
+      canRecordTask={startDemonstration !== null}
     >
       {adder}
     </WorkflowAddMenu>
   );
 
-  const busy = (
-    <WorkflowAdderBusy
-      color={isProcessing ? "white" : "red"}
-      operation={isProcessing ? "processing" : "recording"}
-      size="small"
-      onComplete={() => {
-        onEndRecord();
-      }}
-    >
-      {adder}
-    </WorkflowAdderBusy>
-  );
-
-  const handleCancelUpload = () => {
-    sopToBlocksMutation.cancel();
-  };
-
-  const sopUploadBusy = (
-    <WorkflowAdderBusy
-      color="#3b82f6"
-      operation="uploading"
-      size="small"
-      onComplete={() => {}}
-      onCancel={handleCancelUpload}
-    >
-      {adder}
-    </WorkflowAdderBusy>
-  );
+  if (isReadOnly) {
+    return <BaseEdge path={edgePath} markerEnd={markerEnd} style={style} />;
+  }
 
   return (
     <>
@@ -281,24 +193,21 @@ function EdgeWithAddButton({
             // everything inside EdgeLabelRenderer has no pointer events by default
             // if you have an interactive element, set pointer-events: all
             pointerEvents: "all",
-            zIndex: REACT_FLOW_EDGE_Z_INDEX + 1, // above the edge
+            // Inside parent nodes (e.g. for-loop), xyflow elevates the edge SVG
+            // via getElevatedEdgeZIndex (= edge.zIndex + sourceNode.internals.z).
+            // Stay above that elevated stack so the line never paints over the +.
+            zIndex: REACT_FLOW_EDGE_Z_INDEX + REACT_FLOW_SELECTED_NODE_Z + 1,
           }}
           className="nodrag nopan"
         >
           <input
             ref={fileInputRef}
             type="file"
-            accept=".pdf"
+            accept={SOP_ACCEPT}
             className="hidden"
             onChange={handleSOPFileChange}
           />
-          {isUploadingSOP
-            ? sopUploadBusy
-            : isBusy
-              ? busy
-              : isDisabled
-                ? adder
-                : menu}
+          {menu}
         </div>
       </EdgeLabelRenderer>
     </>

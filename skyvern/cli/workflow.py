@@ -2,75 +2,79 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
-import sys
 from pathlib import Path
-from typing import Any, Callable, Coroutine
+from typing import Any
 
 import typer
-from dotenv import load_dotenv
 
-from skyvern.config import settings
-from skyvern.utils.env_paths import resolve_backend_env_path
+from skyvern._cli_bootstrap import prepare_cli_runtime
+from skyvern.utils.env_paths import EnvIntent
 
-from .commands._output import output, output_error
-from .mcp_tools.workflow import skyvern_workflow_cancel as tool_workflow_cancel
-from .mcp_tools.workflow import skyvern_workflow_create as tool_workflow_create
-from .mcp_tools.workflow import skyvern_workflow_delete as tool_workflow_delete
-from .mcp_tools.workflow import skyvern_workflow_get as tool_workflow_get
-from .mcp_tools.workflow import skyvern_workflow_list as tool_workflow_list
-from .mcp_tools.workflow import skyvern_workflow_run as tool_workflow_run
-from .mcp_tools.workflow import skyvern_workflow_status as tool_workflow_status
-from .mcp_tools.workflow import skyvern_workflow_update as tool_workflow_update
+from .commands._output import resolve_inline_or_file, run_tool
+from .lazy import SkyvernTyperGroup
 
-workflow_app = typer.Typer(help="Manage Skyvern workflows.", no_args_is_help=True)
+workflow_app = typer.Typer(cls=SkyvernTyperGroup, help="Manage Skyvern workflows.", no_args_is_help=True)
 
 
-def _emit_tool_result(result: dict[str, Any], *, json_output: bool) -> None:
-    if json_output:
-        json.dump(result, sys.stdout, indent=2, default=str)
-        sys.stdout.write("\n")
-        if not result.get("ok", False):
-            raise SystemExit(1)
-        return
+async def tool_workflow_list(**kwargs: Any) -> dict[str, Any]:
+    from .mcp_tools.workflow import skyvern_workflow_list  # noqa: PLC0415
 
-    if result.get("ok", False):
-        output(result.get("data"), action=str(result.get("action", "")), json_mode=False)
-        return
-
-    err = result.get("error") or {}
-    output_error(str(err.get("message", "Unknown error")), hint=str(err.get("hint", "")), json_mode=False)
+    return await skyvern_workflow_list(**kwargs)
 
 
-def _run_tool(
-    runner: Callable[[], Coroutine[Any, Any, dict[str, Any]]],
-    *,
-    json_output: bool,
-    hint_on_exception: str,
-) -> None:
-    try:
-        result: dict[str, Any] = asyncio.run(runner())
-        _emit_tool_result(result, json_output=json_output)
-    except typer.BadParameter:
-        raise
-    except Exception as e:
-        output_error(str(e), hint=hint_on_exception, json_mode=json_output)
+async def tool_workflow_get(**kwargs: Any) -> dict[str, Any]:
+    from .mcp_tools.workflow import skyvern_workflow_get  # noqa: PLC0415
+
+    return await skyvern_workflow_get(**kwargs)
 
 
-def _resolve_inline_or_file(value: str | None, *, param_name: str) -> str | None:
-    if value is None or not value.startswith("@"):
-        return value
+async def tool_workflow_run_list(**kwargs: Any) -> dict[str, Any]:
+    from .mcp_tools.workflow import skyvern_workflow_run_list  # noqa: PLC0415
 
-    file_path = value[1:]
-    if not file_path:
-        raise typer.BadParameter(f"{param_name} file path cannot be empty after '@'.")
+    return await skyvern_workflow_run_list(**kwargs)
 
-    path = Path(file_path).expanduser()
-    try:
-        return path.read_text(encoding="utf-8")
-    except OSError as e:
-        raise typer.BadParameter(f"Unable to read {param_name} file '{path}': {e}") from e
+
+async def tool_workflow_create(**kwargs: Any) -> dict[str, Any]:
+    from .mcp_tools.workflow import skyvern_workflow_create  # noqa: PLC0415
+
+    return await skyvern_workflow_create(**kwargs)
+
+
+async def tool_workflow_update(**kwargs: Any) -> dict[str, Any]:
+    from .mcp_tools.workflow import skyvern_workflow_update  # noqa: PLC0415
+
+    return await skyvern_workflow_update(**kwargs)
+
+
+async def tool_workflow_delete(**kwargs: Any) -> dict[str, Any]:
+    from .mcp_tools.workflow import skyvern_workflow_delete  # noqa: PLC0415
+
+    return await skyvern_workflow_delete(**kwargs)
+
+
+async def tool_workflow_run(**kwargs: Any) -> dict[str, Any]:
+    from .mcp_tools.workflow import skyvern_workflow_run  # noqa: PLC0415
+
+    return await skyvern_workflow_run(**kwargs)
+
+
+async def tool_workflow_status(**kwargs: Any) -> dict[str, Any]:
+    from .mcp_tools.workflow import skyvern_workflow_status  # noqa: PLC0415
+
+    return await skyvern_workflow_status(**kwargs)
+
+
+async def tool_workflow_cancel(**kwargs: Any) -> dict[str, Any]:
+    from .mcp_tools.workflow import skyvern_workflow_cancel  # noqa: PLC0415
+
+    return await skyvern_workflow_cancel(**kwargs)
+
+
+async def tool_workflow_retry(**kwargs: Any) -> dict[str, Any]:
+    from .mcp_tools.workflow import skyvern_workflow_retry  # noqa: PLC0415
+
+    return await skyvern_workflow_retry(**kwargs)
 
 
 @workflow_app.callback()
@@ -83,8 +87,10 @@ def workflow_callback(
     ),
 ) -> None:
     """Load workflow CLI environment and optional API key override."""
-    load_dotenv(resolve_backend_env_path())
+    prepare_cli_runtime(intent=EnvIntent.CLOUD)
     if api_key:
+        from skyvern.config import settings  # noqa: PLC0415
+
         settings.SKYVERN_API_KEY = api_key
 
 
@@ -93,6 +99,7 @@ def workflow_list(
     search: str | None = typer.Option(
         None,
         "--search",
+        "--query",
         help="Search across workflow titles, folder names, and parameter metadata.",
     ),
     page: int = typer.Option(1, "--page", min=1, help="Page number (1-based)."),
@@ -114,21 +121,85 @@ def workflow_list(
             only_workflows=only_workflows,
         )
 
-    _run_tool(_run, json_output=json_output, hint_on_exception="Check your API key and workflow list filters.")
+    run_tool(
+        _run,
+        json_output=json_output,
+        hint_on_exception="Check your API key and workflow list filters.",
+        action="skyvern_workflow_list",
+        telemetry_tool_name="skyvern_workflow_list",
+    )
 
 
 @workflow_app.command("get")
 def workflow_get(
     workflow_id: str = typer.Option(..., "--id", help="Workflow permanent ID (wpid_...)."),
     version: int | None = typer.Option(None, "--version", min=1, help="Specific version to retrieve."),
+    definition_file: Path | None = typer.Option(
+        None,
+        "--definition-file",
+        help="Write only the authoring-shape workflow definition JSON to this path.",
+    ),
     json_output: bool = typer.Option(False, "--json", help="Output as JSON."),
 ) -> None:
     """Get a workflow definition by ID."""
 
     async def _run() -> dict[str, Any]:
-        return await tool_workflow_get(workflow_id=workflow_id, version=version)
+        result = await tool_workflow_get(workflow_id=workflow_id, version=version)
+        if definition_file is None or not result.get("ok"):
+            return result
 
-    _run_tool(_run, json_output=json_output, hint_on_exception="Check your API key and workflow ID.")
+        data = result.get("data") or {}
+        workflow_definition = data.get("workflow_definition")
+        if not isinstance(workflow_definition, dict):
+            raise RuntimeError("Workflow response has no workflow_definition; cannot write --definition-file")
+        exported = {
+            "title": data.get("title"),
+            "workflow_definition": workflow_definition,
+        }
+        if data.get("proxy_location") is not None:
+            exported["proxy_location"] = data["proxy_location"]
+        path = definition_file.expanduser()
+        path.write_text(f"{json.dumps(exported, indent=2, ensure_ascii=False)}\n", encoding="utf-8")
+        return {**result, "data": f"Wrote workflow definition to {path}"}
+
+    run_tool(
+        _run,
+        json_output=json_output,
+        hint_on_exception="Check your API key and workflow ID.",
+        action="skyvern_workflow_get",
+        telemetry_tool_name="skyvern_workflow_get",
+    )
+
+
+@workflow_app.command("runs")
+def workflow_runs(
+    workflow_id: str = typer.Option(..., "--id", help="Workflow permanent ID (wpid_...)."),
+    page: int = typer.Option(1, "--page", min=1, help="Page number (1-based)."),
+    page_size: int = typer.Option(10, "--page-size", min=1, max=100, help="Results per page."),
+    status: list[str] | None = typer.Option(None, "--status", help="Filter by workflow run status."),
+    search_key: str | None = typer.Option(None, "--search-key", help="Search run IDs, parameters, and headers."),
+    error_code: str | None = typer.Option(None, "--error-code", help="Filter by task error code."),
+    json_output: bool = typer.Option(False, "--json", help="Output as JSON."),
+) -> None:
+    """List runs for a workflow."""
+
+    async def _run() -> dict[str, Any]:
+        return await tool_workflow_run_list(
+            workflow_id=workflow_id,
+            page=page,
+            page_size=page_size,
+            status=status,
+            search_key=search_key,
+            error_code=error_code,
+        )
+
+    run_tool(
+        _run,
+        json_output=json_output,
+        hint_on_exception="Check your API key, workflow ID, and run filters.",
+        action="skyvern_workflow_run_list",
+        telemetry_tool_name="skyvern_workflow_run_list",
+    )
 
 
 @workflow_app.command("create")
@@ -149,15 +220,20 @@ def workflow_create(
     """Create a workflow."""
 
     async def _run() -> dict[str, Any]:
-        resolved_definition = _resolve_inline_or_file(definition, param_name="definition")
-        assert resolved_definition is not None
+        resolved_definition = resolve_inline_or_file(definition, param_name="definition")
         return await tool_workflow_create(
-            definition=resolved_definition,
+            definition=definition if resolved_definition is None else resolved_definition,
             format=definition_format,
             folder_id=folder_id,
         )
 
-    _run_tool(_run, json_output=json_output, hint_on_exception="Check the workflow definition syntax.")
+    run_tool(
+        _run,
+        json_output=json_output,
+        hint_on_exception="Check the workflow definition syntax.",
+        action="skyvern_workflow_create",
+        telemetry_tool_name="skyvern_workflow_create",
+    )
 
 
 @workflow_app.command("update")
@@ -178,15 +254,20 @@ def workflow_update(
     """Update a workflow definition."""
 
     async def _run() -> dict[str, Any]:
-        resolved_definition = _resolve_inline_or_file(definition, param_name="definition")
-        assert resolved_definition is not None
+        resolved_definition = resolve_inline_or_file(definition, param_name="definition")
         return await tool_workflow_update(
             workflow_id=workflow_id,
-            definition=resolved_definition,
+            definition=definition if resolved_definition is None else resolved_definition,
             format=definition_format,
         )
 
-    _run_tool(_run, json_output=json_output, hint_on_exception="Check the workflow ID and definition syntax.")
+    run_tool(
+        _run,
+        json_output=json_output,
+        hint_on_exception="Check the workflow ID and definition syntax.",
+        action="skyvern_workflow_update",
+        telemetry_tool_name="skyvern_workflow_update",
+    )
 
 
 @workflow_app.command("delete")
@@ -200,7 +281,13 @@ def workflow_delete(
     async def _run() -> dict[str, Any]:
         return await tool_workflow_delete(workflow_id=workflow_id, force=force)
 
-    _run_tool(_run, json_output=json_output, hint_on_exception="Check the workflow ID and your permissions.")
+    run_tool(
+        _run,
+        json_output=json_output,
+        hint_on_exception="Check the workflow ID and your permissions.",
+        action="skyvern_workflow_delete",
+        telemetry_tool_name="skyvern_workflow_delete",
+    )
 
 
 @workflow_app.command("run")
@@ -230,7 +317,7 @@ def workflow_run(
     """Run a workflow."""
 
     async def _run() -> dict[str, Any]:
-        resolved_params = _resolve_inline_or_file(params, param_name="params")
+        resolved_params = resolve_inline_or_file(params, param_name="params")
         return await tool_workflow_run(
             workflow_id=workflow_id,
             parameters=resolved_params,
@@ -242,7 +329,13 @@ def workflow_run(
             run_with=run_with,
         )
 
-    _run_tool(_run, json_output=json_output, hint_on_exception="Check the workflow ID and run parameters.")
+    run_tool(
+        _run,
+        json_output=json_output,
+        hint_on_exception="Check the workflow ID and run parameters.",
+        action="skyvern_workflow_run",
+        telemetry_tool_name="skyvern_workflow_run",
+    )
 
 
 @workflow_app.command("status")
@@ -253,9 +346,15 @@ def workflow_status(
     """Get workflow run status."""
 
     async def _run() -> dict[str, Any]:
-        return await tool_workflow_status(run_id=run_id)
+        return await tool_workflow_status(run_id=run_id, verbosity="full")
 
-    _run_tool(_run, json_output=json_output, hint_on_exception="Check the run ID and API key.")
+    run_tool(
+        _run,
+        json_output=json_output,
+        hint_on_exception="Check the run ID and API key.",
+        action="skyvern_workflow_status",
+        telemetry_tool_name="skyvern_workflow_status",
+    )
 
 
 @workflow_app.command("cancel")
@@ -268,4 +367,29 @@ def workflow_cancel(
     async def _run() -> dict[str, Any]:
         return await tool_workflow_cancel(run_id=run_id)
 
-    _run_tool(_run, json_output=json_output, hint_on_exception="Check the run ID and API key.")
+    run_tool(
+        _run,
+        json_output=json_output,
+        hint_on_exception="Check the run ID and API key.",
+        action="skyvern_workflow_cancel",
+        telemetry_tool_name="skyvern_workflow_cancel",
+    )
+
+
+@workflow_app.command("retry")
+def workflow_retry(
+    workflow_run_id: str = typer.Option(..., "--run-id", help="Workflow run ID to retry (wr_...)."),
+    json_output: bool = typer.Option(False, "--json", help="Output as JSON."),
+) -> None:
+    """Retry a terminal workflow run."""
+
+    async def _run() -> dict[str, Any]:
+        return await tool_workflow_retry(workflow_run_id=workflow_run_id)
+
+    run_tool(
+        _run,
+        json_output=json_output,
+        hint_on_exception="Check the workflow run ID and API key.",
+        action="skyvern_workflow_retry",
+        telemetry_tool_name="skyvern_workflow_retry",
+    )

@@ -14,6 +14,7 @@ import { ScrollArea, ScrollAreaViewport } from "@/components/ui/scroll-area";
 import { WorkflowParameterInput } from "@/routes/workflows/WorkflowParameterInput";
 import { getLabelForWorkflowParameterType } from "@/routes/workflows/editor/workflowEditorUtils";
 import type { WorkflowParameter } from "@/routes/workflows/types/workflowTypes";
+import { getInvalidJsonMessage } from "@/util/jsonParseError";
 
 /**
  * Validates a parameter value based on its type.
@@ -34,8 +35,7 @@ function validateParameterValue(value: unknown, type: string): string | null {
           JSON.parse(trimmed);
           return null;
         } catch (e) {
-          const message = e instanceof SyntaxError ? e.message : "Parse error";
-          return `Invalid JSON: ${message}`;
+          return getInvalidJsonMessage(trimmed, e);
         }
       }
       return null;
@@ -80,6 +80,8 @@ interface BlockParametersDialogProps {
   initialValues: Record<string, unknown>;
   onSubmit: (values: Record<string, unknown>) => void;
   isLoading?: boolean;
+  // Opened from the Doc: name the step in Doc words, not its internal label.
+  inDoc?: boolean;
 }
 
 function getDefaultValues(
@@ -120,6 +122,7 @@ function BlockParametersDialog({
   initialValues,
   onSubmit,
   isLoading = false,
+  inDoc = false,
 }: BlockParametersDialogProps) {
   const [values, setValues] = useState<Record<string, unknown>>({});
 
@@ -166,13 +169,39 @@ function BlockParametersDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-xl">
         <DialogHeader>
-          <DialogTitle>Enter Parameter Values</DialogTitle>
+          <DialogTitle>
+            {inDoc ? "Run this step with" : "Enter Input Values"}
+          </DialogTitle>
           <DialogDescription>
-            The block "{blockLabel}" requires the following parameters to run.
+            {inDoc
+              ? "This step uses these inputs."
+              : `The block "${blockLabel}" requires the following inputs to run.`}
           </DialogDescription>
         </DialogHeader>
 
-        <ScrollArea>
+        <ScrollArea
+          onKeyDown={(event) => {
+            // Enter runs from a typed field; Shift+Enter keeps its line break. Key events from
+            // portaled pickers (credential search) bubble here through React but are not ours.
+            const field = event.target as HTMLElement;
+            if (
+              event.key !== "Enter" ||
+              event.defaultPrevented ||
+              !event.currentTarget.contains(field) ||
+              event.shiftKey ||
+              event.nativeEvent.isComposing ||
+              // Safari ends composition before the Enter that commits a candidate, which then reports keyCode 229.
+              event.keyCode === 229 ||
+              !(
+                field instanceof HTMLTextAreaElement ||
+                field instanceof HTMLInputElement
+              )
+            )
+              return;
+            event.preventDefault();
+            if (!isLoading) handleSubmit();
+          }}
+        >
           {/* Height set to ~3.5 parameters to create visual cutoff hint */}
           <ScrollAreaViewport className="max-h-[340px]">
             {/* px-1 prevents focus ring from being clipped on left/right edges */}
@@ -186,14 +215,14 @@ function BlockParametersDialog({
                     >
                       {param.key}
                     </Label>
-                    <span className="text-sm text-slate-400">
+                    <span className="text-sm text-muted-foreground">
                       {getLabelForWorkflowParameterType(
                         param.workflow_parameter_type,
                       )}
                     </span>
                   </div>
                   {param.description && (
-                    <p className="text-sm text-slate-400">
+                    <p className="text-sm text-muted-foreground">
                       {param.description}
                     </p>
                   )}
@@ -232,6 +261,8 @@ function BlockParametersDialog({
                 <ReloadIcon className="mr-2 h-4 w-4 animate-spin" />
                 Running...
               </>
+            ) : inDoc ? (
+              "Run"
             ) : (
               "Run Block"
             )}

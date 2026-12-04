@@ -5,9 +5,10 @@
 log.txt
 log-ingestion.txt
 logs
+log
 *.log
 current.json
-.cyrus*
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
@@ -160,9 +161,16 @@ ig_*
 .idea/
 
 # Skyvern ignores
+browser_sessions/
+credential_vault/
 videos/
 skyvern/artifacts/
 artifacts/
+# The bare artifacts/ rule above is unanchored, so it would otherwise swallow the
+# SDK resources of the same name in BOTH clients, breaking the npm
+# release build and leaving skyvern.client.artifacts unimportable in CI.
+!skyvern-ts/client/src/api/resources/artifacts/
+!skyvern/client/artifacts/
 traces/
 *.pkl
 har/
@@ -170,7 +178,8 @@ postgres-data
 files/
 temp/
 
-# Streamlit ignores
+# Generated local deployment credentials
+.skyvern/
 **/secrets*.toml
 
 ## Frontend
@@ -186,6 +195,7 @@ tags.temp.tmp
 
 # copy of Chrome user profile from Chrome >= 136
 tmp/user_data_dir
+tmp/
 
 # Claude
 .claude/*

@@ -1,15 +1,18 @@
 """Real implementations of Azure clients (Vault and Storage) and their factories."""
 
+import os
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from mimetypes import add_type, guess_type
 from typing import IO, Self
 
 import structlog
-from azure.core.exceptions import ResourceNotFoundError
+from azure.core import MatchConditions
+from azure.core.exceptions import ResourceExistsError, ResourceNotFoundError
 from azure.identity.aio import ClientSecretCredential, DefaultAzureCredential
 from azure.keyvault.secrets.aio import SecretClient
 from azure.storage.blob import BlobSasPermissions, ContentSettings, StandardBlobTier, generate_blob_sas
-from azure.storage.blob.aio import BlobServiceClient
+from azure.storage.blob.aio import BlobServiceClient, StorageStreamDownloader
 
 from skyvern.config import settings
 from skyvern.forge.sdk.api.azure import (
@@ -19,6 +22,7 @@ from skyvern.forge.sdk.api.azure import (
     AzureUri,
 )
 from skyvern.forge.sdk.schemas.organizations import AzureClientSecretCredential
+from skyvern.utils.content_disposition import build_attachment_disposition
 
 # Register custom mime types for mimetypes guessing
 add_type("application/json", ".har")
@@ -47,20 +51,54 @@ class RealAsyncAzureVaultClient(AsyncAzureVaultClient):
         try:
             secret = await secret_client.get_secret(secret_name)
             return secret.value
-        except Exception as e:
-            LOG.exception("Failed to get secret from Azure Key Vault.", secret_name=secret_name, error=e)
+        except ResourceNotFoundError:
             return None
+        except Exception:
+            LOG.exception("Failed to get secret from Azure Key Vault.", secret_name=secret_name)
+            raise
         finally:
             await secret_client.close()
+
+    @staticmethod
+    async def _list_enabled_secret_versions(secret_client: SecretClient, secret_name: str) -> tuple[list[str], bool]:
+        previous_versions: list[str] = []
+        enumerated_any = False
+        try:
+            async for properties in secret_client.list_properties_of_secret_versions(secret_name):
+                enumerated_any = True
+                if properties.enabled is not False and properties.version is not None:
+                    previous_versions.append(properties.version)
+        except ResourceNotFoundError:
+            # A brand-new secret has no version history, so a not-found before any version is
+            # enumerated is expected. A not-found after enumeration started means pagination was
+            # interrupted, leaving un-enumerated prior versions readable, so the write must fail.
+            if enumerated_any:
+                raise
+            return previous_versions, True
+        return previous_versions, False
 
     async def create_or_update_secret(self, secret_name: str, secret_value: str, vault_name: str) -> str:
         secret_client = await self._get_secret_client(vault_name)
         try:
+            previous_versions, secret_missing = await self._list_enabled_secret_versions(secret_client, secret_name)
+            if secret_missing:
+                try:
+                    await secret_client.get_deleted_secret(secret_name)
+                except ResourceNotFoundError:
+                    pass
+                else:
+                    LOG.info("Recovering soft-deleted Azure secret before updating it", secret_name=secret_name)
+                    await secret_client.recover_deleted_secret(secret_name)
+                    previous_versions, _ = await self._list_enabled_secret_versions(secret_client, secret_name)
             secret = await secret_client.set_secret(secret_name, secret_value)
+            # Azure Key Vault leaves every prior version enabled and readable by explicit version id; disable
+            # the ones that predate this write so a rotated/detached secret value can't be read back.
+            for version in previous_versions:
+                await secret_client.update_secret_properties(secret_name, version, enabled=False)
             return secret.name
-        except Exception as e:
-            LOG.exception("Failed to create secret from Azure Key Vault.", secret_name=secret_name, error=e)
-            raise e
+        except Exception:
+            LOG.exception("Failed to create secret from Azure Key Vault.", secret_name=secret_name)
+            raise
         finally:
             await secret_client.close()
 
@@ -69,6 +107,10 @@ class RealAsyncAzureVaultClient(AsyncAzureVaultClient):
         try:
             secret = await secret_client.delete_secret(secret_name)
             return secret.name
+        except ResourceNotFoundError:
+            # An absent secret is already in the state a delete asks for, and a retry could never succeed.
+            LOG.info("Azure Key Vault secret already absent; nothing to delete", secret_name=secret_name)
+            return secret_name
         except Exception as e:
             LOG.exception("Failed to delete secret from Azure Key Vault.", secret_name=secret_name, error=e)
             raise e
@@ -144,6 +186,30 @@ class RealAsyncAzureStorageClient(AsyncAzureStorageClient):
             tags=tags,
         )
 
+    async def put_file_if_absent(
+        self,
+        uri: str,
+        data: bytes,
+        checksum: str,
+        tier: StandardBlobTier = StandardBlobTier.HOT,
+    ) -> None:
+        """Write a blob only if none exists. An existing blob with the same size and checksum is left alone; a different one raises."""
+        parsed = AzureUri(uri)
+        await self._ensure_container_exists(parsed.container)
+        container_client = self._get_blob_service_client().get_container_client(parsed.container)
+        try:
+            await container_client.upload_blob(
+                name=parsed.blob_path,
+                data=data,
+                overwrite=False,
+                standard_blob_tier=tier,
+                metadata={"sha256_checksum": checksum},
+            )
+        except ResourceExistsError:
+            existing = await container_client.get_blob_client(parsed.blob_path).get_blob_properties()
+            if existing.size != len(data) or (existing.metadata or {}).get("sha256_checksum") != checksum:
+                raise ValueError("existing object differs from the confirmed download") from None
+
     async def upload_file_from_path(
         self,
         uri: str,
@@ -191,14 +257,29 @@ class RealAsyncAzureStorageClient(AsyncAzureStorageClient):
         )
         return uri
 
-    async def download_file(self, uri: str, log_exception: bool = True) -> bytes | None:
+    async def download_file(
+        self,
+        uri: str,
+        log_exception: bool = True,
+        length: int | None = None,
+        *,
+        raise_on_error: bool = False,
+        on_version: Callable[[str], None] | None = None,
+    ) -> bytes | None:
+        """The whole blob, or only its first ``length`` bytes."""
         parsed = AzureUri(uri)
         try:
             client = self._get_blob_service_client()
             container_client = client.get_container_client(parsed.container)
             blob_client = container_client.get_blob_client(parsed.blob_path)
-            download = await blob_client.download_blob()
-            return await download.readall()
+            if length is None:
+                download = await blob_client.download_blob()
+            else:
+                download = await blob_client.download_blob(offset=0, length=length)
+            data = await download.readall()
+            if on_version is not None and (etag := download.properties.etag):
+                on_version(etag)
+            return data
         except ResourceNotFoundError:
             if log_exception:
                 LOG.warning("Azure blob not found", uri=uri)
@@ -206,7 +287,16 @@ class RealAsyncAzureStorageClient(AsyncAzureStorageClient):
         except Exception:
             if log_exception:
                 LOG.exception("Failed to download from Azure", uri=uri)
+            if raise_on_error:
+                raise
             return None
+
+    async def open_blob_download(self, uri: str, etag: str) -> StorageStreamDownloader[bytes]:
+        """A chunked download that fails once the blob is no longer the ``etag`` version."""
+        parsed = AzureUri(uri)
+        container_client = self._get_blob_service_client().get_container_client(parsed.container)
+        blob_client = container_client.get_blob_client(parsed.blob_path)
+        return await blob_client.download_blob(etag=etag, match_condition=MatchConditions.IfNotModified)
 
     async def get_blob_properties(self, uri: str) -> dict | None:
         parsed = AzureUri(uri)
@@ -225,8 +315,11 @@ class RealAsyncAzureStorageClient(AsyncAzureStorageClient):
         except ResourceNotFoundError:
             return None
         except Exception:
+            # Propagate transient/authz failures so callers that must distinguish "missing" from
+            # "unreadable" (the browser-profile content probe) don't treat a flaky read as not-found and
+            # overwrite a saved archive. Graceful callers wrap this via _get_object_info_safe / their own try.
             LOG.exception("Failed to get blob properties", uri=uri)
-            return None
+            raise
 
     async def blob_exists(self, uri: str) -> bool:
         parsed = AzureUri(uri)
@@ -265,8 +358,22 @@ class RealAsyncAzureStorageClient(AsyncAzureStorageClient):
             LOG.exception("Failed to list Azure blobs", container=container, prefix=prefix)
             return []
 
-    def create_sas_url(self, uri: str, expiry_hours: int = 24) -> str | None:
+    def create_sas_url(
+        self,
+        uri: str,
+        expiry_seconds: int = 24 * 60 * 60,
+        attachment_filename: str | None = None,
+        inline_content_type: str | None = None,
+    ) -> str | None:
         parsed = AzureUri(uri)
+        content_disposition = None
+        content_type = None
+        if attachment_filename is not None:
+            content_disposition = build_attachment_disposition(attachment_filename)
+            content_type = "application/octet-stream"
+        elif inline_content_type is not None:
+            content_disposition = "inline"
+            content_type = inline_content_type
         try:
             sas_token = generate_blob_sas(
                 account_name=self.account_name,
@@ -274,7 +381,9 @@ class RealAsyncAzureStorageClient(AsyncAzureStorageClient):
                 blob_name=parsed.blob_path,
                 account_key=self.account_key,
                 permission=BlobSasPermissions(read=True),
-                expiry=datetime.now(timezone.utc) + timedelta(hours=expiry_hours),
+                expiry=datetime.now(timezone.utc) + timedelta(seconds=expiry_seconds),
+                content_disposition=content_disposition,
+                content_type=content_type,
             )
             return (
                 f"https://{self.account_name}.blob.core.windows.net/{parsed.container}/{parsed.blob_path}?{sas_token}"
@@ -283,11 +392,30 @@ class RealAsyncAzureStorageClient(AsyncAzureStorageClient):
             LOG.exception("Failed to create SAS URL", uri=uri)
             return None
 
-    async def create_sas_urls(self, uris: list[str], expiry_hours: int = 24) -> list[str] | None:
+    async def create_sas_urls(
+        self,
+        uris: list[str],
+        expiry_seconds: int = 24 * 60 * 60,
+        attachment_filenames: list[str | None] | None = None,
+        inline_content_type: str | None = None,
+    ) -> list[str] | None:
+        """With ``attachment_filenames`` (one per uri, None for the blob basename), the URLs force an
+        attachment download as octet-stream so stored user content never renders on the storage origin.
+        ``inline_content_type`` instead serves every uri inline as that type."""
+        if attachment_filenames is not None and len(attachment_filenames) != len(uris):
+            raise ValueError("attachment_filenames must have one entry per uri")
         try:
             sas_urls: list[str] = []
-            for uri in uris:
-                url = self.create_sas_url(uri, expiry_hours)
+            for index, uri in enumerate(uris):
+                attachment_filename = None
+                if attachment_filenames is not None:
+                    attachment_filename = attachment_filenames[index] or os.path.basename(AzureUri(uri).blob_path)
+                url = self.create_sas_url(
+                    uri,
+                    expiry_seconds,
+                    attachment_filename=attachment_filename,
+                    inline_content_type=inline_content_type,
+                )
                 if url is None:
                     LOG.warning("SAS URL generation failed, aborting batch", failed_uri=uri, uris=uris)
                     return None
@@ -308,13 +436,15 @@ class RealAsyncAzureStorageClient(AsyncAzureStorageClient):
         return await self.list_blobs(parsed.container, parsed.blob_path)
 
     async def get_object_info(self, uri: str) -> dict | None:
-        """Get object info including metadata. Returns dict with Metadata and LastModified keys."""
+        """Get object info including metadata, last-modified time, and size."""
         props = await self.get_blob_properties(uri)
         if props is None:
             return None
         return {
             "Metadata": props.get("metadata", {}),
             "LastModified": props.get("last_modified"),
+            "ContentLength": props.get("size"),
+            "ETag": props.get("etag"),
         }
 
     async def delete_file(self, uri: str) -> None:

@@ -25,6 +25,7 @@ class HttpRequestBlock(UniversalBaseModel):
     continue_on_failure: typing.Optional[bool] = None
     model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
     disable_cache: typing.Optional[bool] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
     next_loop_on_failure: typing.Optional[bool] = None
     method: typing.Optional[str] = None
     url: typing.Optional[str] = None
@@ -35,6 +36,7 @@ class HttpRequestBlock(UniversalBaseModel):
     follow_redirects: typing.Optional[bool] = None
     download_filename: typing.Optional[str] = None
     save_response_as_file: typing.Optional[bool] = None
+    secret_response_paths: typing.Optional[typing.List[str]] = None
     parameters: typing.Optional[typing.List[HttpRequestBlockParametersItem]] = None
 
     if IS_PYDANTIC_V2:

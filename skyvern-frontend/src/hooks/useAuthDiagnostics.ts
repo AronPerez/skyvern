@@ -1,10 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
 import axios from "axios";
 
-import { getClient } from "@/api/AxiosClient";
+import { getClient, type CredentialGetter } from "@/api/AxiosClient";
+import { useCredentialGetter } from "@/hooks/useCredentialGetter";
 
 export type AuthStatusValue =
-  | "missing_env"
+  | "missing_api_key"
   | "invalid_format"
   | "invalid"
   | "expired"
@@ -13,14 +14,14 @@ export type AuthStatusValue =
 
 export type AuthDiagnosticsResponse = {
   status: AuthStatusValue;
-  fingerprint?: string;
-  organization_id?: string;
-  expires_at?: number;
-  api_key?: string;
+  detail?: string;
+  next_step?: string;
 };
 
-async function fetchDiagnostics(): Promise<AuthDiagnosticsResponse> {
-  const client = await getClient(null);
+async function fetchDiagnostics(
+  credentialGetter: CredentialGetter | null,
+): Promise<AuthDiagnosticsResponse> {
+  const client = await getClient(credentialGetter);
   try {
     const response = await client.get<AuthDiagnosticsResponse>(
       "/internal/auth/status",
@@ -35,9 +36,10 @@ async function fetchDiagnostics(): Promise<AuthDiagnosticsResponse> {
 }
 
 function useAuthDiagnostics() {
+  const credentialGetter = useCredentialGetter();
   return useQuery<AuthDiagnosticsResponse, Error>({
     queryKey: ["internal", "auth", "status"],
-    queryFn: fetchDiagnostics,
+    queryFn: () => fetchDiagnostics(credentialGetter),
     retry: false,
     refetchOnWindowFocus: false,
   });

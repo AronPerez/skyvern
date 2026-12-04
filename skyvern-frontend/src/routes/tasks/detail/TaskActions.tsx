@@ -7,13 +7,20 @@ import { toast } from "@/components/ui/use-toast";
 import { ZoomableImage } from "@/components/ZoomableImage";
 import { useCostCalculator } from "@/hooks/useCostCalculator";
 import { useCredentialGetter } from "@/hooks/useCredentialGetter";
-import { getRuntimeApiKey } from "@/util/env";
+import { useStreamTransport } from "@/hooks/useRuntimeConfig";
+import { getWebSocketProtocols } from "@/util/env";
+import {
+  EXTERNAL_BROWSER_DIAGNOSTIC,
+  STREAM_STARTING_DIAGNOSTIC,
+  StreamStatusPanel,
+  type StreamDiagnostic,
+} from "@/routes/streaming/StreamDiagnostics";
 import {
   keepPreviousData,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   statusIsFinalized,
   statusIsNotFinalized,
@@ -33,9 +40,51 @@ type StreamMessage = {
   task_id: string;
   status: string;
   screenshot?: string;
+  format?: string;
 };
 
-let socket: WebSocket | null = null;
+function diagnosticForStatus(status: string): StreamDiagnostic {
+  switch (status) {
+    case "not_found":
+      return {
+        title: "We've misplaced this task",
+        detail: "The backend can't find it for your org.",
+      };
+    case "timeout":
+      return {
+        title: "The browser's gone strangely quiet",
+        detail: "The task started, but no active page showed up to stream.",
+        hint: "Check backend logs for browser launch errors or a streaming-mode mismatch.",
+      };
+    case "completed":
+    case "failed":
+    case "terminated":
+      return {
+        title: "This task has wrapped up",
+        detail: `It's no longer live — status: ${status}.`,
+      };
+    default:
+      return {
+        title: "Waiting for browser frames",
+        detail: `The stream is connected and the task status is ${status}.`,
+        pending: true,
+      };
+  }
+}
+
+function diagnosticForClose(event: CloseEvent): StreamDiagnostic {
+  if (event.code === 1006) {
+    return {
+      title: "The connection slipped away",
+      detail: "The browser stream WebSocket closed before sending a frame.",
+      hint: "Check that the API server is running and reachable from the UI.",
+    };
+  }
+  return {
+    title: "The stream packed up and left",
+    detail: `WebSocket closed with code ${event.code}${event.reason ? ` (${event.reason})` : ""}.`,
+  };
+}
 
 const wssBaseUrl = import.meta.env.VITE_WSS_BASE_URL;
 
@@ -43,6 +92,12 @@ function TaskActions() {
   const taskId = useFirstParam("taskId", "runId");
   const credentialGetter = useCredentialGetter();
   const [streamImgSrc, setStreamImgSrc] = useState<string>("");
+  const [streamFormat, setStreamFormat] = useState<string>("png");
+  const [streamDiagnostic, setStreamDiagnostic] = useState<StreamDiagnostic>(
+    STREAM_STARTING_DIAGNOSTIC,
+  );
+  const socketRef = useRef<WebSocket | null>(null);
+  const hasFrameRef = useRef(false);
   const [selectedAction, setSelectedAction] = useState<
     number | "stream" | null
   >(null);
@@ -69,46 +124,64 @@ function TaskActions() {
   const taskIsNotFinalized = task && statusIsNotFinalized(task);
   const taskIsRunningOrQueued = task && statusIsRunningOrQueued(task);
   const browserSessionId = task?.browser_session_id;
+  const { streamTransport, isExternal } = useStreamTransport(browserSessionId);
+  const shouldUseCdpStream = streamTransport === "cdp" && !isExternal;
 
   useEffect(() => {
-    // Skip screenshot WebSocket if VNC streaming is available via browser_session_id
-    if (browserSessionId) {
+    // In VNC mode, BrowserStream handles live sessions. In CDP mode, this
+    // screenshot WebSocket is the live stream.
+    if (browserSessionId && !shouldUseCdpStream) {
       return;
     }
 
     if (!taskIsRunningOrQueued) {
       return;
     }
+    setStreamDiagnostic(STREAM_STARTING_DIAGNOSTIC);
+    hasFrameRef.current = false;
+    let cancelled = false;
 
     async function run() {
-      // Create WebSocket connection.
-      let credential = null;
-      if (credentialGetter) {
-        const token = await credentialGetter();
-        credential = `?token=Bearer ${token}`;
-      } else {
-        const apiKey = getRuntimeApiKey();
-        credential = apiKey ? `?apikey=${apiKey}` : "";
+      const protocols = await getWebSocketProtocols(credentialGetter);
+      if (cancelled) {
+        return;
       }
-      if (socket) {
-        socket.close();
+
+      if (socketRef.current) {
+        socketRef.current.close();
       }
-      socket = new WebSocket(
-        `${wssBaseUrl}/stream/tasks/${taskId}${credential}`,
+      socketRef.current = new WebSocket(
+        `${wssBaseUrl}/stream/tasks/${taskId}`,
+        protocols,
       );
-      // Listen for messages
-      socket.addEventListener("message", (event) => {
+
+      socketRef.current.addEventListener("open", () => {
+        setStreamDiagnostic({
+          title: "Hooked up to the stream",
+          detail: "Just waiting for the backend to hand us a browser.",
+          pending: true,
+        });
+      });
+
+      socketRef.current.addEventListener("message", (event) => {
         try {
           const message: StreamMessage = JSON.parse(event.data);
           if (message.screenshot) {
+            hasFrameRef.current = true;
             setStreamImgSrc(message.screenshot);
+          }
+          if (message.format) {
+            setStreamFormat(message.format);
+          }
+          if (!message.screenshot && message.status) {
+            setStreamDiagnostic(diagnosticForStatus(message.status));
           }
           if (
             message.status === "completed" ||
             message.status === "failed" ||
             message.status === "terminated"
           ) {
-            socket?.close();
+            socketRef.current?.close();
             queryClient.invalidateQueries({
               queryKey: ["tasks"],
             });
@@ -131,19 +204,34 @@ function TaskActions() {
           }
         } catch (e) {
           console.error("Failed to parse message", e);
+          setStreamDiagnostic({
+            title: "The stream said something funny",
+            detail: "The browser sent a message the UI couldn't parse.",
+          });
         }
       });
 
-      socket.addEventListener("close", () => {
-        socket = null;
+      socketRef.current.addEventListener("error", () => {
+        setStreamDiagnostic({
+          title: "The stream hit a snag",
+          detail: "The connection ran into a network or server error.",
+        });
+      });
+
+      socketRef.current.addEventListener("close", (event) => {
+        if (!cancelled && !hasFrameRef.current) {
+          setStreamDiagnostic(diagnosticForClose(event));
+        }
+        socketRef.current = null;
       });
     }
     run();
 
     return () => {
-      if (socket) {
-        socket.close();
-        socket = null;
+      cancelled = true;
+      if (socketRef.current) {
+        socketRef.current.close();
+        socketRef.current = null;
       }
     };
   }, [
@@ -152,12 +240,13 @@ function TaskActions() {
     taskId,
     taskIsRunningOrQueued,
     queryClient,
+    shouldUseCdpStream,
   ]);
 
   const { data: steps, isLoading: stepsIsLoading } = useQuery<
     Array<StepApiResponse>
   >({
-    queryKey: ["task", taskId, "steps"],
+    queryKey: ["task", taskId, "steps", task?.status],
     queryFn: async () => {
       const client = await getClient(credentialGetter);
       return client
@@ -206,8 +295,16 @@ function TaskActions() {
     activeSelection !== "stream" ? actions[activeSelection] : null;
 
   function getStream() {
+    if (browserSessionId && isExternal) {
+      return <StreamStatusPanel diagnostic={EXTERNAL_BROWSER_DIAGNOSTIC} />;
+    }
+    // Mounting before the session answers would open a VNC socket an external session cannot serve.
+    if (browserSessionId && streamTransport === undefined) {
+      return <StreamStatusPanel diagnostic={STREAM_STARTING_DIAGNOSTIC} />;
+    }
     // Use VNC streaming via BrowserStream when browser_session_id is available
-    if (browserSessionId) {
+    // and local browser streaming is not enabled.
+    if (browserSessionId && !shouldUseCdpStream) {
       return (
         <AspectRatio ratio={16 / 9}>
           <BrowserStream
@@ -247,17 +344,15 @@ function TaskActions() {
     }
 
     if (task?.status === Status.Running && streamImgSrc.length === 0) {
-      return (
-        <div className="flex h-full w-full items-center justify-center bg-slate-elevation1 text-lg">
-          Starting the stream...
-        </div>
-      );
+      return <StreamStatusPanel diagnostic={streamDiagnostic} />;
     }
 
     if (task?.status === Status.Running && streamImgSrc.length > 0) {
       return (
         <div className="h-full w-full">
-          <ZoomableImage src={`data:image/png;base64,${streamImgSrc}`} />
+          <ZoomableImage
+            src={`data:image/${streamFormat};base64,${streamImgSrc}`}
+          />
         </div>
       );
     }

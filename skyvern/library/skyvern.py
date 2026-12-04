@@ -1,29 +1,86 @@
+from __future__ import annotations
+
 import asyncio
 import os
 import pathlib
 import tempfile
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 import structlog
 from dotenv import load_dotenv
-from playwright.async_api import Playwright, async_playwright
 
 from skyvern.client import AsyncSkyvern, BrowserSessionResponse, SkyvernEnvironment
 from skyvern.client.core import RequestOptions
+from skyvern.client.types.extensions import Extensions
+from skyvern.client.types.persistent_browser_type import PersistentBrowserType
 from skyvern.client.types.task_run_response import TaskRunResponse
 from skyvern.client.types.workflow_run_response import WorkflowRunResponse
-from skyvern.forge.sdk.api.llm.models import LLMConfig, LLMRouterConfig
 from skyvern.library.constants import DEFAULT_AGENT_HEARTBEAT_INTERVAL, DEFAULT_AGENT_TIMEOUT, DEFAULT_CDP_PORT
-from skyvern.library.skyvern_browser import SkyvernBrowser
-from skyvern.schemas.run_blocks import CredentialType
-from skyvern.schemas.runs import ProxyLocation, RunEngine, RunStatus
+from skyvern.schemas.credential_type import CredentialType
+from skyvern.schemas.proxy_location import ProxyLocationInput, proxy_location_to_request
+from skyvern.schemas.run_enums import RunEngine, RunStatus
 
 LOG = structlog.get_logger()
+_DEVTOOLS_ACTIVE_PORT_TIMEOUT_SECONDS = 2.0
+
+if TYPE_CHECKING:
+    from playwright.async_api import Browser, Playwright
+
+    from skyvern.browser_extension.runtime import BrowserExtensionRuntime
+    from skyvern.library.skyvern_browser import SkyvernBrowser
+    from skyvern.schemas.llm import LLMConfig, LLMRouterConfig
 
 
-def _get_browser_session_url(browser_session_id: str) -> str:
-    return f"https://app.skyvern.com/browser-session/{browser_session_id}"
+async def _read_devtools_active_port(user_data_dir: pathlib.Path) -> int:
+    active_port_file = user_data_dir / "DevToolsActivePort"
+    deadline = asyncio.get_running_loop().time() + _DEVTOOLS_ACTIVE_PORT_TIMEOUT_SECONDS
+    last_error: OSError | ValueError | IndexError | None = None
+    while asyncio.get_running_loop().time() < deadline:
+        try:
+            port = int(active_port_file.read_text().splitlines()[0])
+            if not 1 <= port <= 65535:
+                raise ValueError(f"invalid CDP port: {port}")
+            return port
+        except (OSError, ValueError, IndexError) as exc:
+            last_error = exc
+            await asyncio.sleep(0.01)
+    raise RuntimeError(f"Chromium did not publish a valid CDP port in {active_port_file}") from last_error
+
+
+async def _hand_downloads_back_to_browser(browser: Browser, browser_session_id: str) -> None:
+    # connect_over_cdp points every download in the session at this client's temp dir, where the session never sees
+    # them; "default" hands them back to the browser's own download directory. Never detached: Chromium reverts the
+    # binding when the CDP session that set it detaches.
+    try:
+        cdp_session = await browser.new_browser_cdp_session()
+        await cdp_session.send("Browser.setDownloadBehavior", {"behavior": "default", "eventsEnabled": True})
+    except Exception:
+        LOG.warning(
+            "Could not hand downloads back to the browser session; files downloaded in it may not be captured",
+            browser_session_id=browser_session_id,
+            exc_info=True,
+        )
+
+
+async def _drop_cdp_connection(browser: Browser) -> None:
+    """Drop our CDP connection to a browser we attached to but could not finish setting up.
+
+    Only closes this connection; the remote browser and its cloud session keep running. An
+    abandoned CDP client stays attached and keeps buffering the browser's events, which makes
+    every later attach to it slower.
+    """
+    try:
+        await browser.close()
+    except Exception:
+        LOG.warning("Could not drop the CDP connection for a failed browser attach", exc_info=True)
+
+
+def _get_browser_session_url(browser_session: BrowserSessionResponse) -> str:
+    """Return the app URL for a browser session, using the server-provided URL when available."""
+    if browser_session.app_url:
+        return browser_session.app_url
+    return f"https://app.skyvern.com/browser-session/{browser_session.browser_session_id}"
 
 
 class Skyvern(AsyncSkyvern):
@@ -90,6 +147,7 @@ class Skyvern(AsyncSkyvern):
         api_key: str,
         environment: SkyvernEnvironment = SkyvernEnvironment.CLOUD,
         base_url: str | None = None,
+        headers: dict[str, str] | None = None,
         timeout: float | None = None,
         follow_redirects: bool | None = True,
         httpx_client: httpx.AsyncClient | None = None,
@@ -104,6 +162,7 @@ class Skyvern(AsyncSkyvern):
                 instances. Defaults to SkyvernEnvironment.CLOUD.
             base_url: Override the base URL for the Skyvern API. If not provided, uses the default URL for
                 the specified environment.
+            headers: Additional headers to send with every API request.
             timeout: Timeout in seconds for API requests. If not provided, uses the default timeout.
             follow_redirects: Whether to automatically follow HTTP redirects. Defaults to True.
             httpx_client: Custom httpx AsyncClient for making API requests.
@@ -113,6 +172,7 @@ class Skyvern(AsyncSkyvern):
             base_url=base_url,
             environment=environment,
             api_key=api_key,
+            headers=headers,
             timeout=timeout,
             follow_redirects=follow_redirects,
             httpx_client=httpx_client,
@@ -121,6 +181,7 @@ class Skyvern(AsyncSkyvern):
         self._environment = environment
         self._api_key: str | None = api_key
         self._playwright: Playwright | None = None
+        self._embedded_client: httpx.AsyncClient | None = None
 
     @classmethod
     def local(
@@ -128,11 +189,9 @@ class Skyvern(AsyncSkyvern):
         *,
         llm_config: LLMRouterConfig | LLMConfig | None = None,
         settings: dict[str, Any] | None = None,
-    ) -> "Skyvern":
+        use_in_memory_db: bool | None = None,
+    ) -> Skyvern:
         """Local/embedded mode: Run Skyvern locally in-process.
-
-        Prerequisites:
-            Run `skyvern quickstart` first to set up your local environment and create a .env file
 
         Args:
             llm_config: Optional custom LLM configuration (LLMConfig or LLMRouterConfig).
@@ -140,19 +199,39 @@ class Skyvern(AsyncSkyvern):
                 overriding the LLM_KEY setting from your .env file.
                 If not provided, uses the LLM configured via LLM_KEY in your .env file.
 
-                Example 1 - Using .env configuration (simplest, recommended):
+                Example 1 - Zero-config (simplest, recommended):
                     ```python
                     from skyvern import Skyvern
 
-                    # Uses LLM_KEY and other settings from your .env file
-                    # Created by running `skyvern quickstart`
+                    # Auto-detects: uses .env/Postgres if configured, else in-memory SQLite.
                     skyvern = Skyvern.local()
                     ```
 
-                Example 2 - Custom LLM with environment variables:
+                Example 2 - Force in-memory SQLite (no .env needed):
                     ```python
                     from skyvern import Skyvern
-                    from skyvern.forge.sdk.api.llm.models import LLMConfig
+
+                    skyvern = Skyvern.local(use_in_memory_db=True)
+                    ```
+
+                Example 3 - Force persistent mode:
+                    ```python
+                    from skyvern import Skyvern
+
+                    # Works with env vars, .env, or explicit settings overrides.
+                    skyvern = Skyvern.local(
+                        use_in_memory_db=False,
+                        settings={
+                            "DATABASE_STRING": "postgresql+psycopg://skyvern@localhost/skyvern",
+                            "SKYVERN_API_KEY": "sk-...",
+                        },
+                    )
+                    ```
+
+                Example 4 - Custom LLM with environment variables:
+                    ```python
+                    from skyvern import Skyvern
+                    from skyvern.schemas.llm import LLMConfig
 
                     # Assumes OPENAI_API_KEY is set in your environment
                     skyvern = Skyvern.local(
@@ -164,56 +243,93 @@ class Skyvern(AsyncSkyvern):
                         )
                     )
                     ```
-
-                Example 3 - Explicitly providing credentials:
-                    ```python
-                    from skyvern import Skyvern
-                    from skyvern.forge.sdk.api.llm.models import LLMConfig, LiteLLMParams
-
-                    skyvern = Skyvern.local(
-                        llm_config=LLMConfig(
-                            model_name="gpt-4o",
-                            required_env_vars=[],  # No env vars required
-                            supports_vision=True,
-                            add_assistant_prefix=False,
-                            litellm_params=LiteLLMParams(
-                                api_base="https://api.openai.com/v1",
-                                api_key="sk-...",  # Your API key
-                            ),
-                        )
-                    )
-                    ```
             settings: Optional dictionary of Skyvern settings to override.
                 These override the corresponding settings from your .env file.
                 Example: {"MAX_STEPS_PER_RUN": 100, "BROWSER_TYPE": "chromium-headful"}
+            use_in_memory_db: Controls the database backend for embedded mode.
+
+                - None (default): Auto-detect. If DATABASE_STRING is set in env, .env,
+                  or settings overrides, use persistent mode (Postgres). Otherwise use
+                  in-memory SQLite for zero-config operation.
+                - True: Force in-memory SQLite. No .env or Postgres required.
+                - False: Force persistent mode. Requires DATABASE_STRING and
+                  SKYVERN_API_KEY from env, .env, or settings overrides.
+
+                In-memory mode supports:
+                - run_task(), extract(), click(), navigate() — full browser automation
+                - Workflow CRUD (create, list, search, get, run)
+                - Artifacts saved to local temp directory (file:// URIs)
+                - Any LLM provider supported by litellm
+
+                Not supported in in-memory mode (requires Skyvern Cloud or Postgres):
+                - Workflow scheduling (requires persistent database)
+                - Cloud browser sessions (requires S3/Azure storage)
+                - Rate limiting (cloud-only)
+                - Multi-worker / multi-process execution (requires Temporal)
+
+                Requirements: LLM API key and Playwright
+                (pip install playwright && playwright install chromium).
 
         Returns:
             Skyvern: A Skyvern instance running in local/embedded mode.
         """
-        from skyvern.library.embedded_server_factory import create_embedded_server  # noqa: PLC0415
+        from dotenv import dotenv_values  # noqa: PLC0415
 
-        if not os.path.exists(".env"):
-            raise ValueError("Please run `skyvern quickstart` to set up your local Skyvern environment")
+        try:
+            from skyvern.library.embedded_server_factory import create_embedded_server  # noqa: PLC0415
+        except ImportError as exc:
+            from skyvern.exceptions import raise_local_extra_required  # noqa: PLC0415
 
-        load_dotenv(".env")
-        api_key = os.getenv("SKYVERN_API_KEY")
-        if not api_key:
-            raise ValueError("SKYVERN_API_KEY is not set. Provide api_key or set SKYVERN_API_KEY in .env file.")
+            raise_local_extra_required("Skyvern.local()", exc)
+
+        from skyvern.utils.env_paths import resolve_backend_env_path  # noqa: PLC0415
+
+        # Auto-detect mode when use_in_memory_db is not explicitly set.
+        # If DATABASE_STRING is configured anywhere, honor it (persistent mode).
+        # Otherwise fall back to zero-config in-memory SQLite.
+        if use_in_memory_db is None:
+            env_path = resolve_backend_env_path()
+            dotenv_config = dotenv_values(env_path) if env_path.exists() else {}
+            settings_overrides = settings or {}
+            explicit_db = (
+                settings_overrides.get("DATABASE_STRING")
+                or os.environ.get("DATABASE_STRING")
+                or dotenv_config.get("DATABASE_STRING")
+            )
+            use_in_memory_db = not bool(explicit_db)
+
+        if not use_in_memory_db:
+            env_path = resolve_backend_env_path()
+            if env_path.exists():
+                load_dotenv(env_path)
+
+            settings_overrides = settings or {}
+            api_key = settings_overrides.get("SKYVERN_API_KEY") or os.getenv("SKYVERN_API_KEY")
+            if not api_key:
+                raise ValueError(
+                    "Persistent local mode requires SKYVERN_API_KEY. "
+                    "Set it in env/.env, pass settings={'SKYVERN_API_KEY': ...}, "
+                    "or use use_in_memory_db=True for ephemeral SQLite."
+                )
 
         obj = cls.__new__(cls)
+
+        embedded_client = create_embedded_server(
+            llm_config=llm_config,
+            settings_overrides=settings,
+            use_in_memory_db=use_in_memory_db,
+        )
 
         AsyncSkyvern.__init__(
             obj,
             environment=SkyvernEnvironment.LOCAL,
-            httpx_client=create_embedded_server(
-                llm_config=llm_config,
-                settings_overrides=settings,
-            ),
+            httpx_client=embedded_client,
         )
 
         obj._environment = SkyvernEnvironment.LOCAL
         obj._api_key = None
         obj._playwright = None
+        obj._embedded_client = embedded_client
 
         return obj
 
@@ -225,7 +341,7 @@ class Skyvern(AsyncSkyvern):
     async def run_task(
         self,
         prompt: str,
-        engine: RunEngine = RunEngine.skyvern_v2,
+        engine: RunEngine = RunEngine.skyvern_v1,
         model: dict[str, Any] | None = None,
         url: str | None = None,
         webhook_url: str | None = None,
@@ -234,7 +350,7 @@ class Skyvern(AsyncSkyvern):
         title: str | None = None,
         error_code_mapping: dict[str, str] | None = None,
         data_extraction_schema: dict[str, Any] | str | None = None,
-        proxy_location: ProxyLocation | None = None,
+        proxy_location: ProxyLocationInput = None,
         max_steps: int | None = None,
         wait_for_completion: bool = False,
         timeout: float = DEFAULT_AGENT_TIMEOUT,
@@ -258,7 +374,7 @@ class Skyvern(AsyncSkyvern):
             title=title,
             error_code_mapping=error_code_mapping,
             data_extraction_schema=data_extraction_schema,
-            proxy_location=proxy_location,
+            proxy_location=proxy_location_to_request(proxy_location),
             max_steps=max_steps,
             browser_session_id=browser_session_id,
             user_agent=user_agent,
@@ -285,7 +401,7 @@ class Skyvern(AsyncSkyvern):
         parameters: dict[str, Any] | None = None,
         template: bool | None = None,
         title: str | None = None,
-        proxy_location: ProxyLocation | None = None,
+        proxy_location: ProxyLocationInput = None,
         webhook_url: str | None = None,
         totp_url: str | None = None,
         totp_identifier: str | None = None,
@@ -294,20 +410,22 @@ class Skyvern(AsyncSkyvern):
         user_agent: str | None = None,
         browser_profile_id: str | None = None,
         max_screenshot_scrolls: int | None = None,
+        max_elapsed_time_minutes: int | None = None,
         extra_http_headers: dict[str, str] | None = None,
         browser_address: str | None = None,
         ai_fallback: bool | None = None,
         run_with: str | None = None,
+        run_metadata: dict[str, str] | None = None,
         wait_for_completion: bool = False,
         timeout: float = DEFAULT_AGENT_TIMEOUT,
         request_options: RequestOptions | None = None,
     ) -> WorkflowRunResponse:
         workflow_run = await super().run_workflow(
-            workflow_id=workflow_id,
+            agent_id=workflow_id,
             parameters=parameters,
             template=template,
             title=title,
-            proxy_location=proxy_location,
+            proxy_location=proxy_location_to_request(proxy_location),
             webhook_url=webhook_url,
             totp_url=totp_url,
             totp_identifier=totp_identifier,
@@ -316,17 +434,19 @@ class Skyvern(AsyncSkyvern):
             user_agent=user_agent,
             browser_profile_id=browser_profile_id,
             max_screenshot_scrolls=max_screenshot_scrolls,
+            max_elapsed_time_minutes=max_elapsed_time_minutes,
             extra_http_headers=extra_http_headers,
             browser_address=browser_address,
             ai_fallback=ai_fallback,
             run_with=run_with,
+            run_metadata=run_metadata,
             request_options=request_options,
         )
         if wait_for_completion:
             async with asyncio.timeout(timeout):
                 while True:
                     workflow_run = await super().get_run(workflow_run.run_id)
-                    if RunStatus(workflow_run.status).is_final():
+                    if RunStatus(workflow_run.status).is_final() and not getattr(workflow_run, "retry_pending", False):
                         break
                     await asyncio.sleep(DEFAULT_AGENT_HEARTBEAT_INTERVAL)
         return WorkflowRunResponse.model_validate(workflow_run.model_dump())
@@ -343,7 +463,7 @@ class Skyvern(AsyncSkyvern):
         onepassword_item_id: str | None = None,
         prompt: str | None = None,
         webhook_url: str | None = None,
-        proxy_location: ProxyLocation | None = None,
+        proxy_location: ProxyLocationInput = None,
         totp_identifier: str | None = None,
         totp_url: str | None = None,
         browser_session_id: str | None = None,
@@ -368,7 +488,7 @@ class Skyvern(AsyncSkyvern):
             onepassword_item_id=onepassword_item_id,
             prompt=prompt,
             webhook_url=webhook_url,
-            proxy_location=proxy_location,
+            proxy_location=proxy_location_to_request(proxy_location),
             totp_identifier=totp_identifier,
             totp_url=totp_url,
             browser_session_id=browser_session_id,
@@ -385,7 +505,7 @@ class Skyvern(AsyncSkyvern):
             async with asyncio.timeout(timeout):
                 while True:
                     workflow_run = await super().get_run(workflow_run.run_id)
-                    if RunStatus(workflow_run.status).is_final():
+                    if RunStatus(workflow_run.status).is_final() and not getattr(workflow_run, "retry_pending", False):
                         break
                     await asyncio.sleep(DEFAULT_AGENT_HEARTBEAT_INTERVAL)
         return WorkflowRunResponse.model_validate(workflow_run.model_dump())
@@ -394,7 +514,7 @@ class Skyvern(AsyncSkyvern):
         self,
         *,
         headless: bool = False,
-        port: int = DEFAULT_CDP_PORT,
+        port: int | None = None,
         args: list[str] | None = None,
         user_data_dir: str | None = None,
     ) -> SkyvernBrowser:
@@ -405,7 +525,8 @@ class Skyvern(AsyncSkyvern):
 
         Args:
             headless: Whether to run the browser in headless mode. Defaults to False.
-            port: The port number for the CDP endpoint. Defaults to DEFAULT_CDP_PORT.
+            port: The port number for the CDP endpoint. Anonymous launches use an
+                OS-assigned port; explicitly configured launches retain DEFAULT_CDP_PORT.
             args: Additional command-line arguments to pass to Chromium. Defaults to None.
                 Example: ["--disable-blink-features=AutomationControlled", "--window-size=1920,1080"]
 
@@ -413,26 +534,71 @@ class Skyvern(AsyncSkyvern):
             SkyvernBrowser: A browser instance with Skyvern capabilities.
         """
 
+        from skyvern.library import local_browser_profile  # noqa: PLC0415
+        from skyvern.library.skyvern_browser import SkyvernBrowser  # noqa: PLC0415
+
         playwright = await self._get_playwright()
 
-        if user_data_dir:
+        use_instance_defaults = user_data_dir is None and port is None
+        managed_profile: local_browser_profile.LocalBrowserProfile | None = None
+        if use_instance_defaults:
+            managed_profile = local_browser_profile.create_local_browser_profile()
+            user_data_path = (
+                managed_profile.path
+                if managed_profile is not None
+                else pathlib.Path(tempfile.mkdtemp(prefix="skyvern-browser-"))
+            )
+            launch_port = 0
+        elif user_data_dir:
             user_data_path = pathlib.Path(user_data_dir)
+            launch_port = port if port is not None else DEFAULT_CDP_PORT
         else:
             user_data_path = pathlib.Path(tempfile.gettempdir()) / "skyvern-browser"
+            launch_port = port if port is not None else DEFAULT_CDP_PORT
 
         launch_args = [
-            f"--remote-debugging-port={port}",
+            f"--remote-debugging-port={launch_port}",
         ]
         if args:
             launch_args.extend(args)
 
-        browser_context = await playwright.chromium.launch_persistent_context(
-            user_data_dir=str(user_data_path),
-            headless=headless,
-            args=launch_args,
-        )
-        browser_address = f"http://localhost:{port}"
-        return SkyvernBrowser(self, browser_context, browser_address=browser_address)
+        if managed_profile is not None and not managed_profile.revalidate():
+            deleted = await asyncio.to_thread(local_browser_profile.cleanup_local_browser_profile, managed_profile)
+            if not deleted:
+                LOG.warning("local_browser_profile_cleanup_deferred", user_data_dir=str(user_data_path))
+            raise RuntimeError("Local browser profile identity changed before Chromium launch")
+
+        browser_context = None
+        try:
+            browser_context = await playwright.chromium.launch_persistent_context(
+                user_data_dir=str(user_data_path),
+                headless=headless,
+                args=launch_args,
+            )
+            resolved_port = await _read_devtools_active_port(user_data_path) if use_instance_defaults else launch_port
+            browser_address = f"http://localhost:{resolved_port}"
+            return SkyvernBrowser(
+                self,
+                browser_context,
+                browser_address=browser_address,
+                local_cdp_port=resolved_port,
+                local_user_data_dir=str(user_data_path),
+                local_user_data_dir_owned=use_instance_defaults,
+                local_browser_profile=managed_profile,
+            )
+        except BaseException:
+            if browser_context is not None:
+                try:
+                    await browser_context.close()
+                except BaseException:
+                    LOG.warning("local_browser_context_close_rollback_failed", exc_info=True)
+            if use_instance_defaults:
+                deleted = await asyncio.to_thread(
+                    local_browser_profile.cleanup_local_browser_profile, managed_profile or user_data_path
+                )
+                if not deleted:
+                    LOG.warning("local_browser_profile_cleanup_deferred", user_data_dir=str(user_data_path))
+            raise
 
     async def connect_to_browser_over_cdp(self, cdp_url: str) -> SkyvernBrowser:
         """Connect to an existing browser instance via Chrome DevTools Protocol (CDP).
@@ -446,10 +612,28 @@ class Skyvern(AsyncSkyvern):
         Returns:
             SkyvernBrowser: A browser instance connected to the existing browser.
         """
+        from skyvern.library.skyvern_browser import SkyvernBrowser  # noqa: PLC0415
+
         playwright = await self._get_playwright()
         browser = await playwright.chromium.connect_over_cdp(cdp_url)
-        browser_context = browser.contexts[0] if browser.contexts else await browser.new_context()
+        try:
+            browser_context = browser.contexts[0] if browser.contexts else await browser.new_context()
+        except BaseException:
+            await _drop_cdp_connection(browser)
+            raise
         return SkyvernBrowser(self, browser_context, browser_address=cdp_url)
+
+    async def connect_to_browser_extension(self, runtime: BrowserExtensionRuntime) -> SkyvernBrowser:
+        from skyvern.library.skyvern_browser import SkyvernBrowser  # noqa: PLC0415
+
+        playwright = await self._get_playwright()
+        browser = await playwright.chromium.connect_over_cdp(runtime.cdp_ws_url)
+        try:
+            browser_context = browser.contexts[0] if browser.contexts else await browser.new_context()
+        except BaseException:
+            await _drop_cdp_connection(browser)
+            raise
+        return SkyvernBrowser(self, browser_context)
 
     async def connect_to_cloud_browser_session(self, browser_session_id: str) -> SkyvernBrowser:
         """Connect to an existing cloud-hosted browser session by ID.
@@ -465,7 +649,7 @@ class Skyvern(AsyncSkyvern):
         if self._environment == SkyvernEnvironment.CLOUD:
             LOG.info(
                 "Connecting to existing cloud browser session",
-                url=_get_browser_session_url(browser_session.browser_session_id),
+                url=_get_browser_session_url(browser_session),
             )
         else:
             LOG.info(
@@ -477,7 +661,11 @@ class Skyvern(AsyncSkyvern):
         self,
         *,
         timeout: int | None = None,
-        proxy_location: ProxyLocation | None = None,
+        proxy_location: ProxyLocationInput = None,
+        extensions: list[Extensions] | None = None,
+        browser_profile_id: str | None = None,
+        browser_type: PersistentBrowserType | None = None,
+        generate_browser_profile: bool = False,
     ) -> SkyvernBrowser:
         """Launch a new cloud-hosted browser session.
 
@@ -485,22 +673,36 @@ class Skyvern(AsyncSkyvern):
 
         Args:
             timeout: Timeout in minutes for the session. Timeout is applied after the session is started.
-                Must be between 5 and 1440. Defaults to 60.
+                Must be between 5 and 240; values above 240 are rejected with a 400. Defaults to 60.
             proxy_location: Geographic proxy location to route the browser traffic through.
                 This is only available in Skyvern Cloud.
+            extensions: Browser extensions to install in the session.
+            browser_profile_id: Browser profile ID to load into the session.
+            browser_type: Browser engine for the session (msedge, chrome, or stealth-chromium).
+            generate_browser_profile: Save the session's browser state when it ends, so a browser profile can be
+                created from the session.
 
         Returns:
             SkyvernBrowser: A browser instance connected to the new cloud session.
         """
         self._ensure_cloud_environment()
-        browser_session = await self.create_browser_session(
-            timeout=timeout,
-            proxy_location=proxy_location,
-        )
+        create_kwargs: dict[str, Any] = {
+            "timeout": timeout,
+            "proxy_location": proxy_location_to_request(proxy_location),
+        }
+        if extensions is not None:
+            create_kwargs["extensions"] = extensions
+        if browser_profile_id is not None:
+            create_kwargs["browser_profile_id"] = browser_profile_id
+        if browser_type is not None:
+            create_kwargs["browser_type"] = browser_type
+        if generate_browser_profile:
+            create_kwargs["generate_browser_profile"] = True
+        browser_session = await self.create_browser_session(**create_kwargs)
         if self._environment == SkyvernEnvironment.CLOUD:
             LOG.info(
                 "Launched new cloud browser session",
-                url=_get_browser_session_url(browser_session.browser_session_id),
+                url=_get_browser_session_url(browser_session),
             )
         else:
             LOG.info("Launched new cloud browser session", browser_session_id=browser_session.browser_session_id)
@@ -510,7 +712,7 @@ class Skyvern(AsyncSkyvern):
         self,
         *,
         timeout: int | None = None,
-        proxy_location: ProxyLocation | None = None,
+        proxy_location: ProxyLocationInput = None,
     ) -> SkyvernBrowser:
         """Get or create a cloud browser session.
 
@@ -520,7 +722,7 @@ class Skyvern(AsyncSkyvern):
 
         Args:
             timeout: Timeout in minutes for the session. Timeout is applied after the session is started.
-                Must be between 5 and 1440. Defaults to 60. Only used when creating a new session.
+                Must be between 5 and 240; values above 240 are rejected with a 400. Defaults to 60. Only used when creating a new session.
             proxy_location: Geographic proxy location to route the browser traffic through.
                 This is only available in Skyvern Cloud. Only used when creating a new session.
 
@@ -539,12 +741,12 @@ class Skyvern(AsyncSkyvern):
             LOG.info("No existing cloud browser session found, launching a new session")
             browser_session = await self.create_browser_session(
                 timeout=timeout,
-                proxy_location=proxy_location,
+                proxy_location=proxy_location_to_request(proxy_location),
             )
             if self._environment == SkyvernEnvironment.CLOUD:
                 LOG.info(
                     "Launched new cloud browser session",
-                    url=_get_browser_session_url(browser_session.browser_session_id),
+                    url=_get_browser_session_url(browser_session),
                 )
             else:
                 LOG.info("Launched new cloud browser session", browser_session_id=browser_session.browser_session_id)
@@ -552,7 +754,7 @@ class Skyvern(AsyncSkyvern):
             if self._environment == SkyvernEnvironment.CLOUD:
                 LOG.info(
                     "Reusing existing cloud browser session",
-                    url=_get_browser_session_url(browser_session.browser_session_id),
+                    url=_get_browser_session_url(browser_session),
                 )
             else:
                 LOG.info(
@@ -569,22 +771,51 @@ class Skyvern(AsyncSkyvern):
         if browser_session.browser_address is None:
             raise ValueError(f"Browser address is missing for session {browser_session.browser_session_id}")
 
+        from skyvern.library.skyvern_browser import SkyvernBrowser  # noqa: PLC0415
+
         playwright = await self._get_playwright()
         browser = await playwright.chromium.connect_over_cdp(
             browser_session.browser_address, headers={"x-api-key": self._api_key}
         )
-        browser_context = browser.contexts[0] if browser.contexts else await browser.new_context()
-        return SkyvernBrowser(self, browser_context, browser_session_id=browser_session.browser_session_id)
+        try:
+            await _hand_downloads_back_to_browser(browser, browser_session.browser_session_id)
+            browser_context = browser.contexts[0] if browser.contexts else await browser.new_context()
+        except BaseException:
+            await _drop_cdp_connection(browser)
+            raise
+        return SkyvernBrowser(
+            self,
+            browser_context,
+            browser_session_id=browser_session.browser_session_id,
+            app_url=browser_session.app_url,
+        )
 
     async def _get_playwright(self) -> Playwright:
         if self._playwright is None:
+            from skyvern.exceptions import raise_local_extra_required  # noqa: PLC0415
+
+            # Cloud-API-only SDK users can instantiate Skyvern without server extras,
+            # so browser startup keeps its own extra hint at the Playwright boundary.
+            try:
+                from playwright.async_api import async_playwright  # noqa: PLC0415
+            except ImportError as exc:
+                raise_local_extra_required("Browser APIs", exc)
+
             self._playwright = await async_playwright().start()
         return self._playwright
 
     async def aclose(self) -> None:
-        """Close Playwright and release resources."""
+        """Close Playwright, embedded server resources, and release all handles."""
         if self._playwright is not None:
             try:
                 await self._playwright.stop()
             finally:
                 self._playwright = None
+
+        if self._embedded_client is not None:
+            from skyvern.library.embedded_server_factory import EmbeddedClient  # noqa: PLC0415
+
+            if isinstance(self._embedded_client, EmbeddedClient):
+                await self._embedded_client.embedded_transport.aclose()
+            await self._embedded_client.aclose()
+            self._embedded_client = None
