@@ -7,16 +7,22 @@ type TableSearchInputProps = {
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
+  title?: string;
   className?: string;
   inputClassName?: string;
+  disabled?: boolean;
+  maxLength?: number;
 };
 
 function TableSearchInput({
   value,
   onChange,
   placeholder = "Search…",
+  title,
   className,
   inputClassName,
+  disabled,
+  maxLength,
 }: TableSearchInputProps) {
   function handleChange(event: ChangeEvent<HTMLInputElement>) {
     onChange(event.target.value);
@@ -31,6 +37,9 @@ function TableSearchInput({
         value={value}
         onChange={handleChange}
         placeholder={placeholder}
+        title={title}
+        disabled={disabled}
+        maxLength={maxLength}
         className={cn("pl-9", inputClassName)}
       />
     </div>

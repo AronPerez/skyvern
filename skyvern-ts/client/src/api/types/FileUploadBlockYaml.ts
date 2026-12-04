@@ -9,6 +9,7 @@ export interface FileUploadBlockYaml {
     next_block_label?: string;
     continue_on_failure?: boolean;
     model?: Record<string, unknown>;
+    ignore_workflow_system_prompt?: boolean;
     next_loop_on_failure?: boolean;
     storage_type?: Skyvern.FileStorageType;
     s3_bucket?: string;
@@ -19,5 +20,18 @@ export interface FileUploadBlockYaml {
     azure_storage_account_key?: string;
     azure_blob_container_name?: string;
     azure_folder_path?: string;
+    google_credential_id?: string;
+    google_drive_folder_id?: string;
+    google_drive_save_as_sheet?: boolean;
+    sftp_host?: string;
+    sftp_port?: number;
+    sftp_username?: string;
+    sftp_password?: string;
+    sftp_private_key?: string;
+    sftp_private_key_passphrase?: string;
+    sftp_remote_path?: string;
+    sftp_host_key?: string;
+    /** Optional natural-language control over which downloaded files are uploaded; empty means upload all. */
+    prompt?: string;
     path?: string;
 }

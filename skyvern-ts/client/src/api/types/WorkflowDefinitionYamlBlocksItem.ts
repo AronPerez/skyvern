@@ -7,25 +7,32 @@ export type WorkflowDefinitionYamlBlocksItem =
     | Skyvern.WorkflowDefinitionYamlBlocksItem.Code
     | Skyvern.WorkflowDefinitionYamlBlocksItem.Conditional
     | Skyvern.WorkflowDefinitionYamlBlocksItem.DownloadToS3
+    | Skyvern.WorkflowDefinitionYamlBlocksItem.EmailInbox
     | Skyvern.WorkflowDefinitionYamlBlocksItem.Extraction
     | Skyvern.WorkflowDefinitionYamlBlocksItem.FileDownload
     | Skyvern.WorkflowDefinitionYamlBlocksItem.FileUpload
     | Skyvern.WorkflowDefinitionYamlBlocksItem.FileUrlParser
     | Skyvern.WorkflowDefinitionYamlBlocksItem.ForLoop
+    | Skyvern.WorkflowDefinitionYamlBlocksItem.GoogleSheetsRead
+    | Skyvern.WorkflowDefinitionYamlBlocksItem.GoogleSheetsWrite
     | Skyvern.WorkflowDefinitionYamlBlocksItem.GotoUrl
     | Skyvern.WorkflowDefinitionYamlBlocksItem.HttpRequest
     | Skyvern.WorkflowDefinitionYamlBlocksItem.HumanInteraction
     | Skyvern.WorkflowDefinitionYamlBlocksItem.Login
     | Skyvern.WorkflowDefinitionYamlBlocksItem.Navigation
+    | Skyvern.WorkflowDefinitionYamlBlocksItem.PdfFill
     | Skyvern.WorkflowDefinitionYamlBlocksItem.PdfParser
     | Skyvern.WorkflowDefinitionYamlBlocksItem.PrintPage
     | Skyvern.WorkflowDefinitionYamlBlocksItem.SendEmail
+    | Skyvern.WorkflowDefinitionYamlBlocksItem.SplitPdf
     | Skyvern.WorkflowDefinitionYamlBlocksItem.Task
     | Skyvern.WorkflowDefinitionYamlBlocksItem.TaskV2
     | Skyvern.WorkflowDefinitionYamlBlocksItem.TextPrompt
     | Skyvern.WorkflowDefinitionYamlBlocksItem.UploadToS3
     | Skyvern.WorkflowDefinitionYamlBlocksItem.Validation
-    | Skyvern.WorkflowDefinitionYamlBlocksItem.Wait;
+    | Skyvern.WorkflowDefinitionYamlBlocksItem.Wait
+    | Skyvern.WorkflowDefinitionYamlBlocksItem.WhileLoop
+    | Skyvern.WorkflowDefinitionYamlBlocksItem.WorkflowTrigger;
 
 export namespace WorkflowDefinitionYamlBlocksItem {
     export interface Action extends Skyvern.ActionBlockYaml {
@@ -42,6 +49,10 @@ export namespace WorkflowDefinitionYamlBlocksItem {
 
     export interface DownloadToS3 extends Skyvern.DownloadToS3BlockYaml {
         block_type: "download_to_s3";
+    }
+
+    export interface EmailInbox extends Skyvern.EmailInboxBlockYaml {
+        block_type: "email_inbox";
     }
 
     export interface Extraction extends Skyvern.ExtractionBlockYaml {
@@ -64,6 +75,14 @@ export namespace WorkflowDefinitionYamlBlocksItem {
         block_type: "for_loop";
     }
 
+    export interface GoogleSheetsRead extends Skyvern.GoogleSheetsReadBlockYaml {
+        block_type: "google_sheets_read";
+    }
+
+    export interface GoogleSheetsWrite extends Skyvern.GoogleSheetsWriteBlockYaml {
+        block_type: "google_sheets_write";
+    }
+
     export interface GotoUrl extends Skyvern.UrlBlockYaml {
         block_type: "goto_url";
     }
@@ -84,6 +103,10 @@ export namespace WorkflowDefinitionYamlBlocksItem {
         block_type: "navigation";
     }
 
+    export interface PdfFill extends Skyvern.PdfFillBlockYaml {
+        block_type: "pdf_fill";
+    }
+
     export interface PdfParser extends Skyvern.PdfParserBlockYaml {
         block_type: "pdf_parser";
     }
@@ -94,6 +117,10 @@ export namespace WorkflowDefinitionYamlBlocksItem {
 
     export interface SendEmail extends Skyvern.SendEmailBlockYaml {
         block_type: "send_email";
+    }
+
+    export interface SplitPdf extends Skyvern.SplitPdfBlockYaml {
+        block_type: "split_pdf";
     }
 
     export interface Task extends Skyvern.TaskBlockYaml {
@@ -118,5 +145,13 @@ export namespace WorkflowDefinitionYamlBlocksItem {
 
     export interface Wait extends Skyvern.WaitBlockYaml {
         block_type: "wait";
+    }
+
+    export interface WhileLoop extends Skyvern.WhileLoopBlockYaml {
+        block_type: "while_loop";
+    }
+
+    export interface WorkflowTrigger extends Skyvern.WorkflowTriggerBlockYaml {
+        block_type: "workflow_trigger";
     }
 }

@@ -2,6 +2,29 @@ import { fetchEventSource } from "@microsoft/fetch-event-source";
 import type { CredentialGetter } from "@/api/AxiosClient";
 import { getRuntimeApiKey, runsApiBaseUrl } from "@/util/env";
 
+export class SseHttpError extends Error {
+  constructor(
+    readonly status: number,
+    readonly body: string,
+  ) {
+    let message = body || "Failed to send request.";
+    try {
+      const parsed: unknown = JSON.parse(body);
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        "detail" in parsed &&
+        typeof parsed.detail === "string"
+      )
+        message = parsed.detail;
+    } catch {
+      // A proxy can return plain text instead of an API error document.
+    }
+    super(message);
+    this.name = "SseHttpError";
+  }
+}
+
 export type SseMessageHandler<T> = (payload: T, eventName: string) => boolean;
 
 type SseStreamingOptions = {
@@ -43,6 +66,7 @@ export async function fetchStreamingSse<T>(
     }
     externalSignal.addEventListener("abort", onExternalAbort, { once: true });
   }
+  let receivedTerminal = false;
   try {
     await new Promise<void>((resolve, reject) => {
       const safeResolve = () => {
@@ -66,6 +90,10 @@ export async function fetchStreamingSse<T>(
         headers: init.headers as Record<string, string>,
         body: init.body,
         signal: controller.signal,
+        // Keep the SSE connection alive when the browser tab is hidden.
+        // Without this, the library closes and reconnects on tab focus,
+        // which restarts the Ember agent from scratch.
+        openWhenHidden: true,
         onmessage: (event) => {
           if (!event.data || !event.data.trim()) {
             return;
@@ -73,6 +101,7 @@ export async function fetchStreamingSse<T>(
           try {
             const payload = JSON.parse(event.data) as T;
             if (onMessage(payload, event.event)) {
+              receivedTerminal = true;
               safeResolve();
             }
           } catch (error) {
@@ -85,10 +114,19 @@ export async function fetchStreamingSse<T>(
         onopen: async (response) => {
           if (!response.ok) {
             const errorText = await response.text();
-            safeReject(new Error(errorText || "Failed to send request."));
+            safeReject(new SseHttpError(response.status, errorText));
           }
         },
-      }).catch(safeReject);
+      }).then(() => {
+        // The library resolves cleanly on signal abort and on stream-close.
+        // Without an explicit handler the wrapper Promise hangs because
+        // safeResolve is only called from a terminal SSE event.
+        if (controller.signal.aborted || receivedTerminal) {
+          safeResolve();
+        } else {
+          safeReject(new Error("SSE stream ended without terminal event"));
+        }
+      }, safeReject);
     });
   } finally {
     if (externalSignal) {

@@ -4,6 +4,7 @@ export const BlockType = {
     Task: "task",
     TaskV2: "task_v2",
     ForLoop: "for_loop",
+    WhileLoop: "while_loop",
     Conditional: "conditional",
     Code: "code",
     TextPrompt: "text_prompt",
@@ -24,5 +25,11 @@ export const BlockType = {
     HttpRequest: "http_request",
     HumanInteraction: "human_interaction",
     PrintPage: "print_page",
+    WorkflowTrigger: "workflow_trigger",
+    GoogleSheetsRead: "google_sheets_read",
+    GoogleSheetsWrite: "google_sheets_write",
+    PdfFill: "pdf_fill",
+    SplitPdf: "split_pdf",
+    EmailInbox: "email_inbox",
 } as const;
 export type BlockType = (typeof BlockType)[keyof typeof BlockType];

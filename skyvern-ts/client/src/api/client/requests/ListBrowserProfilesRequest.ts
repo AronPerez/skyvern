@@ -3,10 +3,20 @@
 /**
  * @example
  *     {
- *         include_deleted: true
+ *         page: 1,
+ *         page_size: 1,
+ *         include_deleted: true,
+ *         search_key: "search_key",
+ *         managed: true
  *     }
  */
 export interface ListBrowserProfilesRequest {
+    page?: number;
+    page_size?: number;
     /** Include deleted browser profiles */
     include_deleted?: boolean;
+    /** Case-insensitive substring search across: browser profile name and description. A profile is returned if either field matches. */
+    search_key?: string;
+    /** Omit to return all profiles; false returns only user-created profiles; true returns only auto-managed profiles. */
+    managed?: boolean;
 }

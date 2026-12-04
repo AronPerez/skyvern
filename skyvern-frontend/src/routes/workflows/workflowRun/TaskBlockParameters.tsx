@@ -75,11 +75,6 @@ function TaskBlockParameters({ block, definitionBlock }: Props) {
       ? definitionBlock.download_suffix
       : null;
 
-  const disableCache =
-    definitionBlock && "disable_cache" in definitionBlock
-      ? definitionBlock.disable_cache
-      : undefined;
-
   const engine =
     block.engine ??
     (definitionBlock && "engine" in definitionBlock
@@ -94,7 +89,6 @@ function TaskBlockParameters({ block, definitionBlock }: Props) {
     Boolean(totpIdentifier) ||
     completeOnDownload === true ||
     Boolean(downloadSuffix) ||
-    disableCache === true ||
     engine !== null;
 
   return (
@@ -102,7 +96,7 @@ function TaskBlockParameters({ block, definitionBlock }: Props) {
       <div className="flex gap-16">
         <div className="w-80">
           <h1 className="text-lg">URL</h1>
-          <h2 className="text-base text-slate-400">
+          <h2 className="text-base text-muted-foreground">
             The starting URL for the block
           </h2>
         </div>
@@ -113,7 +107,7 @@ function TaskBlockParameters({ block, definitionBlock }: Props) {
         <div className="flex gap-16">
           <div className="w-80">
             <h1 className="text-lg">Navigation Goal</h1>
-            <h2 className="text-base text-slate-400">
+            <h2 className="text-base text-muted-foreground">
               What should Skyvern do on this page?
             </h2>
           </div>
@@ -125,7 +119,7 @@ function TaskBlockParameters({ block, definitionBlock }: Props) {
         <div className="flex gap-16">
           <div className="w-80">
             <h1 className="text-lg">Navigation Payload</h1>
-            <h2 className="text-base text-slate-400">
+            <h2 className="text-base text-muted-foreground">
               Specify important parameters, routes, or states
             </h2>
           </div>
@@ -144,7 +138,7 @@ function TaskBlockParameters({ block, definitionBlock }: Props) {
         <div className="flex gap-16">
           <div className="w-80">
             <h1 className="text-lg">Data Extraction Goal</h1>
-            <h2 className="text-base text-slate-400">
+            <h2 className="text-base text-muted-foreground">
               What outputs are you looking to get?
             </h2>
           </div>
@@ -159,7 +153,7 @@ function TaskBlockParameters({ block, definitionBlock }: Props) {
         <div className="flex gap-16">
           <div className="w-80">
             <h1 className="text-lg">Data Schema</h1>
-            <h2 className="text-base text-slate-400">
+            <h2 className="text-base text-muted-foreground">
               Specify the output format in JSON
             </h2>
           </div>
@@ -178,7 +172,7 @@ function TaskBlockParameters({ block, definitionBlock }: Props) {
         <div className="flex gap-16">
           <div className="w-80">
             <h1 className="text-lg">Completion Criteria</h1>
-            <h2 className="text-base text-slate-400">Complete if...</h2>
+            <h2 className="text-base text-muted-foreground">Complete if...</h2>
           </div>
           <AutoResizingTextarea
             value={block.complete_criterion ?? ""}
@@ -191,7 +185,7 @@ function TaskBlockParameters({ block, definitionBlock }: Props) {
         <div className="flex gap-16">
           <div className="w-80">
             <h1 className="text-lg">Termination Criteria</h1>
-            <h2 className="text-base text-slate-400">Terminate if...</h2>
+            <h2 className="text-base text-muted-foreground">Terminate if...</h2>
           </div>
           <AutoResizingTextarea
             value={block.terminate_criterion ?? ""}
@@ -204,7 +198,7 @@ function TaskBlockParameters({ block, definitionBlock }: Props) {
         <div className="flex gap-16">
           <div className="w-80">
             <h1 className="text-lg">Include Action History</h1>
-            <h2 className="text-base text-slate-400">
+            <h2 className="text-base text-muted-foreground">
               Whether to include action history in the completion verification
             </h2>
           </div>
@@ -220,13 +214,13 @@ function TaskBlockParameters({ block, definitionBlock }: Props) {
       <div className="flex gap-16">
         <div className="w-80">
           <h1 className="text-lg">Continue on Failure</h1>
-          <h2 className="text-base text-slate-400">
+          <h2 className="text-base text-muted-foreground">
             Whether to continue the workflow if this block fails
           </h2>
         </div>
         <div className="flex w-full items-center gap-3">
           <Switch checked={block.continue_on_failure} disabled />
-          <span className="text-sm text-slate-400">
+          <span className="text-sm text-muted-foreground">
             {block.continue_on_failure ? "Enabled" : "Disabled"}
           </span>
         </div>
@@ -234,7 +228,7 @@ function TaskBlockParameters({ block, definitionBlock }: Props) {
 
       {hasAdvancedSettings ? (
         <>
-          <h2 className="text-base font-semibold text-slate-300">
+          <h2 className="text-base font-semibold text-tertiary-foreground">
             Advanced Settings
           </h2>
 
@@ -242,7 +236,7 @@ function TaskBlockParameters({ block, definitionBlock }: Props) {
             <div className="flex gap-16">
               <div className="w-80">
                 <h1 className="text-lg">Engine</h1>
-                <h2 className="text-base text-slate-400">
+                <h2 className="text-base text-muted-foreground">
                   The execution engine used for this block
                 </h2>
               </div>
@@ -254,7 +248,7 @@ function TaskBlockParameters({ block, definitionBlock }: Props) {
             <div className="flex gap-16">
               <div className="w-80">
                 <h1 className="text-lg">Error Code Mapping</h1>
-                <h2 className="text-base text-slate-400">
+                <h2 className="text-base text-muted-foreground">
                   Custom error codes and their descriptions
                 </h2>
               </div>
@@ -281,7 +275,7 @@ function TaskBlockParameters({ block, definitionBlock }: Props) {
           {typeof maxStepsPerRun === "number" ? (
             <div className="flex gap-16">
               <div className="w-80">
-                <h1 className="text-lg">Max Steps Per Run</h1>
+                <h1 className="text-lg">Max Steps Per Block</h1>
               </div>
               <Input value={maxStepsPerRun.toString()} readOnly />
             </div>
@@ -312,7 +306,7 @@ function TaskBlockParameters({ block, definitionBlock }: Props) {
               </div>
               <div className="flex w-full items-center gap-3">
                 <Switch checked={true} disabled />
-                <span className="text-sm text-slate-400">Enabled</span>
+                <span className="text-sm text-muted-foreground">Enabled</span>
               </div>
             </div>
           ) : null}
@@ -323,20 +317,6 @@ function TaskBlockParameters({ block, definitionBlock }: Props) {
                 <h1 className="text-lg">Download Suffix</h1>
               </div>
               <Input value={downloadSuffix} readOnly />
-            </div>
-          ) : null}
-
-          {disableCache === true ? (
-            <div className="flex gap-16">
-              <div className="w-80">
-                <h1 className="text-lg">Cache Disabled</h1>
-              </div>
-              <div className="flex w-full items-center gap-3">
-                <Switch checked={true} disabled />
-                <span className="text-sm text-slate-400">
-                  Cache is disabled for this block
-                </span>
-              </div>
             </div>
           ) : null}
         </>

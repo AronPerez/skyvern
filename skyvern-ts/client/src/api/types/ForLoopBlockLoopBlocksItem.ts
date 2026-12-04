@@ -7,25 +7,32 @@ export type ForLoopBlockLoopBlocksItem =
     | Skyvern.ForLoopBlockLoopBlocksItem.Code
     | Skyvern.ForLoopBlockLoopBlocksItem.Conditional
     | Skyvern.ForLoopBlockLoopBlocksItem.DownloadToS3
+    | Skyvern.ForLoopBlockLoopBlocksItem.EmailInbox
     | Skyvern.ForLoopBlockLoopBlocksItem.Extraction
     | Skyvern.ForLoopBlockLoopBlocksItem.FileDownload
     | Skyvern.ForLoopBlockLoopBlocksItem.FileUpload
     | Skyvern.ForLoopBlockLoopBlocksItem.FileUrlParser
     | Skyvern.ForLoopBlockLoopBlocksItem.ForLoop
+    | Skyvern.ForLoopBlockLoopBlocksItem.GoogleSheetsRead
+    | Skyvern.ForLoopBlockLoopBlocksItem.GoogleSheetsWrite
     | Skyvern.ForLoopBlockLoopBlocksItem.GotoUrl
     | Skyvern.ForLoopBlockLoopBlocksItem.HttpRequest
     | Skyvern.ForLoopBlockLoopBlocksItem.HumanInteraction
     | Skyvern.ForLoopBlockLoopBlocksItem.Login
     | Skyvern.ForLoopBlockLoopBlocksItem.Navigation
+    | Skyvern.ForLoopBlockLoopBlocksItem.PdfFill
     | Skyvern.ForLoopBlockLoopBlocksItem.PdfParser
     | Skyvern.ForLoopBlockLoopBlocksItem.PrintPage
     | Skyvern.ForLoopBlockLoopBlocksItem.SendEmail
+    | Skyvern.ForLoopBlockLoopBlocksItem.SplitPdf
     | Skyvern.ForLoopBlockLoopBlocksItem.Task
     | Skyvern.ForLoopBlockLoopBlocksItem.TaskV2
     | Skyvern.ForLoopBlockLoopBlocksItem.TextPrompt
     | Skyvern.ForLoopBlockLoopBlocksItem.UploadToS3
     | Skyvern.ForLoopBlockLoopBlocksItem.Validation
-    | Skyvern.ForLoopBlockLoopBlocksItem.Wait;
+    | Skyvern.ForLoopBlockLoopBlocksItem.Wait
+    | Skyvern.ForLoopBlockLoopBlocksItem.WhileLoop
+    | Skyvern.ForLoopBlockLoopBlocksItem.WorkflowTrigger;
 
 export namespace ForLoopBlockLoopBlocksItem {
     export interface Action extends Skyvern.ActionBlock {
@@ -42,6 +49,10 @@ export namespace ForLoopBlockLoopBlocksItem {
 
     export interface DownloadToS3 extends Skyvern.DownloadToS3Block {
         block_type: "download_to_s3";
+    }
+
+    export interface EmailInbox extends Skyvern.EmailInboxBlock {
+        block_type: "email_inbox";
     }
 
     export interface Extraction extends Skyvern.ExtractionBlock {
@@ -64,6 +75,14 @@ export namespace ForLoopBlockLoopBlocksItem {
         block_type: "for_loop";
     }
 
+    export interface GoogleSheetsRead extends Skyvern.GoogleSheetsReadBlock {
+        block_type: "google_sheets_read";
+    }
+
+    export interface GoogleSheetsWrite extends Skyvern.GoogleSheetsWriteBlock {
+        block_type: "google_sheets_write";
+    }
+
     export interface GotoUrl extends Skyvern.UrlBlock {
         block_type: "goto_url";
     }
@@ -84,6 +103,10 @@ export namespace ForLoopBlockLoopBlocksItem {
         block_type: "navigation";
     }
 
+    export interface PdfFill extends Skyvern.PdfFillBlock {
+        block_type: "pdf_fill";
+    }
+
     export interface PdfParser extends Skyvern.PdfParserBlock {
         block_type: "pdf_parser";
     }
@@ -94,6 +117,10 @@ export namespace ForLoopBlockLoopBlocksItem {
 
     export interface SendEmail extends Skyvern.SendEmailBlock {
         block_type: "send_email";
+    }
+
+    export interface SplitPdf extends Skyvern.SplitPdfBlock {
+        block_type: "split_pdf";
     }
 
     export interface Task extends Skyvern.TaskBlock {
@@ -118,5 +145,13 @@ export namespace ForLoopBlockLoopBlocksItem {
 
     export interface Wait extends Skyvern.WaitBlock {
         block_type: "wait";
+    }
+
+    export interface WhileLoop extends Skyvern.WhileLoopBlock {
+        block_type: "while_loop";
+    }
+
+    export interface WorkflowTrigger extends Skyvern.WorkflowTriggerBlock {
+        block_type: "workflow_trigger";
     }
 }

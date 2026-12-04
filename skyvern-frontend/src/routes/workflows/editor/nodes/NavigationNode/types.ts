@@ -6,6 +6,8 @@ import { debuggableWorkflowBlockTypes } from "@/routes/workflows/types/workflowT
 export const MAX_STEPS_DEFAULT = 25;
 
 export type NavigationNodeData = NodeBaseData & {
+  completeVerification?: boolean;
+  completeCriterionIsUntrusted?: boolean;
   url: string;
   navigationGoal: string;
   errorCodeMapping: string;
@@ -21,6 +23,7 @@ export type NavigationNodeData = NodeBaseData & {
   totpIdentifier: string | null;
   disableCache: boolean;
   includeActionHistoryInVerification: boolean;
+  legacyV2Available: boolean;
   // V2-specific fields (used when engine is SkyvernV2)
   prompt: string;
   maxSteps: number | null;
@@ -36,8 +39,8 @@ export const navigationNodeDefaultData: NavigationNodeData = {
   completeCriterion: "",
   terminateCriterion: "",
   errorCodeMapping: "null",
-  model: { model_name: "" },
-  engine: RunEngine.SkyvernV1,
+  model: null,
+  engine: null,
   maxRetries: null,
   maxStepsOverride: null,
   allowDownloads: false,
@@ -49,6 +52,8 @@ export const navigationNodeDefaultData: NavigationNodeData = {
   continueOnFailure: false,
   disableCache: false,
   includeActionHistoryInVerification: false,
+  legacyV2Available: false,
+  ignoreWorkflowSystemPrompt: false,
   // V2-specific fields
   prompt: "",
   maxSteps: MAX_STEPS_DEFAULT,

@@ -7,10 +7,12 @@ export interface ValidationBlockYaml {
     next_block_label?: string;
     continue_on_failure?: boolean;
     model?: Record<string, unknown>;
+    ignore_workflow_system_prompt?: boolean;
     next_loop_on_failure?: boolean;
     complete_criterion?: string;
     terminate_criterion?: string;
     error_code_mapping?: Record<string, string | undefined>;
     parameter_keys?: string[];
     disable_cache?: boolean;
+    without_page_information?: boolean;
 }

@@ -87,7 +87,7 @@ function WorkflowRunTimelineItemInfoSection({ activeItem }: Props) {
                 <TabsTrigger value="failure_reason">Failure Reason</TabsTrigger>
               )}
               <TabsTrigger value="navigation_goal">Navigation Goal</TabsTrigger>
-              <TabsTrigger value="parameters">Parameters</TabsTrigger>
+              <TabsTrigger value="parameters">Inputs</TabsTrigger>
               {item.task_id && (
                 <Link
                   to={`/tasks/${item.task_id}/diagnostics`}
@@ -124,7 +124,7 @@ function WorkflowRunTimelineItemInfoSection({ activeItem }: Props) {
                   value={
                     item.status === "canceled"
                       ? "This block was cancelled"
-                      : item.failure_reason ?? ""
+                      : (item.failure_reason ?? "")
                   }
                   readOnly
                 />
@@ -206,7 +206,7 @@ function WorkflowRunTimelineItemInfoSection({ activeItem }: Props) {
       if (item.wait_sec !== null && typeof item.wait_sec !== "undefined") {
         return (
           <div className="flex w-1/2 justify-between rounded bg-slate-elevation1 p-4">
-            <span className="text-sm text-slate-400">Wait Time</span>
+            <span className="text-sm text-muted-foreground">Wait Time</span>
             <span className="text-sm">{item.wait_sec} Seconds</span>
           </div>
         );
@@ -232,7 +232,7 @@ function WorkflowRunTimelineItemInfoSection({ activeItem }: Props) {
                 value={
                   item.status === "canceled"
                     ? "This block was cancelled"
-                    : item.failure_reason ?? ""
+                    : (item.failure_reason ?? "")
                 }
                 readOnly
               />

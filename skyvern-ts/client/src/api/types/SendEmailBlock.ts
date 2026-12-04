@@ -11,6 +11,7 @@ export interface SendEmailBlock {
     continue_on_failure?: boolean;
     model?: Record<string, unknown>;
     disable_cache?: boolean;
+    ignore_workflow_system_prompt?: boolean;
     next_loop_on_failure?: boolean;
     smtp_host: Skyvern.AwsSecretParameter;
     smtp_port: Skyvern.AwsSecretParameter;
@@ -21,4 +22,8 @@ export interface SendEmailBlock {
     subject: string;
     body: string;
     file_attachments?: string[];
+    custom_smtp_host?: string;
+    custom_smtp_port?: number;
+    custom_smtp_username?: string;
+    custom_smtp_password?: string;
 }

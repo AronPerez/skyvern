@@ -1,45 +1,30 @@
-import { DiscordLogoIcon } from "@radix-ui/react-icons";
-import GitHubButton from "react-github-btn";
-import { Link, useMatch, useSearchParams } from "react-router-dom";
 import { NavigationHamburgerMenu } from "./NavigationHamburgerMenu";
+import { useSidebarHidden } from "./useSidebarHidden";
+import { Button } from "@/components/ui/button";
+import { useContext } from "react";
+import { OidcAuthContext } from "@/store/OnPremOidcContext";
 
 function Header() {
-  const [searchParams] = useSearchParams();
-  const embed = searchParams.get("embed");
-  const match =
-    useMatch("/workflows/:workflowPermanentId/edit") ||
-    location.pathname.includes("build") ||
-    location.pathname.includes("debug") ||
-    embed === "true";
+  const sidebarHidden = useSidebarHidden({ revealOnNotFound: true });
+  const { enabled, user, signOut } = useContext(OidcAuthContext);
 
-  if (match) {
+  if (sidebarHidden) {
     return null;
   }
 
   return (
     <header>
-      <div className="flex h-24 items-center px-6">
+      <div className="flex h-24 items-center justify-between px-6">
         <NavigationHamburgerMenu />
-        <div className="ml-auto flex gap-4">
-          <Link
-            to="https://discord.com/invite/fG2XXEuQX3"
-            target="_blank"
-            rel="noopener noreferrer"
+        {enabled && user && (
+          <Button
+            className="ml-auto"
+            variant="ghost"
+            onClick={() => void signOut()}
           >
-            <DiscordLogoIcon className="h-7 w-7" />
-          </Link>
-          <div className="h-7">
-            <GitHubButton
-              href="https://github.com/skyvern-ai/skyvern"
-              data-color-scheme="no-preference: dark; light: dark; dark: dark;"
-              data-size="large"
-              data-show-count="true"
-              aria-label="Star skyvern-ai/skyvern on GitHub"
-            >
-              Star
-            </GitHubButton>
-          </div>
-        </div>
+            Sign out
+          </Button>
+        )}
       </div>
     </header>
   );

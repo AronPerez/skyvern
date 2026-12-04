@@ -4,6 +4,8 @@ import { RunEngine } from "@/api/types";
 import { debuggableWorkflowBlockTypes } from "@/routes/workflows/types/workflowTypes";
 
 export type ActionNodeData = NodeBaseData & {
+  selector?: string | null;
+  aiFallback?: "fallback" | "proactive";
   url: string;
   navigationGoal: string;
   errorCodeMapping: string;
@@ -34,8 +36,9 @@ export const actionNodeDefaultData: ActionNodeData = {
   totpIdentifier: null,
   continueOnFailure: false,
   disableCache: false,
-  engine: RunEngine.SkyvernV1,
+  engine: null,
   model: null,
+  ignoreWorkflowSystemPrompt: false,
 } as const;
 
 export function isActionNode(node: Node): node is ActionNode {

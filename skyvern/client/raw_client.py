@@ -4,9 +4,9 @@ import datetime as dt
 import typing
 from json.decoder import JSONDecodeError
 
-from . import core
 from .core.api_error import ApiError
 from .core.client_wrapper import AsyncClientWrapper, SyncClientWrapper
+from .core.datetime_utils import serialize_datetime
 from .core.http_response import AsyncHttpResponse, HttpResponse
 from .core.jsonable_encoder import jsonable_encoder
 from .core.pydantic_utilities import parse_obj_as
@@ -19,43 +19,65 @@ from .errors.not_found_error import NotFoundError
 from .errors.unprocessable_entity_error import UnprocessableEntityError
 from .types.artifact import Artifact
 from .types.artifact_type import ArtifactType
-from .types.billing_state_response import BillingStateResponse
 from .types.browser_profile import BrowserProfile
 from .types.browser_session_response import BrowserSessionResponse
-from .types.change_tier_response import ChangeTierResponse
-from .types.checkout_session_response import CheckoutSessionResponse
-from .types.clear_cache_response import ClearCacheResponse
+from .types.bulk_cancel_runs_response import BulkCancelRunsResponse
+from .types.clear_organization_auth_token_response import ClearOrganizationAuthTokenResponse
+from .types.create_browser_profile_request_proxy_location import CreateBrowserProfileRequestProxyLocation
+from .types.create_browser_session_request_proxy_location import CreateBrowserSessionRequestProxyLocation
 from .types.create_credential_request_credential import CreateCredentialRequestCredential
+from .types.create_credential_request_proxy_location import CreateCredentialRequestProxyLocation
 from .types.create_script_response import CreateScriptResponse
 from .types.credential_response import CredentialResponse
+from .types.credential_vault_type import CredentialVaultType
+from .types.custom_llm_config import CustomLlmConfig
+from .types.custom_llm_list_response import CustomLlmListResponse
+from .types.custom_llm_response import CustomLlmResponse
 from .types.extensions import Extensions
+from .types.folder import Folder
 from .types.get_run_response import GetRunResponse
 from .types.otp_type import OtpType
 from .types.persistent_browser_type import PersistentBrowserType
-from .types.plan_tier import PlanTier
-from .types.portal_session_response import PortalSessionResponse
 from .types.proxy_location import ProxyLocation
 from .types.retry_run_webhook_request import RetryRunWebhookRequest
 from .types.run_engine import RunEngine
 from .types.run_sdk_action_request_action import RunSdkActionRequestAction
 from .types.run_sdk_action_response import RunSdkActionResponse
+from .types.run_status import RunStatus
+from .types.run_tag_history_response import RunTagHistoryResponse
+from .types.run_tags_batch_response import RunTagsBatchResponse
+from .types.run_tags_response import RunTagsResponse
+from .types.run_type import RunType
+from .types.run_webhook_replay_response import RunWebhookReplayResponse
 from .types.script import Script
 from .types.script_file_create import ScriptFileCreate
 from .types.skyvern_forge_sdk_schemas_credentials_credential_type import SkyvernForgeSdkSchemasCredentialsCredentialType
-from .types.skyvern_schemas_run_blocks_credential_type import SkyvernSchemasRunBlocksCredentialType
-from .types.task_run_request_data_extraction_schema import TaskRunRequestDataExtractionSchema
-from .types.task_run_request_proxy_location import TaskRunRequestProxyLocation
+from .types.skyvern_schemas_credential_type_credential_type import SkyvernSchemasCredentialTypeCredentialType
+from .types.tag_delete_input import TagDeleteInput
+from .types.tag_history_response import TagHistoryResponse
+from .types.tag_input import TagInput
+from .types.tag_key import TagKey
+from .types.tag_key_delete_response import TagKeyDeleteResponse
+from .types.tag_value import TagValue
+from .types.tag_value_delete_response import TagValueDeleteResponse
+from .types.tag_value_rename_response import TagValueRenameResponse
+from .types.tags_response import TagsResponse
+from .types.task_run_list_item import TaskRunListItem
+from .types.task_run_request_input_data_extraction_schema import TaskRunRequestInputDataExtractionSchema
+from .types.task_run_request_input_proxy_location import TaskRunRequestInputProxyLocation
 from .types.task_run_response import TaskRunResponse
 from .types.totp_code import TotpCode
+from .types.update_browser_profile_request_proxy_location import UpdateBrowserProfileRequestProxyLocation
 from .types.upload_file_response import UploadFileResponse
 from .types.workflow import Workflow
 from .types.workflow_create_yaml_request import WorkflowCreateYamlRequest
 from .types.workflow_run import WorkflowRun
-from .types.workflow_run_request_proxy_location import WorkflowRunRequestProxyLocation
+from .types.workflow_run_request_input_proxy_location import WorkflowRunRequestInputProxyLocation
 from .types.workflow_run_response import WorkflowRunResponse
 from .types.workflow_run_status import WorkflowRunStatus
 from .types.workflow_run_timeline import WorkflowRunTimeline
 from .types.workflow_status import WorkflowStatus
+from .types.workflow_tags_batch_response import WorkflowTagsBatchResponse
 
 # this is used as the default value for optional parameters
 OMIT = typing.cast(typing.Any, ...)
@@ -73,16 +95,18 @@ class RawSkyvern:
         url: typing.Optional[str] = OMIT,
         engine: typing.Optional[RunEngine] = OMIT,
         title: typing.Optional[str] = OMIT,
-        proxy_location: typing.Optional[TaskRunRequestProxyLocation] = OMIT,
-        data_extraction_schema: typing.Optional[TaskRunRequestDataExtractionSchema] = OMIT,
+        proxy_location: typing.Optional[TaskRunRequestInputProxyLocation] = OMIT,
+        data_extraction_schema: typing.Optional[TaskRunRequestInputDataExtractionSchema] = OMIT,
         error_code_mapping: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
         max_steps: typing.Optional[int] = OMIT,
         webhook_url: typing.Optional[str] = OMIT,
         totp_identifier: typing.Optional[str] = OMIT,
         totp_url: typing.Optional[str] = OMIT,
+        otp_request_id: typing.Optional[str] = OMIT,
         browser_session_id: typing.Optional[str] = OMIT,
         model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = OMIT,
         extra_http_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
+        cdp_connect_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
         publish_workflow: typing.Optional[bool] = OMIT,
         include_action_history_in_verification: typing.Optional[bool] = OMIT,
         max_screenshot_scrolls: typing.Optional[int] = OMIT,
@@ -107,12 +131,12 @@ class RawSkyvern:
 
         engine : typing.Optional[RunEngine]
 
-            The engine that powers the agent task. The default value is `skyvern-2.0`, the latest Skyvern agent that performs pretty well with complex and multi-step tasks. `skyvern-1.0` is good for simple tasks like filling a form, or searching for information on Google. The `openai-cua` engine uses OpenAI's CUA model. The `anthropic-cua` uses Anthropic's Claude Sonnet 3.7 model with the computer use tool.
+            The engine that powers the agent task. The default value is `skyvern-1.0`, which is good for simple tasks like filling a form, or searching for information on Google. `skyvern-2.0` remains available for existing V2 workflows and explicitly requested V2 task runs. The `openai-cua` engine uses OpenAI's CUA model. The `anthropic-cua` uses Anthropic's Claude Sonnet 3.7 model with the computer use tool.
 
         title : typing.Optional[str]
             The title for the task
 
-        proxy_location : typing.Optional[TaskRunRequestProxyLocation]
+        proxy_location : typing.Optional[TaskRunRequestInputProxyLocation]
 
             Geographic Proxy location to route the browser traffic through. This is only available in Skyvern Cloud.
 
@@ -127,9 +151,17 @@ class RawSkyvern:
             - RESIDENTIAL_DE: Germany
             - RESIDENTIAL_NZ: New Zealand
             - RESIDENTIAL_PH: Philippines
+            - RESIDENTIAL_KR: South Korea
+            - RESIDENTIAL_SA: Saudi Arabia
             - RESIDENTIAL_ZA: South Africa
             - RESIDENTIAL_AR: Argentina
             - RESIDENTIAL_AU: Australia
+            - RESIDENTIAL_BR: Brazil
+            - RESIDENTIAL_TR: Turkey
+            - RESIDENTIAL_CA: Canada
+            - RESIDENTIAL_MX: Mexico
+            - RESIDENTIAL_IT: Italy
+            - RESIDENTIAL_NL: Netherlands
             - RESIDENTIAL_ISP: ISP proxy
             - US-CA: California (deprecated, routes through RESIDENTIAL_ISP)
             - US-NY: New York (deprecated, routes through RESIDENTIAL_ISP)
@@ -137,9 +169,11 @@ class RawSkyvern:
             - US-FL: Florida (deprecated, routes through RESIDENTIAL_ISP)
             - US-WA: Washington (deprecated, routes through RESIDENTIAL_ISP)
             - NONE: No proxy
+
+            For self-hosted deployments, you can pass a custom proxy URL as a dict: {"url": "http://user:password@proxy.example.com:8080"}. This routes the browser through your own proxy server and takes precedence over any globally configured proxy pool.
              Can also be a GeoTarget object for granular city/state targeting: {"country": "US", "subdivision": "CA", "city": "San Francisco"}
 
-        data_extraction_schema : typing.Optional[TaskRunRequestDataExtractionSchema]
+        data_extraction_schema : typing.Optional[TaskRunRequestInputDataExtractionSchema]
 
             The schema for data to be extracted from the webpage. If you're looking for consistent data schema being returned by the agent, it's highly recommended to use https://json-schema.org/.
 
@@ -174,8 +208,11 @@ class RawSkyvern:
         extra_http_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
             The extra HTTP headers for the requests in browser.
 
+        cdp_connect_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
+            HTTP headers attached ONLY to the CDP WebSocket handshake when connecting to a remote browser via browser_address. Use this for browser-provider auth (e.g., x-api-key for Skyvern Cloud, Browserless, or similar). These headers are NEVER forwarded to target websites.
+
         publish_workflow : typing.Optional[bool]
-            Whether to publish this task as a reusable workflow. Only available for skyvern-2.0.
+            Deprecated. Whether to publish a `skyvern-2.0` task as a reusable workflow. For backwards compatibility, this routes the request through the legacy `skyvern-2.0` publish path. Prefer creating reusable workflows through the workflow APIs.
 
         include_action_history_in_verification : typing.Optional[bool]
             Whether to include action history when verifying that the task is complete
@@ -187,7 +224,7 @@ class RawSkyvern:
             The CDP address for the task.
 
         run_with : typing.Optional[str]
-            Whether to run the task with agent or code.
+            Whether to run the task with agent or code. Null means use the default.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -198,7 +235,7 @@ class RawSkyvern:
             Successfully run task
         """
         _response = self._client_wrapper.httpx_client.request(
-            "v1/run/tasks",
+            "v1/otp-bound/run/tasks" if otp_request_id is not OMIT and otp_request_id is not None else "v1/run/tasks",
             method="POST",
             json={
                 "prompt": prompt,
@@ -206,19 +243,23 @@ class RawSkyvern:
                 "engine": engine,
                 "title": title,
                 "proxy_location": convert_and_respect_annotation_metadata(
-                    object_=proxy_location, annotation=TaskRunRequestProxyLocation, direction="write"
+                    object_=proxy_location, annotation=TaskRunRequestInputProxyLocation, direction="write"
                 ),
                 "data_extraction_schema": convert_and_respect_annotation_metadata(
-                    object_=data_extraction_schema, annotation=TaskRunRequestDataExtractionSchema, direction="write"
+                    object_=data_extraction_schema,
+                    annotation=TaskRunRequestInputDataExtractionSchema,
+                    direction="write",
                 ),
                 "error_code_mapping": error_code_mapping,
                 "max_steps": max_steps,
                 "webhook_url": webhook_url,
                 "totp_identifier": totp_identifier,
                 "totp_url": totp_url,
+                "otp_request_id": otp_request_id,
                 "browser_session_id": browser_session_id,
                 "model": model,
                 "extra_http_headers": extra_http_headers,
+                "cdp_connect_headers": cdp_connect_headers,
                 "publish_workflow": publish_workflow,
                 "include_action_history_in_verification": include_action_history_in_verification,
                 "max_screenshot_scrolls": max_screenshot_scrolls,
@@ -272,32 +313,36 @@ class RawSkyvern:
     def run_workflow(
         self,
         *,
-        workflow_id: str,
+        agent_id: str,
         template: typing.Optional[bool] = None,
         max_steps_override: typing.Optional[int] = None,
         user_agent: typing.Optional[str] = None,
         parameters: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = OMIT,
         title: typing.Optional[str] = OMIT,
-        proxy_location: typing.Optional[WorkflowRunRequestProxyLocation] = OMIT,
+        proxy_location: typing.Optional[WorkflowRunRequestInputProxyLocation] = OMIT,
         webhook_url: typing.Optional[str] = OMIT,
         totp_url: typing.Optional[str] = OMIT,
         totp_identifier: typing.Optional[str] = OMIT,
         browser_session_id: typing.Optional[str] = OMIT,
+        otp_request_id: typing.Optional[str] = OMIT,
         browser_profile_id: typing.Optional[str] = OMIT,
         max_screenshot_scrolls: typing.Optional[int] = OMIT,
+        max_elapsed_time_minutes: typing.Optional[int] = OMIT,
         extra_http_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
+        cdp_connect_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
         browser_address: typing.Optional[str] = OMIT,
         ai_fallback: typing.Optional[bool] = OMIT,
         run_with: typing.Optional[str] = OMIT,
+        run_metadata: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
         request_options: typing.Optional[RequestOptions] = None,
     ) -> HttpResponse[WorkflowRunResponse]:
         """
-        Run a workflow
+        Run an agent
 
         Parameters
         ----------
-        workflow_id : str
-            ID of the workflow to run. Workflow ID starts with `wpid_`.
+        agent_id : str
+            ID of the agent to run. Starts with `wpid_`. `workflow_id` is accepted as an alias.
 
         template : typing.Optional[bool]
 
@@ -311,7 +356,7 @@ class RawSkyvern:
         title : typing.Optional[str]
             The title for this workflow run
 
-        proxy_location : typing.Optional[WorkflowRunRequestProxyLocation]
+        proxy_location : typing.Optional[WorkflowRunRequestInputProxyLocation]
 
             Geographic Proxy location to route the browser traffic through. This is only available in Skyvern Cloud.
 
@@ -326,9 +371,17 @@ class RawSkyvern:
             - RESIDENTIAL_DE: Germany
             - RESIDENTIAL_NZ: New Zealand
             - RESIDENTIAL_PH: Philippines
+            - RESIDENTIAL_KR: South Korea
+            - RESIDENTIAL_SA: Saudi Arabia
             - RESIDENTIAL_ZA: South Africa
             - RESIDENTIAL_AR: Argentina
             - RESIDENTIAL_AU: Australia
+            - RESIDENTIAL_BR: Brazil
+            - RESIDENTIAL_TR: Turkey
+            - RESIDENTIAL_CA: Canada
+            - RESIDENTIAL_MX: Mexico
+            - RESIDENTIAL_IT: Italy
+            - RESIDENTIAL_NL: Netherlands
             - RESIDENTIAL_ISP: ISP proxy
             - US-CA: California (deprecated, routes through RESIDENTIAL_ISP)
             - US-NY: New York (deprecated, routes through RESIDENTIAL_ISP)
@@ -336,6 +389,8 @@ class RawSkyvern:
             - US-FL: Florida (deprecated, routes through RESIDENTIAL_ISP)
             - US-WA: Washington (deprecated, routes through RESIDENTIAL_ISP)
             - NONE: No proxy
+
+            For self-hosted deployments, you can pass a custom proxy URL as a dict: {"url": "http://user:password@proxy.example.com:8080"}. This routes the browser through your own proxy server and takes precedence over any globally configured proxy pool.
              Can also be a GeoTarget object for granular city/state targeting: {"country": "US", "subdivision": "CA", "city": "San Francisco"}
 
         webhook_url : typing.Optional[str]
@@ -358,8 +413,14 @@ class RawSkyvern:
         max_screenshot_scrolls : typing.Optional[int]
             The maximum number of scrolls for the post action screenshot. When it's None or 0, it takes the current viewpoint screenshot.
 
+        max_elapsed_time_minutes : typing.Optional[int]
+            Timeout this workflow run after the configured elapsed runtime in minutes. When omitted, the platform default is 240 minutes. The maximum configurable value is 480 minutes.
+
         extra_http_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
             The extra HTTP headers for the requests in browser.
+
+        cdp_connect_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
+            HTTP headers attached ONLY to the CDP WebSocket handshake when connecting to a remote browser via browser_address. Use this for browser-provider auth (e.g., x-api-key for Skyvern Cloud, Browserless, or similar). These headers are NEVER forwarded to target websites.
 
         browser_address : typing.Optional[str]
             The CDP address for the workflow run.
@@ -368,7 +429,10 @@ class RawSkyvern:
             Whether to fallback to AI if the workflow run fails.
 
         run_with : typing.Optional[str]
-            Whether to run the workflow with agent or code.
+            Whether to run the workflow with agent or code. Null inherits from the workflow setting.
+
+        run_metadata : typing.Optional[typing.Dict[str, typing.Optional[str]]]
+            String key/value metadata to attach to this workflow run for analytics tag filtering.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -376,31 +440,35 @@ class RawSkyvern:
         Returns
         -------
         HttpResponse[WorkflowRunResponse]
-            Successfully run workflow
+            Successfully ran agent
         """
         _response = self._client_wrapper.httpx_client.request(
-            "v1/run/workflows",
+            "v1/otp-bound/run/agents" if otp_request_id is not OMIT and otp_request_id is not None else "v1/run/agents",
             method="POST",
             params={
                 "template": template,
             },
             json={
-                "workflow_id": workflow_id,
+                "agent_id": agent_id,
                 "parameters": parameters,
                 "title": title,
                 "proxy_location": convert_and_respect_annotation_metadata(
-                    object_=proxy_location, annotation=WorkflowRunRequestProxyLocation, direction="write"
+                    object_=proxy_location, annotation=WorkflowRunRequestInputProxyLocation, direction="write"
                 ),
                 "webhook_url": webhook_url,
                 "totp_url": totp_url,
                 "totp_identifier": totp_identifier,
+                "otp_request_id": otp_request_id,
                 "browser_session_id": browser_session_id,
                 "browser_profile_id": browser_profile_id,
                 "max_screenshot_scrolls": max_screenshot_scrolls,
+                "max_elapsed_time_minutes": max_elapsed_time_minutes,
                 "extra_http_headers": extra_http_headers,
+                "cdp_connect_headers": cdp_connect_headers,
                 "browser_address": browser_address,
                 "ai_fallback": ai_fallback,
                 "run_with": run_with,
+                "run_metadata": run_metadata,
             },
             headers={
                 "content-type": "application/json",
@@ -560,6 +628,63 @@ class RawSkyvern:
             raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
         raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
 
+    def bulk_cancel_runs(
+        self, *, run_ids: typing.Sequence[str], request_options: typing.Optional[RequestOptions] = None
+    ) -> HttpResponse[BulkCancelRunsResponse]:
+        """
+        Cancel multiple runs (tasks or workflows) in a single request
+
+        Parameters
+        ----------
+        run_ids : typing.Sequence[str]
+            List of run IDs to cancel
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[BulkCancelRunsResponse]
+            Successful Response
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            "v1/runs/cancel",
+            method="POST",
+            json={
+                "run_ids": run_ids,
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    BulkCancelRunsResponse,
+                    parse_obj_as(
+                        type_=BulkCancelRunsResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
     def get_workflows(
         self,
         *,
@@ -572,6 +697,7 @@ class RawSkyvern:
         title: typing.Optional[str] = None,
         folder_id: typing.Optional[str] = None,
         status: typing.Optional[typing.Union[WorkflowStatus, typing.Sequence[WorkflowStatus]]] = None,
+        tags: typing.Optional[typing.Union[str, typing.Sequence[str]]] = None,
         template: typing.Optional[bool] = None,
         request_options: typing.Optional[RequestOptions] = None,
     ) -> HttpResponse[typing.List[Workflow]]:
@@ -608,6 +734,9 @@ class RawSkyvern:
 
         status : typing.Optional[typing.Union[WorkflowStatus, typing.Sequence[WorkflowStatus]]]
 
+        tags : typing.Optional[typing.Union[str, typing.Sequence[str]]]
+            Filter by tags. Each term is a label (`production`), a group (`env:*`), or a group:label (`env:prod`). Repeat the param or comma-separate (`?tags=env:prod,env:staging`). AND across distinct terms, OR within a group's labels (`?tags=customer:acme,env:prod,env:staging` -> customer=acme AND env in (prod, staging)). A label term matches the value across any/no group. Matches current tag values only. Not supported with `template=true`.
+
         template : typing.Optional[bool]
 
         request_options : typing.Optional[RequestOptions]
@@ -619,7 +748,7 @@ class RawSkyvern:
             Successful Response
         """
         _response = self._client_wrapper.httpx_client.request(
-            "v1/workflows",
+            "v1/agents",
             method="GET",
             params={
                 "page": page,
@@ -631,6 +760,7 @@ class RawSkyvern:
                 "title": title,
                 "folder_id": folder_id,
                 "status": status,
+                "tags": tags,
                 "template": template,
             },
             request_options=request_options,
@@ -670,7 +800,7 @@ class RawSkyvern:
         request_options: typing.Optional[RequestOptions] = None,
     ) -> HttpResponse[Workflow]:
         """
-        Create a new workflow
+        Create a new agent
 
         Parameters
         ----------
@@ -689,10 +819,10 @@ class RawSkyvern:
         Returns
         -------
         HttpResponse[Workflow]
-            Successfully created workflow
+            Successfully created agent
         """
         _response = self._client_wrapper.httpx_client.request(
-            "v1/workflows",
+            "v1/agents",
             method="POST",
             params={
                 "folder_id": folder_id,
@@ -744,12 +874,12 @@ class RawSkyvern:
         request_options: typing.Optional[RequestOptions] = None,
     ) -> HttpResponse[Workflow]:
         """
-        Update a workflow
+        Update an agent
 
         Parameters
         ----------
         workflow_id : str
-            The ID of the workflow to update. Workflow ID starts with `wpid_`.
+            The ID of the agent to update. Starts with `wpid_`.
 
         json_definition : typing.Optional[WorkflowCreateYamlRequest]
             Workflow definition in JSON format
@@ -763,10 +893,10 @@ class RawSkyvern:
         Returns
         -------
         HttpResponse[Workflow]
-            Successfully updated workflow
+            Successfully updated agent
         """
         _response = self._client_wrapper.httpx_client.request(
-            f"v1/workflows/{jsonable_encoder(workflow_id)}",
+            f"v1/agents/{jsonable_encoder(workflow_id)}",
             method="POST",
             json={
                 "json_definition": convert_and_respect_annotation_metadata(
@@ -810,12 +940,12 @@ class RawSkyvern:
         self, workflow_id: str, *, request_options: typing.Optional[RequestOptions] = None
     ) -> HttpResponse[typing.Optional[typing.Any]]:
         """
-        Delete a workflow
+        Delete an agent
 
         Parameters
         ----------
         workflow_id : str
-            The ID of the workflow to delete. Workflow ID starts with `wpid_`.
+            The ID of the agent to delete. Starts with `wpid_`.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -823,10 +953,10 @@ class RawSkyvern:
         Returns
         -------
         HttpResponse[typing.Optional[typing.Any]]
-            Successfully deleted workflow
+            Successfully deleted agent
         """
         _response = self._client_wrapper.httpx_client.request(
-            f"v1/workflows/{jsonable_encoder(workflow_id)}/delete",
+            f"v1/agents/{jsonable_encoder(workflow_id)}/delete",
             method="POST",
             request_options=request_options,
         )
@@ -858,41 +988,1371 @@ class RawSkyvern:
             raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
         raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
 
-    def get_artifact(
-        self, artifact_id: str, *, request_options: typing.Optional[RequestOptions] = None
-    ) -> HttpResponse[Artifact]:
+    def get_folders(
+        self,
+        *,
+        page: typing.Optional[int] = None,
+        page_size: typing.Optional[int] = None,
+        search: typing.Optional[str] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> HttpResponse[typing.List[Folder]]:
         """
-        Get an artifact
+        Get all folders for the organization
 
         Parameters
         ----------
-        artifact_id : str
+        page : typing.Optional[int]
+            Page number
+
+        page_size : typing.Optional[int]
+            Number of folders per page
+
+        search : typing.Optional[str]
+            Search folders by title or description
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
 
         Returns
         -------
-        HttpResponse[Artifact]
-            Successfully retrieved artifact
+        HttpResponse[typing.List[Folder]]
+            Successfully retrieved folders
         """
         _response = self._client_wrapper.httpx_client.request(
-            f"v1/artifacts/{jsonable_encoder(artifact_id)}",
+            "v1/folders",
+            method="GET",
+            params={
+                "page": page,
+                "page_size": page_size,
+                "search": search,
+            },
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    typing.List[Folder],
+                    parse_obj_as(
+                        type_=typing.List[Folder],  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    def create_folder(
+        self,
+        *,
+        title: str,
+        description: typing.Optional[str] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> HttpResponse[Folder]:
+        """
+        Create a new folder to organize workflows
+
+        Parameters
+        ----------
+        title : str
+            Folder title
+
+        description : typing.Optional[str]
+            Folder description
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[Folder]
+            Successfully created folder
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            "v1/folders",
+            method="POST",
+            json={
+                "title": title,
+                "description": description,
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    Folder,
+                    parse_obj_as(
+                        type_=Folder,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 400:
+                raise BadRequestError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    def get_folder(
+        self, folder_id: str, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> HttpResponse[Folder]:
+        """
+        Get a specific folder by ID
+
+        Parameters
+        ----------
+        folder_id : str
+            Folder ID
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[Folder]
+            Successfully retrieved folder
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            f"v1/folders/{jsonable_encoder(folder_id)}",
             method="GET",
             request_options=request_options,
         )
         try:
             if 200 <= _response.status_code < 300:
                 _data = typing.cast(
-                    Artifact,
+                    Folder,
                     parse_obj_as(
-                        type_=Artifact,  # type: ignore
+                        type_=Folder,  # type: ignore
                         object_=_response.json(),
                     ),
                 )
                 return HttpResponse(response=_response, data=_data)
             if _response.status_code == 404:
                 raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    def update_folder(
+        self,
+        folder_id: str,
+        *,
+        title: typing.Optional[str] = OMIT,
+        description: typing.Optional[str] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> HttpResponse[Folder]:
+        """
+        Update a folder's title or description
+
+        Parameters
+        ----------
+        folder_id : str
+            Folder ID
+
+        title : typing.Optional[str]
+            Folder title
+
+        description : typing.Optional[str]
+            Folder description
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[Folder]
+            Successfully updated folder
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            f"v1/folders/{jsonable_encoder(folder_id)}",
+            method="PUT",
+            json={
+                "title": title,
+                "description": description,
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    Folder,
+                    parse_obj_as(
+                        type_=Folder,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    def delete_folder(
+        self,
+        folder_id: str,
+        *,
+        delete_workflows: typing.Optional[bool] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> HttpResponse[typing.Dict[str, typing.Optional[typing.Any]]]:
+        """
+        Delete a folder. Optionally delete all workflows in the folder.
+
+        Parameters
+        ----------
+        folder_id : str
+            Folder ID
+
+        delete_workflows : typing.Optional[bool]
+            If true, also delete all workflows in this folder
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[typing.Dict[str, typing.Optional[typing.Any]]]
+            Successfully deleted folder
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            f"v1/folders/{jsonable_encoder(folder_id)}",
+            method="DELETE",
+            params={
+                "delete_workflows": delete_workflows,
+            },
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    typing.Dict[str, typing.Optional[typing.Any]],
+                    parse_obj_as(
+                        type_=typing.Dict[str, typing.Optional[typing.Any]],  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    def get_run_tags(
+        self, workflow_run_id: str, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> HttpResponse[RunTagsResponse]:
+        """
+        Get the current tag state for a workflow run.
+
+        Parameters
+        ----------
+        workflow_run_id : str
+            Workflow run ID
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[RunTagsResponse]
+            Successfully retrieved tags
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            f"v1/runs/{jsonable_encoder(workflow_run_id)}/tags",
+            method="GET",
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    RunTagsResponse,
+                    parse_obj_as(
+                        type_=RunTagsResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    def apply_run_tags(
+        self,
+        workflow_run_id: str,
+        *,
+        tags: typing.Optional[typing.Sequence[TagInput]] = OMIT,
+        tags_to_delete: typing.Optional[typing.Sequence[TagDeleteInput]] = OMIT,
+        colors: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> HttpResponse[RunTagsResponse]:
+        """
+        Atomically apply tag changes to a workflow run. Sets and deletes happen in one transaction; same-key collisions resolve set-wins.
+
+        Parameters
+        ----------
+        workflow_run_id : str
+            Workflow run ID
+
+        tags : typing.Optional[typing.Sequence[TagInput]]
+            Tags to set (overwrite). List of {key?, value} objects.
+
+        tags_to_delete : typing.Optional[typing.Sequence[TagDeleteInput]]
+            Tags to soft-delete. List of {key?, value?} targets.
+
+        colors : typing.Optional[typing.Dict[str, typing.Optional[str]]]
+            Optional map of grouped tag key to palette color name for the value being set. Keys absent from this map keep their existing color or receive a random palette color.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[RunTagsResponse]
+            Successfully applied tag changes
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            f"v1/runs/{jsonable_encoder(workflow_run_id)}/tags",
+            method="POST",
+            json={
+                "tags": convert_and_respect_annotation_metadata(
+                    object_=tags, annotation=typing.Sequence[TagInput], direction="write"
+                ),
+                "tags_to_delete": convert_and_respect_annotation_metadata(
+                    object_=tags_to_delete, annotation=typing.Sequence[TagDeleteInput], direction="write"
+                ),
+                "colors": colors,
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    RunTagsResponse,
+                    parse_obj_as(
+                        type_=RunTagsResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    def delete_run_tag(
+        self, workflow_run_id: str, key: str, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> HttpResponse[RunTagsResponse]:
+        """
+        Soft-delete a single grouped tag from a workflow run. Writes a DELETE event row.
+
+        Parameters
+        ----------
+        workflow_run_id : str
+            Workflow run ID
+
+        key : str
+            Tag key to delete
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[RunTagsResponse]
+            Successfully deleted tag (or no-op if absent)
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            f"v1/runs/{jsonable_encoder(workflow_run_id)}/tags/{jsonable_encoder(key)}",
+            method="DELETE",
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    RunTagsResponse,
+                    parse_obj_as(
+                        type_=RunTagsResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    def get_run_tag_history(
+        self,
+        workflow_run_id: str,
+        *,
+        limit: typing.Optional[int] = None,
+        since: typing.Optional[dt.datetime] = None,
+        key: typing.Optional[str] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> HttpResponse[RunTagHistoryResponse]:
+        """
+        Chronological tag-event log for a workflow run (newest first). Includes SET and DELETE events.
+
+        Parameters
+        ----------
+        workflow_run_id : str
+            Workflow run ID
+
+        limit : typing.Optional[int]
+            Max events to return
+
+        since : typing.Optional[dt.datetime]
+            Only return events at or after this timestamp
+
+        key : typing.Optional[str]
+            Filter to events for a single tag key
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[RunTagHistoryResponse]
+            Successfully retrieved tag history
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            f"v1/runs/{jsonable_encoder(workflow_run_id)}/tags/history",
+            method="GET",
+            params={
+                "limit": limit,
+                "since": serialize_datetime(since) if since is not None else None,
+                "key": key,
+            },
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    RunTagHistoryResponse,
+                    parse_obj_as(
+                        type_=RunTagHistoryResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    def list_tag_keys(
+        self, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> HttpResponse[typing.List[TagKey]]:
+        """
+        List all tag keys registered for the organization with their descriptions.
+
+        Parameters
+        ----------
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[typing.List[TagKey]]
+            Successfully retrieved tag keys
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            "v1/tag-keys",
+            method="GET",
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    typing.List[TagKey],
+                    parse_obj_as(
+                        type_=typing.List[TagKey],  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    def delete_tag_key(
+        self, key: str, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> HttpResponse[TagKeyDeleteResponse]:
+        """
+        Delete a tag key from the organization registry and remove that tag from every workflow that currently has it (cascade). Returns how many workflows the tag was removed from.
+
+        Parameters
+        ----------
+        key : str
+            Tag key to delete
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[TagKeyDeleteResponse]
+            Successfully deleted tag key
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            f"v1/tag-keys/{jsonable_encoder(key)}",
+            method="DELETE",
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    TagKeyDeleteResponse,
+                    parse_obj_as(
+                        type_=TagKeyDeleteResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    def update_tag_key(
+        self,
+        key: str,
+        *,
+        description: typing.Optional[str] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> HttpResponse[TagKey]:
+        """
+        Update the description for a tag key.
+
+        Parameters
+        ----------
+        key : str
+            Tag key to update
+
+        description : typing.Optional[str]
+            Free-form description (max 500 chars). Pass null to clear.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[TagKey]
+            Successfully updated tag key
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            f"v1/tag-keys/{jsonable_encoder(key)}",
+            method="PATCH",
+            json={
+                "description": description,
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    TagKey,
+                    parse_obj_as(
+                        type_=TagKey,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    def list_tag_values(
+        self, *, key: typing.Optional[str] = None, request_options: typing.Optional[RequestOptions] = None
+    ) -> HttpResponse[typing.List[TagValue]]:
+        """
+        List the palette color and current workflow usage count for each grouped tag (key, value) for the organization. The frontend joins these onto tags by (key, value); workflow_count is the number of non-deleted workflows carrying the label and powers the per-label usage and delete blast-radius warnings.
+
+        Parameters
+        ----------
+        key : typing.Optional[str]
+            Filter to values for a single tag key
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[typing.List[TagValue]]
+            Successfully retrieved tag values
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            "v1/tag-values",
+            method="GET",
+            params={
+                "key": key,
+            },
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    typing.List[TagValue],
+                    parse_obj_as(
+                        type_=typing.List[TagValue],  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    def delete_tag_value(
+        self, key: str, *, value: str, request_options: typing.Optional[RequestOptions] = None
+    ) -> HttpResponse[TagValueDeleteResponse]:
+        """
+        Soft-delete a grouped tag (key, value) and remove that label from every workflow carrying it (cascade). The value rides in the body so values containing '/' stay addressable. Returns how many workflows the label was removed from.
+
+        Parameters
+        ----------
+        key : str
+            Tag key (group)
+
+        value : str
+            Tag value (label) under the key to soft-delete.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[TagValueDeleteResponse]
+            Successfully deleted tag value
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            f"v1/tag-values/{jsonable_encoder(key)}",
+            method="DELETE",
+            json={
+                "value": value,
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    TagValueDeleteResponse,
+                    parse_obj_as(
+                        type_=TagValueDeleteResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    def update_tag_value(
+        self, key: str, *, value: str, color: str, request_options: typing.Optional[RequestOptions] = None
+    ) -> HttpResponse[TagValue]:
+        """
+        Recolor a grouped tag (key, value). The value is supplied in the body so values containing '/' stay addressable. The new color must be a palette name.
+
+        Parameters
+        ----------
+        key : str
+            Tag key (group)
+
+        value : str
+            Tag value (label) under the key to recolor.
+
+        color : str
+            Palette color name to assign to this (key, value).
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[TagValue]
+            Successfully recolored tag value
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            f"v1/tag-values/{jsonable_encoder(key)}",
+            method="PATCH",
+            json={
+                "value": value,
+                "color": color,
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    TagValue,
+                    parse_obj_as(
+                        type_=TagValue,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    def rename_tag_value(
+        self, key: str, *, value: str, new_value: str, request_options: typing.Optional[RequestOptions] = None
+    ) -> HttpResponse[TagValueRenameResponse]:
+        """
+        Rename a grouped tag (key, value) to (key, new_value). The cascade re-tags every workflow carrying the old label; the new label inherits the old color. Both values ride in the body so values containing '/' stay addressable. Rejects with 409 when the new value already exists for the key.
+
+        Parameters
+        ----------
+        key : str
+            Tag key (group)
+
+        value : str
+            Current tag value (label) under the key to rename.
+
+        new_value : str
+            New tag value (label) to rename it to.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[TagValueRenameResponse]
+            Successfully renamed tag value
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            f"v1/tag-values/{jsonable_encoder(key)}/rename",
+            method="PATCH",
+            json={
+                "value": value,
+                "new_value": new_value,
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    TagValueRenameResponse,
+                    parse_obj_as(
+                        type_=TagValueRenameResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 409:
+                raise ConflictError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    def batch_get_workflow_tags(
+        self,
+        *,
+        workflow_permanent_ids: typing.Optional[str] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> HttpResponse[WorkflowTagsBatchResponse]:
+        """
+        Batch fetch current tags for many workflows. Avoids N+1 on the workflows-list page.
+
+        Parameters
+        ----------
+        workflow_permanent_ids : typing.Optional[str]
+            Comma-separated workflow permanent IDs
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[WorkflowTagsBatchResponse]
+            Successfully retrieved tags
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            "v1/workflow-tags",
+            method="GET",
+            params={
+                "workflow_permanent_ids": workflow_permanent_ids,
+            },
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    WorkflowTagsBatchResponse,
+                    parse_obj_as(
+                        type_=WorkflowTagsBatchResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 400:
+                raise BadRequestError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    def batch_get_workflow_tags_post(
+        self,
+        *,
+        workflow_permanent_ids: typing.Optional[typing.Sequence[str]] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> HttpResponse[WorkflowTagsBatchResponse]:
+        """
+        Batch fetch current tags for many workflows (POST variant for id lists exceeding URL length).
+
+        Parameters
+        ----------
+        workflow_permanent_ids : typing.Optional[typing.Sequence[str]]
+            Workflow permanent IDs to fetch tags for.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[WorkflowTagsBatchResponse]
+            Successfully retrieved tags
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            "v1/workflow-tags",
+            method="POST",
+            json={
+                "workflow_permanent_ids": workflow_permanent_ids,
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    WorkflowTagsBatchResponse,
+                    parse_obj_as(
+                        type_=WorkflowTagsBatchResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 400:
+                raise BadRequestError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    def batch_get_run_tags(
+        self, *, workflow_run_ids: typing.Optional[str] = None, request_options: typing.Optional[RequestOptions] = None
+    ) -> HttpResponse[RunTagsBatchResponse]:
+        """
+        Batch fetch current tags for many workflow runs. Avoids N+1 on run-list pages.
+
+        Parameters
+        ----------
+        workflow_run_ids : typing.Optional[str]
+            Comma-separated workflow run IDs
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[RunTagsBatchResponse]
+            Successfully retrieved tags
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            "v1/run-tags",
+            method="GET",
+            params={
+                "workflow_run_ids": workflow_run_ids,
+            },
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    RunTagsBatchResponse,
+                    parse_obj_as(
+                        type_=RunTagsBatchResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 400:
+                raise BadRequestError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    def batch_get_run_tags_post(
+        self,
+        *,
+        workflow_run_ids: typing.Optional[typing.Sequence[str]] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> HttpResponse[RunTagsBatchResponse]:
+        """
+        Batch fetch current tags for many workflow runs (POST variant for id lists exceeding URL length).
+
+        Parameters
+        ----------
+        workflow_run_ids : typing.Optional[typing.Sequence[str]]
+            Workflow run IDs to fetch tags for.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[RunTagsBatchResponse]
+            Successfully retrieved tags
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            "v1/run-tags",
+            method="POST",
+            json={
+                "workflow_run_ids": workflow_run_ids,
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    RunTagsBatchResponse,
+                    parse_obj_as(
+                        type_=RunTagsBatchResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 400:
+                raise BadRequestError(
                     headers=dict(_response.headers),
                     body=typing.cast(
                         typing.Optional[typing.Any],
@@ -983,7 +2443,7 @@ class RawSkyvern:
         *,
         request: typing.Optional[RetryRunWebhookRequest] = None,
         request_options: typing.Optional[RequestOptions] = None,
-    ) -> HttpResponse[typing.Optional[typing.Any]]:
+    ) -> HttpResponse[RunWebhookReplayResponse]:
         """
         Retry sending the webhook for a run
 
@@ -999,7 +2459,7 @@ class RawSkyvern:
 
         Returns
         -------
-        HttpResponse[typing.Optional[typing.Any]]
+        HttpResponse[RunWebhookReplayResponse]
             Successful Response
         """
         _response = self._client_wrapper.httpx_client.request(
@@ -1015,13 +2475,11 @@ class RawSkyvern:
             omit=OMIT,
         )
         try:
-            if _response is None or not _response.text.strip():
-                return HttpResponse(response=_response, data=None)
             if 200 <= _response.status_code < 300:
                 _data = typing.cast(
-                    typing.Optional[typing.Any],
+                    RunWebhookReplayResponse,
                     parse_obj_as(
-                        type_=typing.Optional[typing.Any],  # type: ignore
+                        type_=RunWebhookReplayResponse,  # type: ignore
                         object_=_response.json(),
                     ),
                 )
@@ -1114,207 +2572,92 @@ class RawSkyvern:
             raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
         raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
 
-    def get_workflow_runs(
+    def get_version(
+        self, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> HttpResponse[typing.Dict[str, str]]:
+        """
+        Returns the current Skyvern server version (git SHA for official builds).
+
+        Parameters
+        ----------
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[typing.Dict[str, str]]
+            Current server version
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            "v1/version",
+            method="GET",
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    typing.Dict[str, str],
+                    parse_obj_as(
+                        type_=typing.Dict[str, str],  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    def get_runs_v2(
         self,
         *,
         page: typing.Optional[int] = None,
         page_size: typing.Optional[int] = None,
-        status: typing.Optional[typing.Union[WorkflowRunStatus, typing.Sequence[WorkflowRunStatus]]] = None,
+        status: typing.Optional[typing.Union[RunStatus, typing.Sequence[RunStatus]]] = None,
         search_key: typing.Optional[str] = None,
-        error_code: typing.Optional[str] = None,
+        run_type: typing.Optional[typing.Union[RunType, typing.Sequence[RunType]]] = None,
         request_options: typing.Optional[RequestOptions] = None,
-    ) -> HttpResponse[typing.List[WorkflowRun]]:
+    ) -> HttpResponse[typing.List[TaskRunListItem]]:
         """
-        List workflow runs across all workflows for the current organization.
-
-        Results are paginated and can be filtered by **status**, **search_key**, and **error_code**. All filters are combined with **AND** logic — a run must match every supplied filter to be returned.
-
-        ### search_key
-
-        A case-insensitive substring search that matches against **any** of the following fields:
-
-        | Searched field | Description |
-        |---|---|
-        | `workflow_run_id` | The unique run identifier (e.g. `wr_123…`) |
-        | Parameter **key** | The `key` of any workflow parameter definition associated with the run |
-        | Parameter **description** | The `description` of any workflow parameter definition |
-        | Run parameter **value** | The actual value supplied for any parameter when the run was created |
-        | `extra_http_headers` | Extra HTTP headers attached to the run (searched as raw JSON text) |
-
-        Soft-deleted parameter definitions are excluded from key/description matching. A run is returned if **any** of the fields above contain the search term.
-
-        ### error_code
-
-        An **exact-match** filter against the `error_code` field inside each task's `errors` JSON array. A run matches if **any** of its tasks contains an error object with a matching `error_code` value. Error codes are user-defined strings set during workflow execution (e.g. `INVALID_CREDENTIALS`, `LOGIN_FAILED`, `CAPTCHA_DETECTED`).
-
-        ### Combining filters
-
-        All query parameters use AND logic:
-        - `?status=failed` — only failed runs
-        - `?status=failed&error_code=LOGIN_FAILED` — failed runs **and** have a LOGIN_FAILED error
-        - `?status=failed&error_code=LOGIN_FAILED&search_key=prod_credential` — all three conditions must match
-
         Parameters
         ----------
         page : typing.Optional[int]
-            Page number for pagination.
 
         page_size : typing.Optional[int]
-            Number of runs to return per page.
 
-        status : typing.Optional[typing.Union[WorkflowRunStatus, typing.Sequence[WorkflowRunStatus]]]
-            Filter by one or more run statuses.
+        status : typing.Optional[typing.Union[RunStatus, typing.Sequence[RunStatus]]]
 
         search_key : typing.Optional[str]
-            Case-insensitive substring search across: workflow run ID, parameter key, parameter description, run parameter value, and extra HTTP headers. A run is returned if any of these fields match. Soft-deleted parameter definitions are excluded from key/description matching.
+            Case-insensitive substring search (min 3 chars for trigram index).
 
-        error_code : typing.Optional[str]
-            Exact-match filter on the error_code field inside each task's errors JSON array. A run matches if any of its tasks contains an error with a matching error_code. Error codes are user-defined strings set during workflow execution.
+        run_type : typing.Optional[typing.Union[RunType, typing.Sequence[RunType]]]
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
 
         Returns
         -------
-        HttpResponse[typing.List[WorkflowRun]]
+        HttpResponse[typing.List[TaskRunListItem]]
             Successful Response
         """
         _response = self._client_wrapper.httpx_client.request(
-            "v1/workflows/runs",
+            "v1/runs",
             method="GET",
             params={
                 "page": page,
                 "page_size": page_size,
                 "status": status,
                 "search_key": search_key,
-                "error_code": error_code,
+                "run_type": run_type,
             },
             request_options=request_options,
         )
         try:
             if 200 <= _response.status_code < 300:
                 _data = typing.cast(
-                    typing.List[WorkflowRun],
+                    typing.List[TaskRunListItem],
                     parse_obj_as(
-                        type_=typing.List[WorkflowRun],  # type: ignore
-                        object_=_response.json(),
-                    ),
-                )
-                return HttpResponse(response=_response, data=_data)
-            if _response.status_code == 422:
-                raise UnprocessableEntityError(
-                    headers=dict(_response.headers),
-                    body=typing.cast(
-                        typing.Optional[typing.Any],
-                        parse_obj_as(
-                            type_=typing.Optional[typing.Any],  # type: ignore
-                            object_=_response.json(),
-                        ),
-                    ),
-                )
-            _response_json = _response.json()
-        except JSONDecodeError:
-            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
-        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
-
-    def get_workflow(
-        self,
-        workflow_permanent_id: str,
-        *,
-        version: typing.Optional[int] = None,
-        template: typing.Optional[bool] = None,
-        request_options: typing.Optional[RequestOptions] = None,
-    ) -> HttpResponse[Workflow]:
-        """
-        Parameters
-        ----------
-        workflow_permanent_id : str
-
-        version : typing.Optional[int]
-
-        template : typing.Optional[bool]
-
-        request_options : typing.Optional[RequestOptions]
-            Request-specific configuration.
-
-        Returns
-        -------
-        HttpResponse[Workflow]
-            Successful Response
-        """
-        _response = self._client_wrapper.httpx_client.request(
-            f"v1/workflows/{jsonable_encoder(workflow_permanent_id)}",
-            method="GET",
-            params={
-                "version": version,
-                "template": template,
-            },
-            request_options=request_options,
-        )
-        try:
-            if 200 <= _response.status_code < 300:
-                _data = typing.cast(
-                    Workflow,
-                    parse_obj_as(
-                        type_=Workflow,  # type: ignore
-                        object_=_response.json(),
-                    ),
-                )
-                return HttpResponse(response=_response, data=_data)
-            if _response.status_code == 422:
-                raise UnprocessableEntityError(
-                    headers=dict(_response.headers),
-                    body=typing.cast(
-                        typing.Optional[typing.Any],
-                        parse_obj_as(
-                            type_=typing.Optional[typing.Any],  # type: ignore
-                            object_=_response.json(),
-                        ),
-                    ),
-                )
-            _response_json = _response.json()
-        except JSONDecodeError:
-            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
-        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
-
-    def get_workflow_versions(
-        self,
-        workflow_permanent_id: str,
-        *,
-        template: typing.Optional[bool] = None,
-        request_options: typing.Optional[RequestOptions] = None,
-    ) -> HttpResponse[typing.List[Workflow]]:
-        """
-        Get all versions of a workflow by its permanent ID.
-
-        Parameters
-        ----------
-        workflow_permanent_id : str
-
-        template : typing.Optional[bool]
-
-        request_options : typing.Optional[RequestOptions]
-            Request-specific configuration.
-
-        Returns
-        -------
-        HttpResponse[typing.List[Workflow]]
-            Successful Response
-        """
-        _response = self._client_wrapper.httpx_client.request(
-            f"v1/workflows/{jsonable_encoder(workflow_permanent_id)}/versions",
-            method="GET",
-            params={
-                "template": template,
-            },
-            request_options=request_options,
-        )
-        try:
-            if 200 <= _response.status_code < 300:
-                _data = typing.cast(
-                    typing.List[Workflow],
-                    parse_obj_as(
-                        type_=typing.List[Workflow],  # type: ignore
+                        type_=typing.List[TaskRunListItem],  # type: ignore
                         object_=_response.json(),
                     ),
                 )
@@ -1336,13 +2679,12 @@ class RawSkyvern:
         raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
 
     def upload_file(
-        self, *, file: core.File, request_options: typing.Optional[RequestOptions] = None
+        self, *, file: str, request_options: typing.Optional[RequestOptions] = None
     ) -> HttpResponse[UploadFileResponse]:
         """
         Parameters
         ----------
-        file : core.File
-            See core.File for more documentation
+        file : str
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -1355,10 +2697,10 @@ class RawSkyvern:
         _response = self._client_wrapper.httpx_client.request(
             "v1/upload_file",
             method="POST",
-            data={},
-            files={
+            data={
                 "file": file,
             },
+            files={},
             request_options=request_options,
             omit=OMIT,
             force_multipart=True,
@@ -1390,15 +2732,32 @@ class RawSkyvern:
         raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
 
     def list_browser_profiles(
-        self, *, include_deleted: typing.Optional[bool] = None, request_options: typing.Optional[RequestOptions] = None
+        self,
+        *,
+        page: typing.Optional[int] = None,
+        page_size: typing.Optional[int] = None,
+        include_deleted: typing.Optional[bool] = None,
+        search_key: typing.Optional[str] = None,
+        managed: typing.Optional[bool] = None,
+        request_options: typing.Optional[RequestOptions] = None,
     ) -> HttpResponse[typing.List[BrowserProfile]]:
         """
         Get all browser profiles for the organization
 
         Parameters
         ----------
+        page : typing.Optional[int]
+
+        page_size : typing.Optional[int]
+
         include_deleted : typing.Optional[bool]
             Include deleted browser profiles
+
+        search_key : typing.Optional[str]
+            Case-insensitive substring search across: browser profile name and description. A profile is returned if either field matches.
+
+        managed : typing.Optional[bool]
+            Omit to return all profiles; false returns only user-created profiles; true returns only auto-managed profiles.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -1412,7 +2771,11 @@ class RawSkyvern:
             "v1/browser_profiles",
             method="GET",
             params={
+                "page": page,
+                "page_size": page_size,
                 "include_deleted": include_deleted,
+                "search_key": search_key,
+                "managed": managed,
             },
             request_options=request_options,
         )
@@ -1449,10 +2812,12 @@ class RawSkyvern:
         description: typing.Optional[str] = OMIT,
         browser_session_id: typing.Optional[str] = OMIT,
         workflow_run_id: typing.Optional[str] = OMIT,
+        proxy_location: typing.Optional[CreateBrowserProfileRequestProxyLocation] = OMIT,
+        proxy_session_id: typing.Optional[str] = OMIT,
         request_options: typing.Optional[RequestOptions] = None,
     ) -> HttpResponse[BrowserProfile]:
         """
-        Create a browser profile from a persistent browser session or workflow run.
+        Create a blank browser profile, or create one from a persistent browser session or workflow run.
 
         Parameters
         ----------
@@ -1463,10 +2828,16 @@ class RawSkyvern:
             Optional profile description
 
         browser_session_id : typing.Optional[str]
-            Persistent browser session to convert into a profile
+            Persistent browser session to convert into a profile. Omit for a blank profile.
 
         workflow_run_id : typing.Optional[str]
-            Workflow run whose persisted session should be captured
+            Workflow run whose persisted session should be captured. Omit for a blank profile.
+
+        proxy_location : typing.Optional[CreateBrowserProfileRequestProxyLocation]
+            Optional proxy location for this profile's pinned proxy identity.
+
+        proxy_session_id : typing.Optional[str]
+            Explicit sticky-session id for this profile's pinned proxy identity.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -1484,6 +2855,10 @@ class RawSkyvern:
                 "description": description,
                 "browser_session_id": browser_session_id,
                 "workflow_run_id": workflow_run_id,
+                "proxy_location": convert_and_respect_annotation_metadata(
+                    object_=proxy_location, annotation=CreateBrowserProfileRequestProxyLocation, direction="write"
+                ),
+                "proxy_session_id": proxy_session_id,
             },
             headers={
                 "content-type": "application/json",
@@ -1653,6 +3028,114 @@ class RawSkyvern:
             raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
         raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
 
+    def update_browser_profile(
+        self,
+        profile_id: str,
+        *,
+        name: typing.Optional[str] = OMIT,
+        description: typing.Optional[str] = OMIT,
+        proxy_location: typing.Optional[UpdateBrowserProfileRequestProxyLocation] = OMIT,
+        proxy_session_id: typing.Optional[str] = OMIT,
+        rotate_proxy_session_id: typing.Optional[bool] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> HttpResponse[BrowserProfile]:
+        """
+        Update a browser profile's name and/or description
+
+        Parameters
+        ----------
+        profile_id : str
+            The ID of the browser profile to update. browser_profile_id starts with `bp_`
+
+        name : typing.Optional[str]
+            New name for the browser profile
+
+        description : typing.Optional[str]
+            New description for the browser profile
+
+        proxy_location : typing.Optional[UpdateBrowserProfileRequestProxyLocation]
+            Optional proxy location for this profile's pinned proxy identity.
+
+        proxy_session_id : typing.Optional[str]
+            Opaque Skyvern-managed proxy sticky-session id.
+
+        rotate_proxy_session_id : typing.Optional[bool]
+            Rotate the Skyvern-managed proxy sticky-session id for this profile.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[BrowserProfile]
+            Successfully updated browser profile
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            f"v1/browser_profiles/{jsonable_encoder(profile_id)}",
+            method="PATCH",
+            json={
+                "name": name,
+                "description": description,
+                "proxy_location": convert_and_respect_annotation_metadata(
+                    object_=proxy_location, annotation=UpdateBrowserProfileRequestProxyLocation, direction="write"
+                ),
+                "proxy_session_id": proxy_session_id,
+                "rotate_proxy_session_id": rotate_proxy_session_id,
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    BrowserProfile,
+                    parse_obj_as(
+                        type_=BrowserProfile,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 409:
+                raise ConflictError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
     def get_browser_sessions(
         self, *, request_options: typing.Optional[RequestOptions] = None
     ) -> HttpResponse[typing.List[BrowserSessionResponse]]:
@@ -1714,10 +3197,14 @@ class RawSkyvern:
     def create_browser_session(
         self,
         *,
+        url: typing.Optional[str] = OMIT,
         timeout: typing.Optional[int] = OMIT,
-        proxy_location: typing.Optional[ProxyLocation] = OMIT,
+        proxy_location: typing.Optional[CreateBrowserSessionRequestProxyLocation] = OMIT,
+        proxy_session_id: typing.Optional[str] = OMIT,
         extensions: typing.Optional[typing.Sequence[Extensions]] = OMIT,
         browser_type: typing.Optional[PersistentBrowserType] = OMIT,
+        browser_profile_id: typing.Optional[str] = OMIT,
+        generate_browser_profile: typing.Optional[bool] = OMIT,
         request_options: typing.Optional[RequestOptions] = None,
     ) -> HttpResponse[BrowserSessionResponse]:
         """
@@ -1725,10 +3212,13 @@ class RawSkyvern:
 
         Parameters
         ----------
-        timeout : typing.Optional[int]
-            Timeout in minutes for the session. Timeout is applied after the session is started. Must be between 5 and 1440. Defaults to 60.
+        url : typing.Optional[str]
+            Optional URL to open when the standalone browser session starts.
 
-        proxy_location : typing.Optional[ProxyLocation]
+        timeout : typing.Optional[int]
+            Timeout in minutes for the session. Timeout is applied after the session is started. Must be between 5 and 240. Defaults to 60.
+
+        proxy_location : typing.Optional[CreateBrowserSessionRequestProxyLocation]
 
             Geographic Proxy location to route the browser traffic through. This is only available in Skyvern Cloud.
 
@@ -1743,9 +3233,17 @@ class RawSkyvern:
             - RESIDENTIAL_DE: Germany
             - RESIDENTIAL_NZ: New Zealand
             - RESIDENTIAL_PH: Philippines
+            - RESIDENTIAL_KR: South Korea
+            - RESIDENTIAL_SA: Saudi Arabia
             - RESIDENTIAL_ZA: South Africa
             - RESIDENTIAL_AR: Argentina
             - RESIDENTIAL_AU: Australia
+            - RESIDENTIAL_BR: Brazil
+            - RESIDENTIAL_TR: Turkey
+            - RESIDENTIAL_CA: Canada
+            - RESIDENTIAL_MX: Mexico
+            - RESIDENTIAL_IT: Italy
+            - RESIDENTIAL_NL: Netherlands
             - RESIDENTIAL_ISP: ISP proxy
             - US-CA: California (deprecated, routes through RESIDENTIAL_ISP)
             - US-NY: New York (deprecated, routes through RESIDENTIAL_ISP)
@@ -1754,11 +3252,23 @@ class RawSkyvern:
             - US-WA: Washington (deprecated, routes through RESIDENTIAL_ISP)
             - NONE: No proxy
 
+            For self-hosted deployments, you can pass a custom proxy URL as a dict: {"url": "http://user:password@proxy.example.com:8080"}. This routes the browser through your own proxy server and takes precedence over any globally configured proxy pool.
+             Can also be a GeoTarget object for granular city/state targeting: {"country": "US", "subdivision": "CA", "city": "San Francisco"}, or a custom proxy URL dict for self-hosted deployments: {"url": "http://user:password@proxy.example.com:8080"}
+
+        proxy_session_id : typing.Optional[str]
+            Opaque Skyvern-managed proxy sticky-session id for pinned Residential ISP sessions.
+
         extensions : typing.Optional[typing.Sequence[Extensions]]
             A list of extensions to install in the browser session.
 
         browser_type : typing.Optional[PersistentBrowserType]
             The type of browser to use for the session.
+
+        browser_profile_id : typing.Optional[str]
+            ID of a browser profile to load into this session (restores cookies, localStorage, etc.). browser_profile_id starts with `bp_`.
+
+        generate_browser_profile : typing.Optional[bool]
+            When true, the session's browser profile (cookies, localStorage, etc.) is saved to storage when the session ends so it can be turned into a reusable browser profile. Defaults to false to avoid storing profiles for sessions that never need them. Sessions started with a browser_profile_id always persist their profile regardless of this flag.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -1772,10 +3282,16 @@ class RawSkyvern:
             "v1/browser_sessions",
             method="POST",
             json={
+                "url": url,
                 "timeout": timeout,
-                "proxy_location": proxy_location,
+                "proxy_location": convert_and_respect_annotation_metadata(
+                    object_=proxy_location, annotation=CreateBrowserSessionRequestProxyLocation, direction="write"
+                ),
+                "proxy_session_id": proxy_session_id,
                 "extensions": extensions,
                 "browser_type": browser_type,
+                "browser_profile_id": browser_profile_id,
+                "generate_browser_profile": generate_browser_profile,
             },
             headers={
                 "content-type": "application/json",
@@ -1795,6 +3311,17 @@ class RawSkyvern:
                 return HttpResponse(response=_response, data=_data)
             if _response.status_code == 403:
                 raise ForbiddenError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 404:
+                raise NotFoundError(
                     headers=dict(_response.headers),
                     body=typing.cast(
                         typing.Optional[typing.Any],
@@ -1858,6 +3385,114 @@ class RawSkyvern:
                 return HttpResponse(response=_response, data=_data)
             if _response.status_code == 403:
                 raise ForbiddenError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    def extend_browser_session(
+        self,
+        browser_session_id: str,
+        *,
+        additional_minutes: int,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> HttpResponse[BrowserSessionResponse]:
+        """
+        Extend a live browser session by a number of minutes. Sessions are created with a timeout of at most 240 minutes and can be extended, one or more times, up to a total lifetime of 360 minutes (6 hours). The minutes are added to the session's current deadline. A request for more than the remaining headroom is granted the remainder, and the response carries a warning. The response's `timeout` is the session's new total budget in minutes, counted from when the session started.
+
+        Parameters
+        ----------
+        browser_session_id : str
+            The ID of the browser session. browser_session_id starts with `pbs_`
+
+        additional_minutes : int
+            Minutes to add to the session's current deadline. A session can be extended, one or more times, up to a total lifetime of 360 minutes (6 hours) counted from when it started; a request for more than the remaining headroom is granted the remainder and the response carries a warning.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[BrowserSessionResponse]
+            Successfully extended browser session
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            f"v1/browser_sessions/{jsonable_encoder(browser_session_id)}/extend",
+            method="POST",
+            json={
+                "additional_minutes": additional_minutes,
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    BrowserSessionResponse,
+                    parse_obj_as(
+                        type_=BrowserSessionResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 403:
+                raise ForbiddenError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 409:
+                raise ConflictError(
                     headers=dict(_response.headers),
                     body=typing.cast(
                         typing.Optional[typing.Any],
@@ -1955,6 +3590,103 @@ class RawSkyvern:
             raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
         raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
 
+    def update_browser_session(
+        self,
+        browser_session_id: str,
+        *,
+        generate_browser_profile: bool,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> HttpResponse[BrowserSessionResponse]:
+        """
+        Update a live browser session. Currently supports toggling generate_browser_profile, which is read when the session ends to decide whether to save its browser profile. A session hosted by an external browser provider fixes it at creation and returns 409.
+
+        Parameters
+        ----------
+        browser_session_id : str
+            The ID of the browser session. browser_session_id starts with `pbs_`
+
+        generate_browser_profile : bool
+            Enable or disable saving this session's browser profile when it ends. Can be toggled while the session is still alive, except on a session hosted by an external browser provider, where it is fixed when the session is created (409); the value is read at session teardown.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[BrowserSessionResponse]
+            Successfully updated browser session
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            f"v1/browser_sessions/{jsonable_encoder(browser_session_id)}",
+            method="PATCH",
+            json={
+                "generate_browser_profile": generate_browser_profile,
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    BrowserSessionResponse,
+                    parse_obj_as(
+                        type_=BrowserSessionResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 403:
+                raise ForbiddenError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 409:
+                raise ConflictError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
     def send_totp_code(
         self,
         *,
@@ -1963,6 +3695,7 @@ class RawSkyvern:
         task_id: typing.Optional[str] = OMIT,
         workflow_id: typing.Optional[str] = OMIT,
         workflow_run_id: typing.Optional[str] = OMIT,
+        otp_request_id: typing.Optional[str] = OMIT,
         source: typing.Optional[str] = OMIT,
         expired_at: typing.Optional[dt.datetime] = OMIT,
         type: typing.Optional[OtpType] = OMIT,
@@ -1988,6 +3721,9 @@ class RawSkyvern:
         workflow_run_id : typing.Optional[str]
             The workflow run id that the TOTP code is for. It can be the workflow run id of the workflow run that the TOTP code is for.
 
+        otp_request_id : typing.Optional[str]
+            Explicit request marker for strict run-bound OTP delivery. When present, the guarded delivery endpoint is used.
+
         source : typing.Optional[str]
             An optional field. The source of the TOTP code. e.g. email, sms, etc.
 
@@ -1995,7 +3731,7 @@ class RawSkyvern:
             The timestamp when the TOTP code expires
 
         type : typing.Optional[OtpType]
-            Optional. If provided, forces extraction of this specific OTP type (totp or magic_link). Use this when the content contains multiple OTP types and you want to specify which one to extract.
+            Deprecated compatibility field. Skyvern auto-detects the OTP type from content, so this value does not constrain extraction.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -2006,13 +3742,16 @@ class RawSkyvern:
             Successful Response
         """
         _response = self._client_wrapper.httpx_client.request(
-            "v1/credentials/totp",
+            "v1/otp-bound/credentials/totp"
+            if otp_request_id is not OMIT and otp_request_id is not None
+            else "v1/credentials/totp",
             method="POST",
             json={
                 "totp_identifier": totp_identifier,
                 "task_id": task_id,
                 "workflow_id": workflow_id,
                 "workflow_run_id": workflow_run_id,
+                "otp_request_id": otp_request_id,
                 "source": source,
                 "content": content,
                 "expired_at": expired_at,
@@ -2055,6 +3794,9 @@ class RawSkyvern:
         *,
         page: typing.Optional[int] = None,
         page_size: typing.Optional[int] = None,
+        vault_type: typing.Optional[CredentialVaultType] = None,
+        credential_type: typing.Optional[SkyvernForgeSdkSchemasCredentialsCredentialType] = None,
+        search: typing.Optional[str] = None,
         request_options: typing.Optional[RequestOptions] = None,
     ) -> HttpResponse[typing.List[CredentialResponse]]:
         """
@@ -2067,6 +3809,15 @@ class RawSkyvern:
 
         page_size : typing.Optional[int]
             Number of items per page
+
+        vault_type : typing.Optional[CredentialVaultType]
+            Filter credentials by vault type (e.g. 'skyvern', 'custom', 'bitwarden', 'azure_vault')
+
+        credential_type : typing.Optional[SkyvernForgeSdkSchemasCredentialsCredentialType]
+            Filter credentials by type (e.g. 'password', 'credit_card', 'secret')
+
+        search : typing.Optional[str]
+            Case-insensitive search across credential name, username, secret label, and card details
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -2082,6 +3833,9 @@ class RawSkyvern:
             params={
                 "page": page,
                 "page_size": page_size,
+                "vault_type": vault_type,
+                "credential_type": credential_type,
+                "search": search,
             },
             request_options=request_options,
         )
@@ -2117,6 +3871,11 @@ class RawSkyvern:
         name: str,
         credential_type: SkyvernForgeSdkSchemasCredentialsCredentialType,
         credential: CreateCredentialRequestCredential,
+        vault_type: typing.Optional[CredentialVaultType] = OMIT,
+        proxy_location: typing.Optional[CreateCredentialRequestProxyLocation] = OMIT,
+        proxy_session_id: typing.Optional[str] = OMIT,
+        rotate_proxy_session_id: typing.Optional[bool] = OMIT,
+        tested_url: typing.Optional[str] = OMIT,
         request_options: typing.Optional[RequestOptions] = None,
     ) -> HttpResponse[CredentialResponse]:
         """
@@ -2132,6 +3891,21 @@ class RawSkyvern:
 
         credential : CreateCredentialRequestCredential
             The credential data to store
+
+        vault_type : typing.Optional[CredentialVaultType]
+            Which vault to store this credential in. If omitted, uses the instance default. Use this to mix Skyvern-hosted and custom credentials within the same organization.
+
+        proxy_location : typing.Optional[CreateCredentialRequestProxyLocation]
+            Optional proxy location for this credential's pinned proxy identity.
+
+        proxy_session_id : typing.Optional[str]
+            Optional advanced reuse key for this credential's pinned proxy identity.
+
+        rotate_proxy_session_id : typing.Optional[bool]
+            Rotate the Skyvern-managed proxy sticky-session id when updating this credential.
+
+        tested_url : typing.Optional[str]
+            Login page URL used during the credential test
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -2150,6 +3924,13 @@ class RawSkyvern:
                 "credential": convert_and_respect_annotation_metadata(
                     object_=credential, annotation=CreateCredentialRequestCredential, direction="write"
                 ),
+                "vault_type": vault_type,
+                "proxy_location": convert_and_respect_annotation_metadata(
+                    object_=proxy_location, annotation=CreateCredentialRequestProxyLocation, direction="write"
+                ),
+                "proxy_session_id": proxy_session_id,
+                "rotate_proxy_session_id": rotate_proxy_session_id,
+                "tested_url": tested_url,
             },
             headers={
                 "content-type": "application/json",
@@ -2190,6 +3971,11 @@ class RawSkyvern:
         name: str,
         credential_type: SkyvernForgeSdkSchemasCredentialsCredentialType,
         credential: CreateCredentialRequestCredential,
+        vault_type: typing.Optional[CredentialVaultType] = OMIT,
+        proxy_location: typing.Optional[CreateCredentialRequestProxyLocation] = OMIT,
+        proxy_session_id: typing.Optional[str] = OMIT,
+        rotate_proxy_session_id: typing.Optional[bool] = OMIT,
+        tested_url: typing.Optional[str] = OMIT,
         request_options: typing.Optional[RequestOptions] = None,
     ) -> HttpResponse[CredentialResponse]:
         """
@@ -2209,6 +3995,21 @@ class RawSkyvern:
         credential : CreateCredentialRequestCredential
             The credential data to store
 
+        vault_type : typing.Optional[CredentialVaultType]
+            Which vault to store this credential in. If omitted, uses the instance default. Use this to mix Skyvern-hosted and custom credentials within the same organization.
+
+        proxy_location : typing.Optional[CreateCredentialRequestProxyLocation]
+            Optional proxy location for this credential's pinned proxy identity.
+
+        proxy_session_id : typing.Optional[str]
+            Optional advanced reuse key for this credential's pinned proxy identity.
+
+        rotate_proxy_session_id : typing.Optional[bool]
+            Rotate the Skyvern-managed proxy sticky-session id when updating this credential.
+
+        tested_url : typing.Optional[str]
+            Login page URL used during the credential test
+
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
 
@@ -2226,6 +4027,13 @@ class RawSkyvern:
                 "credential": convert_and_respect_annotation_metadata(
                     object_=credential, annotation=CreateCredentialRequestCredential, direction="write"
                 ),
+                "vault_type": vault_type,
+                "proxy_location": convert_and_respect_annotation_metadata(
+                    object_=proxy_location, annotation=CreateCredentialRequestProxyLocation, direction="write"
+                ),
+                "proxy_session_id": proxy_session_id,
+                "rotate_proxy_session_id": rotate_proxy_session_id,
+                "tested_url": tested_url,
             },
             headers={
                 "content-type": "application/json",
@@ -2351,10 +4159,227 @@ class RawSkyvern:
             raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
         raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
 
+    def list_custom_llms(
+        self, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> HttpResponse[CustomLlmListResponse]:
+        """
+        List the custom LLM configurations available to the current organization.
+
+        Parameters
+        ----------
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[CustomLlmListResponse]
+            Successful Response
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            "v1/custom-llms",
+            method="GET",
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    CustomLlmListResponse,
+                    parse_obj_as(
+                        type_=CustomLlmListResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    def create_custom_llm(
+        self, *, config: CustomLlmConfig, request_options: typing.Optional[RequestOptions] = None
+    ) -> HttpResponse[CustomLlmResponse]:
+        """
+        Create a custom LLM configuration for the current organization.
+
+        Parameters
+        ----------
+        config : CustomLlmConfig
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[CustomLlmResponse]
+            Successful Response
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            "v1/custom-llms",
+            method="POST",
+            json={
+                "config": convert_and_respect_annotation_metadata(
+                    object_=config, annotation=CustomLlmConfig, direction="write"
+                ),
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    CustomLlmResponse,
+                    parse_obj_as(
+                        type_=CustomLlmResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    def update_custom_llm(
+        self, custom_llm_id: str, *, config: CustomLlmConfig, request_options: typing.Optional[RequestOptions] = None
+    ) -> HttpResponse[CustomLlmResponse]:
+        """
+        Update a custom LLM configuration for the current organization.
+
+        Parameters
+        ----------
+        custom_llm_id : str
+            The custom LLM id.
+
+        config : CustomLlmConfig
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[CustomLlmResponse]
+            Successful Response
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            f"v1/custom-llms/{jsonable_encoder(custom_llm_id)}",
+            method="PUT",
+            json={
+                "config": convert_and_respect_annotation_metadata(
+                    object_=config, annotation=CustomLlmConfig, direction="write"
+                ),
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    CustomLlmResponse,
+                    parse_obj_as(
+                        type_=CustomLlmResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    def delete_custom_llm(
+        self, custom_llm_id: str, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> HttpResponse[ClearOrganizationAuthTokenResponse]:
+        """
+        Delete a custom LLM configuration for the current organization.
+
+        Parameters
+        ----------
+        custom_llm_id : str
+            The custom LLM id.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[ClearOrganizationAuthTokenResponse]
+            Successful Response
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            f"v1/custom-llms/{jsonable_encoder(custom_llm_id)}",
+            method="DELETE",
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    ClearOrganizationAuthTokenResponse,
+                    parse_obj_as(
+                        type_=ClearOrganizationAuthTokenResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
     def login(
         self,
         *,
-        credential_type: SkyvernSchemasRunBlocksCredentialType,
+        credential_type: SkyvernSchemasCredentialTypeCredentialType,
+        user_agent: typing.Optional[str] = None,
         url: typing.Optional[str] = OMIT,
         webhook_url: typing.Optional[str] = OMIT,
         proxy_location: typing.Optional[ProxyLocation] = OMIT,
@@ -2364,6 +4389,7 @@ class RawSkyvern:
         browser_profile_id: typing.Optional[str] = OMIT,
         browser_address: typing.Optional[str] = OMIT,
         extra_http_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
+        cdp_connect_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
         max_screenshot_scrolling_times: typing.Optional[int] = OMIT,
         prompt: typing.Optional[str] = OMIT,
         credential_id: typing.Optional[str] = OMIT,
@@ -2382,8 +4408,10 @@ class RawSkyvern:
 
         Parameters
         ----------
-        credential_type : SkyvernSchemasRunBlocksCredentialType
+        credential_type : SkyvernSchemasCredentialTypeCredentialType
             Where to get the credential from
+
+        user_agent : typing.Optional[str]
 
         url : typing.Optional[str]
             Website URL
@@ -2411,6 +4439,9 @@ class RawSkyvern:
 
         extra_http_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
             Additional HTTP headers to include in requests
+
+        cdp_connect_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
+            HTTP headers attached ONLY to the CDP WebSocket handshake when connecting to a remote browser via browser_address. Never forwarded to target websites.
 
         max_screenshot_scrolling_times : typing.Optional[int]
             Maximum number of times to scroll for screenshots
@@ -2466,6 +4497,7 @@ class RawSkyvern:
                 "browser_profile_id": browser_profile_id,
                 "browser_address": browser_address,
                 "extra_http_headers": extra_http_headers,
+                "cdp_connect_headers": cdp_connect_headers,
                 "max_screenshot_scrolling_times": max_screenshot_scrolling_times,
                 "credential_type": credential_type,
                 "prompt": prompt,
@@ -2481,6 +4513,7 @@ class RawSkyvern:
             },
             headers={
                 "content-type": "application/json",
+                "x-user-agent": str(user_agent) if user_agent is not None else None,
             },
             request_options=request_options,
             omit=OMIT,
@@ -2515,6 +4548,7 @@ class RawSkyvern:
         self,
         *,
         navigation_goal: str,
+        user_agent: typing.Optional[str] = None,
         url: typing.Optional[str] = OMIT,
         webhook_url: typing.Optional[str] = OMIT,
         proxy_location: typing.Optional[ProxyLocation] = OMIT,
@@ -2524,6 +4558,7 @@ class RawSkyvern:
         browser_profile_id: typing.Optional[str] = OMIT,
         browser_address: typing.Optional[str] = OMIT,
         extra_http_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
+        cdp_connect_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
         max_screenshot_scrolling_times: typing.Optional[int] = OMIT,
         download_suffix: typing.Optional[str] = OMIT,
         download_timeout: typing.Optional[float] = OMIT,
@@ -2537,6 +4572,8 @@ class RawSkyvern:
         ----------
         navigation_goal : str
             Instructions for navigating to and downloading the file
+
+        user_agent : typing.Optional[str]
 
         url : typing.Optional[str]
             Website URL
@@ -2564,6 +4601,9 @@ class RawSkyvern:
 
         extra_http_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
             Additional HTTP headers to include in requests
+
+        cdp_connect_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
+            HTTP headers attached ONLY to the CDP WebSocket handshake when connecting to a remote browser via browser_address. Never forwarded to target websites.
 
         max_screenshot_scrolling_times : typing.Optional[int]
             Maximum number of times to scroll for screenshots
@@ -2598,6 +4638,7 @@ class RawSkyvern:
                 "browser_profile_id": browser_profile_id,
                 "browser_address": browser_address,
                 "extra_http_headers": extra_http_headers,
+                "cdp_connect_headers": cdp_connect_headers,
                 "max_screenshot_scrolling_times": max_screenshot_scrolling_times,
                 "navigation_goal": navigation_goal,
                 "download_suffix": download_suffix,
@@ -2606,6 +4647,7 @@ class RawSkyvern:
             },
             headers={
                 "content-type": "application/json",
+                "x-user-agent": str(user_agent) if user_agent is not None else None,
             },
             request_options=request_options,
             omit=OMIT,
@@ -2885,56 +4927,6 @@ class RawSkyvern:
             raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
         raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
 
-    def clear_workflow_cache(
-        self, workflow_permanent_id: str, *, request_options: typing.Optional[RequestOptions] = None
-    ) -> HttpResponse[ClearCacheResponse]:
-        """
-        Clear all cached scripts for a specific workflow. This will trigger script regeneration on subsequent runs.
-
-        Parameters
-        ----------
-        workflow_permanent_id : str
-            The workflow permanent ID to clear cache for
-
-        request_options : typing.Optional[RequestOptions]
-            Request-specific configuration.
-
-        Returns
-        -------
-        HttpResponse[ClearCacheResponse]
-            Successful Response
-        """
-        _response = self._client_wrapper.httpx_client.request(
-            f"v1/scripts/{jsonable_encoder(workflow_permanent_id)}/cache",
-            method="DELETE",
-            request_options=request_options,
-        )
-        try:
-            if 200 <= _response.status_code < 300:
-                _data = typing.cast(
-                    ClearCacheResponse,
-                    parse_obj_as(
-                        type_=ClearCacheResponse,  # type: ignore
-                        object_=_response.json(),
-                    ),
-                )
-                return HttpResponse(response=_response, data=_data)
-            if _response.status_code == 422:
-                raise UnprocessableEntityError(
-                    headers=dict(_response.headers),
-                    body=typing.cast(
-                        typing.Optional[typing.Any],
-                        parse_obj_as(
-                            type_=typing.Optional[typing.Any],  # type: ignore
-                            object_=_response.json(),
-                        ),
-                    ),
-                )
-            _response_json = _response.json()
-        except JSONDecodeError:
-            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
-        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
-
     def run_sdk_action(
         self,
         *,
@@ -3017,35 +5009,37 @@ class RawSkyvern:
             raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
         raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
 
-    def create_checkout_session_api_v1billing_checkout_post(
-        self, *, tier: PlanTier, request_options: typing.Optional[RequestOptions] = None
-    ) -> HttpResponse[CheckoutSessionResponse]:
+    def update_workflow_folder(
+        self,
+        workflow_permanent_id: str,
+        *,
+        folder_id: typing.Optional[str] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> HttpResponse[Workflow]:
         """
-        Create a Stripe Checkout Session for subscribing to a tier.
-
-        Frontend should redirect the user to the returned URL.
-        After successful checkout, Stripe will send a webhook that we handle
-        to store the subscription and initialize billing state.
-
-        Returns 400 if org already has an active subscription (use portal instead).
+        Update a workflow's folder assignment for the latest version
 
         Parameters
         ----------
-        tier : PlanTier
+        workflow_permanent_id : str
+            Workflow permanent ID
+
+        folder_id : typing.Optional[str]
+            Folder ID to assign workflow to. Set to null to remove from folder.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
 
         Returns
         -------
-        HttpResponse[CheckoutSessionResponse]
-            Successful Response
+        HttpResponse[Workflow]
+            Successfully updated workflow folder
         """
         _response = self._client_wrapper.httpx_client.request(
-            "api/v1/billing/checkout",
-            method="POST",
+            f"v1/agents/{jsonable_encoder(workflow_permanent_id)}/folder",
+            method="PUT",
             json={
-                "tier": tier,
+                "folder_id": folder_id,
             },
             headers={
                 "content-type": "application/json",
@@ -3056,13 +5050,35 @@ class RawSkyvern:
         try:
             if 200 <= _response.status_code < 300:
                 _data = typing.cast(
-                    CheckoutSessionResponse,
+                    Workflow,
                     parse_obj_as(
-                        type_=CheckoutSessionResponse,  # type: ignore
+                        type_=Workflow,  # type: ignore
                         object_=_response.json(),
                     ),
                 )
                 return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 400:
+                raise BadRequestError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
             if _response.status_code == 422:
                 raise UnprocessableEntityError(
                     headers=dict(_response.headers),
@@ -3079,87 +5095,488 @@ class RawSkyvern:
             raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
         raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
 
-    def create_portal_session_api_v1billing_portal_post(
-        self, *, request_options: typing.Optional[RequestOptions] = None
-    ) -> HttpResponse[PortalSessionResponse]:
+    def get_workflow_tags(
+        self, workflow_permanent_id: str, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> HttpResponse[TagsResponse]:
         """
-        Create a Stripe Customer Portal session for managing subscription.
-
-        Frontend should redirect the user to the returned URL.
-        The portal allows users to:
-        - Update payment methods
-        - Upgrade/downgrade plans
-        - Cancel subscription
-        - View invoices
+        Get the current tag state for a workflow.
 
         Parameters
         ----------
+        workflow_permanent_id : str
+            Workflow permanent ID
+
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
 
         Returns
         -------
-        HttpResponse[PortalSessionResponse]
-            Successful Response
+        HttpResponse[TagsResponse]
+            Successfully retrieved tags
         """
         _response = self._client_wrapper.httpx_client.request(
-            "api/v1/billing/portal",
-            method="POST",
-            request_options=request_options,
-        )
-        try:
-            if 200 <= _response.status_code < 300:
-                _data = typing.cast(
-                    PortalSessionResponse,
-                    parse_obj_as(
-                        type_=PortalSessionResponse,  # type: ignore
-                        object_=_response.json(),
-                    ),
-                )
-                return HttpResponse(response=_response, data=_data)
-            if _response.status_code == 422:
-                raise UnprocessableEntityError(
-                    headers=dict(_response.headers),
-                    body=typing.cast(
-                        typing.Optional[typing.Any],
-                        parse_obj_as(
-                            type_=typing.Optional[typing.Any],  # type: ignore
-                            object_=_response.json(),
-                        ),
-                    ),
-                )
-            _response_json = _response.json()
-        except JSONDecodeError:
-            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
-        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
-
-    def get_organization_billing_api_v1billing_state_get(
-        self, *, request_options: typing.Optional[RequestOptions] = None
-    ) -> HttpResponse[typing.Optional[BillingStateResponse]]:
-        """
-        Parameters
-        ----------
-        request_options : typing.Optional[RequestOptions]
-            Request-specific configuration.
-
-        Returns
-        -------
-        HttpResponse[typing.Optional[BillingStateResponse]]
-            Successful Response
-        """
-        _response = self._client_wrapper.httpx_client.request(
-            "api/v1/billing/state",
+            f"v1/agents/{jsonable_encoder(workflow_permanent_id)}/tags",
             method="GET",
             request_options=request_options,
         )
         try:
-            if _response is None or not _response.text.strip():
-                return HttpResponse(response=_response, data=None)
             if 200 <= _response.status_code < 300:
                 _data = typing.cast(
-                    typing.Optional[BillingStateResponse],
+                    TagsResponse,
                     parse_obj_as(
-                        type_=typing.Optional[BillingStateResponse],  # type: ignore
+                        type_=TagsResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    def apply_workflow_tags(
+        self,
+        workflow_permanent_id: str,
+        *,
+        tags: typing.Optional[typing.Sequence[TagInput]] = OMIT,
+        tags_to_delete: typing.Optional[typing.Sequence[TagDeleteInput]] = OMIT,
+        colors: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> HttpResponse[TagsResponse]:
+        """
+        Atomically apply tag changes to a workflow. Sets and deletes happen in one transaction; same-key collisions resolve set-wins.
+
+        Parameters
+        ----------
+        workflow_permanent_id : str
+            Workflow permanent ID
+
+        tags : typing.Optional[typing.Sequence[TagInput]]
+            Tags to set (overwrite). List of {key?, value} objects.
+
+        tags_to_delete : typing.Optional[typing.Sequence[TagDeleteInput]]
+            Tags to soft-delete. List of {key?, value?} targets.
+
+        colors : typing.Optional[typing.Dict[str, typing.Optional[str]]]
+            Optional map of grouped tag key to palette color name for the value being set. Keys absent from this map keep their existing color or receive a random palette color.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[TagsResponse]
+            Successfully applied tag changes
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            f"v1/agents/{jsonable_encoder(workflow_permanent_id)}/tags",
+            method="POST",
+            json={
+                "tags": convert_and_respect_annotation_metadata(
+                    object_=tags, annotation=typing.Sequence[TagInput], direction="write"
+                ),
+                "tags_to_delete": convert_and_respect_annotation_metadata(
+                    object_=tags_to_delete, annotation=typing.Sequence[TagDeleteInput], direction="write"
+                ),
+                "colors": colors,
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    TagsResponse,
+                    parse_obj_as(
+                        type_=TagsResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    def delete_workflow_tag(
+        self, workflow_permanent_id: str, key: str, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> HttpResponse[TagsResponse]:
+        """
+        Soft-delete a single tag from a workflow. Writes a DELETE event row.
+
+        Parameters
+        ----------
+        workflow_permanent_id : str
+            Workflow permanent ID
+
+        key : str
+            Tag key to delete
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[TagsResponse]
+            Successfully deleted tag (or no-op if absent)
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            f"v1/agents/{jsonable_encoder(workflow_permanent_id)}/tags/{jsonable_encoder(key)}",
+            method="DELETE",
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    TagsResponse,
+                    parse_obj_as(
+                        type_=TagsResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    def get_workflow_tag_history(
+        self,
+        workflow_permanent_id: str,
+        *,
+        limit: typing.Optional[int] = None,
+        since: typing.Optional[dt.datetime] = None,
+        key: typing.Optional[str] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> HttpResponse[TagHistoryResponse]:
+        """
+        Chronological tag-event log for a workflow (newest first). Includes SET and DELETE events.
+
+        Parameters
+        ----------
+        workflow_permanent_id : str
+            Workflow permanent ID
+
+        limit : typing.Optional[int]
+            Max events to return
+
+        since : typing.Optional[dt.datetime]
+            Only return events at or after this timestamp
+
+        key : typing.Optional[str]
+            Filter to events for a single tag key
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[TagHistoryResponse]
+            Successfully retrieved tag history
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            f"v1/agents/{jsonable_encoder(workflow_permanent_id)}/tags/history",
+            method="GET",
+            params={
+                "limit": limit,
+                "since": serialize_datetime(since) if since is not None else None,
+                "key": key,
+            },
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    TagHistoryResponse,
+                    parse_obj_as(
+                        type_=TagHistoryResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    def retry_workflow_run(
+        self,
+        workflow_run_id: str,
+        *,
+        otp_request_id: typing.Optional[str] = None,
+        max_steps_override: typing.Optional[int] = None,
+        user_agent: typing.Optional[str] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> HttpResponse[WorkflowRunResponse]:
+        """
+        Retry a workflow run using the original run parameters.
+
+        Parameters
+        ----------
+        workflow_run_id : str
+            The id of the workflow run to retry.
+
+        otp_request_id : typing.Optional[str]
+            A fresh explicit marker for a strict OTP-bound retry. Omission preserves legacy retry behavior.
+
+        max_steps_override : typing.Optional[int]
+
+        user_agent : typing.Optional[str]
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[WorkflowRunResponse]
+            Successfully retried workflow run
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            (
+                f"v1/otp-bound/workflows/runs/{jsonable_encoder(workflow_run_id)}/retry"
+                if otp_request_id is not None
+                else f"v1/agents/runs/{jsonable_encoder(workflow_run_id)}/retry"
+            ),
+            method="POST",
+            json={"otp_request_id": otp_request_id} if otp_request_id is not None else None,
+            headers={
+                "x-max-steps-override": str(max_steps_override) if max_steps_override is not None else None,
+                "x-user-agent": str(user_agent) if user_agent is not None else None,
+            },
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    WorkflowRunResponse,
+                    parse_obj_as(
+                        type_=WorkflowRunResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 400:
+                raise BadRequestError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    def get_workflow_runs(
+        self,
+        *,
+        page: typing.Optional[int] = None,
+        page_size: typing.Optional[int] = None,
+        status: typing.Optional[typing.Union[WorkflowRunStatus, typing.Sequence[WorkflowRunStatus]]] = None,
+        search_key: typing.Optional[str] = None,
+        error_code: typing.Optional[str] = None,
+        created_at_start: typing.Optional[dt.datetime] = None,
+        created_at_end: typing.Optional[dt.datetime] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> HttpResponse[typing.List[WorkflowRun]]:
+        """
+        List workflow runs across all workflows for the current organization.
+
+        Results are paginated and can be filtered by **status**, **search_key**, and **error_code**. All filters are combined with **AND** logic — a run must match every supplied filter to be returned.
+
+        ### search_key
+
+        A case-insensitive substring search that matches against **any** of the following fields:
+
+        | Searched field | Description |
+        |---|---|
+        | `workflow_run_id` | The unique run identifier (e.g. `wr_123…`) |
+        | Parameter **key** | The `key` of any workflow parameter definition associated with the run |
+        | Parameter **description** | The `description` of any workflow parameter definition |
+        | Run parameter **value** | The actual value supplied for any parameter when the run was created |
+        | `extra_http_headers` | Extra HTTP headers attached to the run (searched as raw JSON text) |
+
+        Soft-deleted parameter definitions are excluded from key/description matching. A run is returned if **any** of the fields above contain the search term.
+
+        ### error_code
+
+        An **exact-match** filter against the `error_code` field inside each task's `errors` JSON array. A run matches if **any** of its tasks contains an error object with a matching `error_code` value. Error codes are user-defined strings set during workflow execution (e.g. `INVALID_CREDENTIALS`, `LOGIN_FAILED`, `CAPTCHA_DETECTED`).
+
+        ### Combining filters
+
+        All query parameters use AND logic:
+        - `?status=failed` — only failed runs
+        - `?status=failed&error_code=LOGIN_FAILED` — failed runs **and** have a LOGIN_FAILED error
+        - `?status=failed&error_code=LOGIN_FAILED&search_key=prod_credential` — all three conditions must match
+
+        Parameters
+        ----------
+        page : typing.Optional[int]
+            Page number for pagination.
+
+        page_size : typing.Optional[int]
+            Number of runs to return per page.
+
+        status : typing.Optional[typing.Union[WorkflowRunStatus, typing.Sequence[WorkflowRunStatus]]]
+            Filter by one or more run statuses.
+
+        search_key : typing.Optional[str]
+            Case-insensitive substring search across: workflow run ID, parameter key, parameter description, run parameter value, and extra HTTP headers. A run is returned if any of these fields match. Soft-deleted parameter definitions are excluded from key/description matching.
+
+        error_code : typing.Optional[str]
+            Exact-match filter on the error_code field inside each task's errors JSON array. A run matches if any of its tasks contains an error with a matching error_code. Error codes are user-defined strings set during workflow execution.
+
+        created_at_start : typing.Optional[dt.datetime]
+            Only include runs created at or after this time. Pass a timezone-aware datetime: a naive one is sent with the local timezone of the machine making the call, not as UTC. Supplying it replaces the 30-day default window of a free-text search_key.
+
+        created_at_end : typing.Optional[dt.datetime]
+            Only include runs created strictly before this time. Pass a timezone-aware datetime: a naive one is sent with the local timezone of the machine making the call, not as UTC. Without created_at_start, a free-text search_key covers the 30 days before this time.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[typing.List[WorkflowRun]]
+            Successful Response
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            "v1/agents/runs",
+            method="GET",
+            params={
+                "page": page,
+                "page_size": page_size,
+                "status": status,
+                "search_key": search_key,
+                "error_code": error_code,
+                "created_at_start": serialize_datetime(created_at_start) if created_at_start is not None else None,
+                "created_at_end": serialize_datetime(created_at_end) if created_at_end is not None else None,
+            },
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    typing.List[WorkflowRun],
+                    parse_obj_as(
+                        type_=typing.List[WorkflowRun],  # type: ignore
                         object_=_response.json(),
                     ),
                 )
@@ -3180,45 +5597,203 @@ class RawSkyvern:
             raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
         raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
 
-    def change_tier_api_v1billing_change_tier_post(
-        self, *, tier: PlanTier, request_options: typing.Optional[RequestOptions] = None
-    ) -> HttpResponse[ChangeTierResponse]:
+    def get_workflow_runs_by_id(
+        self,
+        workflow_id: str,
+        *,
+        page: typing.Optional[int] = None,
+        page_size: typing.Optional[int] = None,
+        status: typing.Optional[typing.Union[WorkflowRunStatus, typing.Sequence[WorkflowRunStatus]]] = None,
+        search_key: typing.Optional[str] = None,
+        error_code: typing.Optional[str] = None,
+        created_at_start: typing.Optional[dt.datetime] = None,
+        created_at_end: typing.Optional[dt.datetime] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> HttpResponse[typing.List[WorkflowRun]]:
         """
-        Redirect to Stripe Portal for tier changes.
-        Portal handles proration based on configured settings:
-        - Upgrades: Immediate proration charge
-        - Downgrades: Apply at end of billing period
+        List runs for a specific workflow.
+
+        Supports filtering by **status**, **search_key**, and **error_code**. All filters are combined with **AND** logic.
+
+        ### search_key
+
+        Case-insensitive substring search across: workflow run ID, parameter key, parameter description, run parameter value, and extra HTTP headers. Soft-deleted parameter definitions are excluded.
+
+        ### error_code
+
+        Exact-match filter on the `error_code` field inside each task's `errors` JSON array. A run matches if any of its tasks contains an error with a matching `error_code`.
 
         Parameters
         ----------
-        tier : PlanTier
+        workflow_id : str
+
+        page : typing.Optional[int]
+            Page number for pagination.
+
+        page_size : typing.Optional[int]
+            Number of runs to return per page.
+
+        status : typing.Optional[typing.Union[WorkflowRunStatus, typing.Sequence[WorkflowRunStatus]]]
+            Filter by one or more run statuses.
+
+        search_key : typing.Optional[str]
+            Case-insensitive substring search across: workflow run ID, parameter key, parameter description, run parameter value, and extra HTTP headers. A run is returned if any of these fields match. Soft-deleted parameter definitions are excluded from key/description matching.
+
+        error_code : typing.Optional[str]
+            Exact-match filter on the error_code field inside each task's errors JSON array. A run matches if any of its tasks contains an error with a matching error_code. Error codes are user-defined strings set during workflow execution.
+
+        created_at_start : typing.Optional[dt.datetime]
+            Only include runs created at or after this UTC timestamp (ISO 8601).
+
+        created_at_end : typing.Optional[dt.datetime]
+            Only include runs created strictly before this UTC timestamp (ISO 8601).
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
 
         Returns
         -------
-        HttpResponse[ChangeTierResponse]
+        HttpResponse[typing.List[WorkflowRun]]
             Successful Response
         """
         _response = self._client_wrapper.httpx_client.request(
-            "api/v1/billing/change-tier",
-            method="POST",
-            json={
-                "tier": tier,
-            },
-            headers={
-                "content-type": "application/json",
+            f"v1/agents/{jsonable_encoder(workflow_id)}/runs",
+            method="GET",
+            params={
+                "page": page,
+                "page_size": page_size,
+                "status": status,
+                "search_key": search_key,
+                "error_code": error_code,
+                "created_at_start": serialize_datetime(created_at_start) if created_at_start is not None else None,
+                "created_at_end": serialize_datetime(created_at_end) if created_at_end is not None else None,
             },
             request_options=request_options,
-            omit=OMIT,
         )
         try:
             if 200 <= _response.status_code < 300:
                 _data = typing.cast(
-                    ChangeTierResponse,
+                    typing.List[WorkflowRun],
                     parse_obj_as(
-                        type_=ChangeTierResponse,  # type: ignore
+                        type_=typing.List[WorkflowRun],  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    def get_workflow(
+        self,
+        workflow_permanent_id: str,
+        *,
+        version: typing.Optional[int] = None,
+        template: typing.Optional[bool] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> HttpResponse[Workflow]:
+        """
+        Parameters
+        ----------
+        workflow_permanent_id : str
+
+        version : typing.Optional[int]
+
+        template : typing.Optional[bool]
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[Workflow]
+            Successful Response
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            f"v1/agents/{jsonable_encoder(workflow_permanent_id)}",
+            method="GET",
+            params={
+                "version": version,
+                "template": template,
+            },
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    Workflow,
+                    parse_obj_as(
+                        type_=Workflow,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return HttpResponse(response=_response, data=_data)
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    def get_workflow_versions(
+        self,
+        workflow_permanent_id: str,
+        *,
+        template: typing.Optional[bool] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> HttpResponse[typing.List[Workflow]]:
+        """
+        Get all versions of a workflow by its permanent ID.
+
+        Parameters
+        ----------
+        workflow_permanent_id : str
+
+        template : typing.Optional[bool]
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        HttpResponse[typing.List[Workflow]]
+            Successful Response
+        """
+        _response = self._client_wrapper.httpx_client.request(
+            f"v1/agents/{jsonable_encoder(workflow_permanent_id)}/versions",
+            method="GET",
+            params={
+                "template": template,
+            },
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    typing.List[Workflow],
+                    parse_obj_as(
+                        type_=typing.List[Workflow],  # type: ignore
                         object_=_response.json(),
                     ),
                 )
@@ -3252,16 +5827,18 @@ class AsyncRawSkyvern:
         url: typing.Optional[str] = OMIT,
         engine: typing.Optional[RunEngine] = OMIT,
         title: typing.Optional[str] = OMIT,
-        proxy_location: typing.Optional[TaskRunRequestProxyLocation] = OMIT,
-        data_extraction_schema: typing.Optional[TaskRunRequestDataExtractionSchema] = OMIT,
+        proxy_location: typing.Optional[TaskRunRequestInputProxyLocation] = OMIT,
+        data_extraction_schema: typing.Optional[TaskRunRequestInputDataExtractionSchema] = OMIT,
         error_code_mapping: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
         max_steps: typing.Optional[int] = OMIT,
         webhook_url: typing.Optional[str] = OMIT,
         totp_identifier: typing.Optional[str] = OMIT,
         totp_url: typing.Optional[str] = OMIT,
+        otp_request_id: typing.Optional[str] = OMIT,
         browser_session_id: typing.Optional[str] = OMIT,
         model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = OMIT,
         extra_http_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
+        cdp_connect_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
         publish_workflow: typing.Optional[bool] = OMIT,
         include_action_history_in_verification: typing.Optional[bool] = OMIT,
         max_screenshot_scrolls: typing.Optional[int] = OMIT,
@@ -3286,12 +5863,12 @@ class AsyncRawSkyvern:
 
         engine : typing.Optional[RunEngine]
 
-            The engine that powers the agent task. The default value is `skyvern-2.0`, the latest Skyvern agent that performs pretty well with complex and multi-step tasks. `skyvern-1.0` is good for simple tasks like filling a form, or searching for information on Google. The `openai-cua` engine uses OpenAI's CUA model. The `anthropic-cua` uses Anthropic's Claude Sonnet 3.7 model with the computer use tool.
+            The engine that powers the agent task. The default value is `skyvern-1.0`, which is good for simple tasks like filling a form, or searching for information on Google. `skyvern-2.0` remains available for existing V2 workflows and explicitly requested V2 task runs. The `openai-cua` engine uses OpenAI's CUA model. The `anthropic-cua` uses Anthropic's Claude Sonnet 3.7 model with the computer use tool.
 
         title : typing.Optional[str]
             The title for the task
 
-        proxy_location : typing.Optional[TaskRunRequestProxyLocation]
+        proxy_location : typing.Optional[TaskRunRequestInputProxyLocation]
 
             Geographic Proxy location to route the browser traffic through. This is only available in Skyvern Cloud.
 
@@ -3306,9 +5883,17 @@ class AsyncRawSkyvern:
             - RESIDENTIAL_DE: Germany
             - RESIDENTIAL_NZ: New Zealand
             - RESIDENTIAL_PH: Philippines
+            - RESIDENTIAL_KR: South Korea
+            - RESIDENTIAL_SA: Saudi Arabia
             - RESIDENTIAL_ZA: South Africa
             - RESIDENTIAL_AR: Argentina
             - RESIDENTIAL_AU: Australia
+            - RESIDENTIAL_BR: Brazil
+            - RESIDENTIAL_TR: Turkey
+            - RESIDENTIAL_CA: Canada
+            - RESIDENTIAL_MX: Mexico
+            - RESIDENTIAL_IT: Italy
+            - RESIDENTIAL_NL: Netherlands
             - RESIDENTIAL_ISP: ISP proxy
             - US-CA: California (deprecated, routes through RESIDENTIAL_ISP)
             - US-NY: New York (deprecated, routes through RESIDENTIAL_ISP)
@@ -3316,9 +5901,11 @@ class AsyncRawSkyvern:
             - US-FL: Florida (deprecated, routes through RESIDENTIAL_ISP)
             - US-WA: Washington (deprecated, routes through RESIDENTIAL_ISP)
             - NONE: No proxy
+
+            For self-hosted deployments, you can pass a custom proxy URL as a dict: {"url": "http://user:password@proxy.example.com:8080"}. This routes the browser through your own proxy server and takes precedence over any globally configured proxy pool.
              Can also be a GeoTarget object for granular city/state targeting: {"country": "US", "subdivision": "CA", "city": "San Francisco"}
 
-        data_extraction_schema : typing.Optional[TaskRunRequestDataExtractionSchema]
+        data_extraction_schema : typing.Optional[TaskRunRequestInputDataExtractionSchema]
 
             The schema for data to be extracted from the webpage. If you're looking for consistent data schema being returned by the agent, it's highly recommended to use https://json-schema.org/.
 
@@ -3353,8 +5940,11 @@ class AsyncRawSkyvern:
         extra_http_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
             The extra HTTP headers for the requests in browser.
 
+        cdp_connect_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
+            HTTP headers attached ONLY to the CDP WebSocket handshake when connecting to a remote browser via browser_address. Use this for browser-provider auth (e.g., x-api-key for Skyvern Cloud, Browserless, or similar). These headers are NEVER forwarded to target websites.
+
         publish_workflow : typing.Optional[bool]
-            Whether to publish this task as a reusable workflow. Only available for skyvern-2.0.
+            Deprecated. Whether to publish a `skyvern-2.0` task as a reusable workflow. For backwards compatibility, this routes the request through the legacy `skyvern-2.0` publish path. Prefer creating reusable workflows through the workflow APIs.
 
         include_action_history_in_verification : typing.Optional[bool]
             Whether to include action history when verifying that the task is complete
@@ -3366,7 +5956,7 @@ class AsyncRawSkyvern:
             The CDP address for the task.
 
         run_with : typing.Optional[str]
-            Whether to run the task with agent or code.
+            Whether to run the task with agent or code. Null means use the default.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -3377,7 +5967,7 @@ class AsyncRawSkyvern:
             Successfully run task
         """
         _response = await self._client_wrapper.httpx_client.request(
-            "v1/run/tasks",
+            "v1/otp-bound/run/tasks" if otp_request_id is not OMIT and otp_request_id is not None else "v1/run/tasks",
             method="POST",
             json={
                 "prompt": prompt,
@@ -3385,19 +5975,23 @@ class AsyncRawSkyvern:
                 "engine": engine,
                 "title": title,
                 "proxy_location": convert_and_respect_annotation_metadata(
-                    object_=proxy_location, annotation=TaskRunRequestProxyLocation, direction="write"
+                    object_=proxy_location, annotation=TaskRunRequestInputProxyLocation, direction="write"
                 ),
                 "data_extraction_schema": convert_and_respect_annotation_metadata(
-                    object_=data_extraction_schema, annotation=TaskRunRequestDataExtractionSchema, direction="write"
+                    object_=data_extraction_schema,
+                    annotation=TaskRunRequestInputDataExtractionSchema,
+                    direction="write",
                 ),
                 "error_code_mapping": error_code_mapping,
                 "max_steps": max_steps,
                 "webhook_url": webhook_url,
                 "totp_identifier": totp_identifier,
                 "totp_url": totp_url,
+                "otp_request_id": otp_request_id,
                 "browser_session_id": browser_session_id,
                 "model": model,
                 "extra_http_headers": extra_http_headers,
+                "cdp_connect_headers": cdp_connect_headers,
                 "publish_workflow": publish_workflow,
                 "include_action_history_in_verification": include_action_history_in_verification,
                 "max_screenshot_scrolls": max_screenshot_scrolls,
@@ -3451,32 +6045,36 @@ class AsyncRawSkyvern:
     async def run_workflow(
         self,
         *,
-        workflow_id: str,
+        agent_id: str,
         template: typing.Optional[bool] = None,
         max_steps_override: typing.Optional[int] = None,
         user_agent: typing.Optional[str] = None,
         parameters: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = OMIT,
         title: typing.Optional[str] = OMIT,
-        proxy_location: typing.Optional[WorkflowRunRequestProxyLocation] = OMIT,
+        proxy_location: typing.Optional[WorkflowRunRequestInputProxyLocation] = OMIT,
         webhook_url: typing.Optional[str] = OMIT,
         totp_url: typing.Optional[str] = OMIT,
         totp_identifier: typing.Optional[str] = OMIT,
         browser_session_id: typing.Optional[str] = OMIT,
+        otp_request_id: typing.Optional[str] = OMIT,
         browser_profile_id: typing.Optional[str] = OMIT,
         max_screenshot_scrolls: typing.Optional[int] = OMIT,
+        max_elapsed_time_minutes: typing.Optional[int] = OMIT,
         extra_http_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
+        cdp_connect_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
         browser_address: typing.Optional[str] = OMIT,
         ai_fallback: typing.Optional[bool] = OMIT,
         run_with: typing.Optional[str] = OMIT,
+        run_metadata: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
         request_options: typing.Optional[RequestOptions] = None,
     ) -> AsyncHttpResponse[WorkflowRunResponse]:
         """
-        Run a workflow
+        Run an agent
 
         Parameters
         ----------
-        workflow_id : str
-            ID of the workflow to run. Workflow ID starts with `wpid_`.
+        agent_id : str
+            ID of the agent to run. Starts with `wpid_`. `workflow_id` is accepted as an alias.
 
         template : typing.Optional[bool]
 
@@ -3490,7 +6088,7 @@ class AsyncRawSkyvern:
         title : typing.Optional[str]
             The title for this workflow run
 
-        proxy_location : typing.Optional[WorkflowRunRequestProxyLocation]
+        proxy_location : typing.Optional[WorkflowRunRequestInputProxyLocation]
 
             Geographic Proxy location to route the browser traffic through. This is only available in Skyvern Cloud.
 
@@ -3505,9 +6103,17 @@ class AsyncRawSkyvern:
             - RESIDENTIAL_DE: Germany
             - RESIDENTIAL_NZ: New Zealand
             - RESIDENTIAL_PH: Philippines
+            - RESIDENTIAL_KR: South Korea
+            - RESIDENTIAL_SA: Saudi Arabia
             - RESIDENTIAL_ZA: South Africa
             - RESIDENTIAL_AR: Argentina
             - RESIDENTIAL_AU: Australia
+            - RESIDENTIAL_BR: Brazil
+            - RESIDENTIAL_TR: Turkey
+            - RESIDENTIAL_CA: Canada
+            - RESIDENTIAL_MX: Mexico
+            - RESIDENTIAL_IT: Italy
+            - RESIDENTIAL_NL: Netherlands
             - RESIDENTIAL_ISP: ISP proxy
             - US-CA: California (deprecated, routes through RESIDENTIAL_ISP)
             - US-NY: New York (deprecated, routes through RESIDENTIAL_ISP)
@@ -3515,6 +6121,8 @@ class AsyncRawSkyvern:
             - US-FL: Florida (deprecated, routes through RESIDENTIAL_ISP)
             - US-WA: Washington (deprecated, routes through RESIDENTIAL_ISP)
             - NONE: No proxy
+
+            For self-hosted deployments, you can pass a custom proxy URL as a dict: {"url": "http://user:password@proxy.example.com:8080"}. This routes the browser through your own proxy server and takes precedence over any globally configured proxy pool.
              Can also be a GeoTarget object for granular city/state targeting: {"country": "US", "subdivision": "CA", "city": "San Francisco"}
 
         webhook_url : typing.Optional[str]
@@ -3537,8 +6145,14 @@ class AsyncRawSkyvern:
         max_screenshot_scrolls : typing.Optional[int]
             The maximum number of scrolls for the post action screenshot. When it's None or 0, it takes the current viewpoint screenshot.
 
+        max_elapsed_time_minutes : typing.Optional[int]
+            Timeout this workflow run after the configured elapsed runtime in minutes. When omitted, the platform default is 240 minutes. The maximum configurable value is 480 minutes.
+
         extra_http_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
             The extra HTTP headers for the requests in browser.
+
+        cdp_connect_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
+            HTTP headers attached ONLY to the CDP WebSocket handshake when connecting to a remote browser via browser_address. Use this for browser-provider auth (e.g., x-api-key for Skyvern Cloud, Browserless, or similar). These headers are NEVER forwarded to target websites.
 
         browser_address : typing.Optional[str]
             The CDP address for the workflow run.
@@ -3547,7 +6161,10 @@ class AsyncRawSkyvern:
             Whether to fallback to AI if the workflow run fails.
 
         run_with : typing.Optional[str]
-            Whether to run the workflow with agent or code.
+            Whether to run the workflow with agent or code. Null inherits from the workflow setting.
+
+        run_metadata : typing.Optional[typing.Dict[str, typing.Optional[str]]]
+            String key/value metadata to attach to this workflow run for analytics tag filtering.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -3555,31 +6172,35 @@ class AsyncRawSkyvern:
         Returns
         -------
         AsyncHttpResponse[WorkflowRunResponse]
-            Successfully run workflow
+            Successfully ran agent
         """
         _response = await self._client_wrapper.httpx_client.request(
-            "v1/run/workflows",
+            "v1/otp-bound/run/agents" if otp_request_id is not OMIT and otp_request_id is not None else "v1/run/agents",
             method="POST",
             params={
                 "template": template,
             },
             json={
-                "workflow_id": workflow_id,
+                "agent_id": agent_id,
                 "parameters": parameters,
                 "title": title,
                 "proxy_location": convert_and_respect_annotation_metadata(
-                    object_=proxy_location, annotation=WorkflowRunRequestProxyLocation, direction="write"
+                    object_=proxy_location, annotation=WorkflowRunRequestInputProxyLocation, direction="write"
                 ),
                 "webhook_url": webhook_url,
                 "totp_url": totp_url,
                 "totp_identifier": totp_identifier,
+                "otp_request_id": otp_request_id,
                 "browser_session_id": browser_session_id,
                 "browser_profile_id": browser_profile_id,
                 "max_screenshot_scrolls": max_screenshot_scrolls,
+                "max_elapsed_time_minutes": max_elapsed_time_minutes,
                 "extra_http_headers": extra_http_headers,
+                "cdp_connect_headers": cdp_connect_headers,
                 "browser_address": browser_address,
                 "ai_fallback": ai_fallback,
                 "run_with": run_with,
+                "run_metadata": run_metadata,
             },
             headers={
                 "content-type": "application/json",
@@ -3739,6 +6360,63 @@ class AsyncRawSkyvern:
             raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
         raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
 
+    async def bulk_cancel_runs(
+        self, *, run_ids: typing.Sequence[str], request_options: typing.Optional[RequestOptions] = None
+    ) -> AsyncHttpResponse[BulkCancelRunsResponse]:
+        """
+        Cancel multiple runs (tasks or workflows) in a single request
+
+        Parameters
+        ----------
+        run_ids : typing.Sequence[str]
+            List of run IDs to cancel
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[BulkCancelRunsResponse]
+            Successful Response
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            "v1/runs/cancel",
+            method="POST",
+            json={
+                "run_ids": run_ids,
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    BulkCancelRunsResponse,
+                    parse_obj_as(
+                        type_=BulkCancelRunsResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
     async def get_workflows(
         self,
         *,
@@ -3751,6 +6429,7 @@ class AsyncRawSkyvern:
         title: typing.Optional[str] = None,
         folder_id: typing.Optional[str] = None,
         status: typing.Optional[typing.Union[WorkflowStatus, typing.Sequence[WorkflowStatus]]] = None,
+        tags: typing.Optional[typing.Union[str, typing.Sequence[str]]] = None,
         template: typing.Optional[bool] = None,
         request_options: typing.Optional[RequestOptions] = None,
     ) -> AsyncHttpResponse[typing.List[Workflow]]:
@@ -3787,6 +6466,9 @@ class AsyncRawSkyvern:
 
         status : typing.Optional[typing.Union[WorkflowStatus, typing.Sequence[WorkflowStatus]]]
 
+        tags : typing.Optional[typing.Union[str, typing.Sequence[str]]]
+            Filter by tags. Each term is a label (`production`), a group (`env:*`), or a group:label (`env:prod`). Repeat the param or comma-separate (`?tags=env:prod,env:staging`). AND across distinct terms, OR within a group's labels (`?tags=customer:acme,env:prod,env:staging` -> customer=acme AND env in (prod, staging)). A label term matches the value across any/no group. Matches current tag values only. Not supported with `template=true`.
+
         template : typing.Optional[bool]
 
         request_options : typing.Optional[RequestOptions]
@@ -3798,7 +6480,7 @@ class AsyncRawSkyvern:
             Successful Response
         """
         _response = await self._client_wrapper.httpx_client.request(
-            "v1/workflows",
+            "v1/agents",
             method="GET",
             params={
                 "page": page,
@@ -3810,6 +6492,7 @@ class AsyncRawSkyvern:
                 "title": title,
                 "folder_id": folder_id,
                 "status": status,
+                "tags": tags,
                 "template": template,
             },
             request_options=request_options,
@@ -3849,7 +6532,7 @@ class AsyncRawSkyvern:
         request_options: typing.Optional[RequestOptions] = None,
     ) -> AsyncHttpResponse[Workflow]:
         """
-        Create a new workflow
+        Create a new agent
 
         Parameters
         ----------
@@ -3868,10 +6551,10 @@ class AsyncRawSkyvern:
         Returns
         -------
         AsyncHttpResponse[Workflow]
-            Successfully created workflow
+            Successfully created agent
         """
         _response = await self._client_wrapper.httpx_client.request(
-            "v1/workflows",
+            "v1/agents",
             method="POST",
             params={
                 "folder_id": folder_id,
@@ -3923,12 +6606,12 @@ class AsyncRawSkyvern:
         request_options: typing.Optional[RequestOptions] = None,
     ) -> AsyncHttpResponse[Workflow]:
         """
-        Update a workflow
+        Update an agent
 
         Parameters
         ----------
         workflow_id : str
-            The ID of the workflow to update. Workflow ID starts with `wpid_`.
+            The ID of the agent to update. Starts with `wpid_`.
 
         json_definition : typing.Optional[WorkflowCreateYamlRequest]
             Workflow definition in JSON format
@@ -3942,10 +6625,10 @@ class AsyncRawSkyvern:
         Returns
         -------
         AsyncHttpResponse[Workflow]
-            Successfully updated workflow
+            Successfully updated agent
         """
         _response = await self._client_wrapper.httpx_client.request(
-            f"v1/workflows/{jsonable_encoder(workflow_id)}",
+            f"v1/agents/{jsonable_encoder(workflow_id)}",
             method="POST",
             json={
                 "json_definition": convert_and_respect_annotation_metadata(
@@ -3989,12 +6672,12 @@ class AsyncRawSkyvern:
         self, workflow_id: str, *, request_options: typing.Optional[RequestOptions] = None
     ) -> AsyncHttpResponse[typing.Optional[typing.Any]]:
         """
-        Delete a workflow
+        Delete an agent
 
         Parameters
         ----------
         workflow_id : str
-            The ID of the workflow to delete. Workflow ID starts with `wpid_`.
+            The ID of the agent to delete. Starts with `wpid_`.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -4002,10 +6685,10 @@ class AsyncRawSkyvern:
         Returns
         -------
         AsyncHttpResponse[typing.Optional[typing.Any]]
-            Successfully deleted workflow
+            Successfully deleted agent
         """
         _response = await self._client_wrapper.httpx_client.request(
-            f"v1/workflows/{jsonable_encoder(workflow_id)}/delete",
+            f"v1/agents/{jsonable_encoder(workflow_id)}/delete",
             method="POST",
             request_options=request_options,
         )
@@ -4037,41 +6720,1371 @@ class AsyncRawSkyvern:
             raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
         raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
 
-    async def get_artifact(
-        self, artifact_id: str, *, request_options: typing.Optional[RequestOptions] = None
-    ) -> AsyncHttpResponse[Artifact]:
+    async def get_folders(
+        self,
+        *,
+        page: typing.Optional[int] = None,
+        page_size: typing.Optional[int] = None,
+        search: typing.Optional[str] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> AsyncHttpResponse[typing.List[Folder]]:
         """
-        Get an artifact
+        Get all folders for the organization
 
         Parameters
         ----------
-        artifact_id : str
+        page : typing.Optional[int]
+            Page number
+
+        page_size : typing.Optional[int]
+            Number of folders per page
+
+        search : typing.Optional[str]
+            Search folders by title or description
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
 
         Returns
         -------
-        AsyncHttpResponse[Artifact]
-            Successfully retrieved artifact
+        AsyncHttpResponse[typing.List[Folder]]
+            Successfully retrieved folders
         """
         _response = await self._client_wrapper.httpx_client.request(
-            f"v1/artifacts/{jsonable_encoder(artifact_id)}",
+            "v1/folders",
+            method="GET",
+            params={
+                "page": page,
+                "page_size": page_size,
+                "search": search,
+            },
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    typing.List[Folder],
+                    parse_obj_as(
+                        type_=typing.List[Folder],  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    async def create_folder(
+        self,
+        *,
+        title: str,
+        description: typing.Optional[str] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> AsyncHttpResponse[Folder]:
+        """
+        Create a new folder to organize workflows
+
+        Parameters
+        ----------
+        title : str
+            Folder title
+
+        description : typing.Optional[str]
+            Folder description
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[Folder]
+            Successfully created folder
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            "v1/folders",
+            method="POST",
+            json={
+                "title": title,
+                "description": description,
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    Folder,
+                    parse_obj_as(
+                        type_=Folder,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 400:
+                raise BadRequestError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    async def get_folder(
+        self, folder_id: str, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> AsyncHttpResponse[Folder]:
+        """
+        Get a specific folder by ID
+
+        Parameters
+        ----------
+        folder_id : str
+            Folder ID
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[Folder]
+            Successfully retrieved folder
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            f"v1/folders/{jsonable_encoder(folder_id)}",
             method="GET",
             request_options=request_options,
         )
         try:
             if 200 <= _response.status_code < 300:
                 _data = typing.cast(
-                    Artifact,
+                    Folder,
                     parse_obj_as(
-                        type_=Artifact,  # type: ignore
+                        type_=Folder,  # type: ignore
                         object_=_response.json(),
                     ),
                 )
                 return AsyncHttpResponse(response=_response, data=_data)
             if _response.status_code == 404:
                 raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    async def update_folder(
+        self,
+        folder_id: str,
+        *,
+        title: typing.Optional[str] = OMIT,
+        description: typing.Optional[str] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> AsyncHttpResponse[Folder]:
+        """
+        Update a folder's title or description
+
+        Parameters
+        ----------
+        folder_id : str
+            Folder ID
+
+        title : typing.Optional[str]
+            Folder title
+
+        description : typing.Optional[str]
+            Folder description
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[Folder]
+            Successfully updated folder
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            f"v1/folders/{jsonable_encoder(folder_id)}",
+            method="PUT",
+            json={
+                "title": title,
+                "description": description,
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    Folder,
+                    parse_obj_as(
+                        type_=Folder,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    async def delete_folder(
+        self,
+        folder_id: str,
+        *,
+        delete_workflows: typing.Optional[bool] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> AsyncHttpResponse[typing.Dict[str, typing.Optional[typing.Any]]]:
+        """
+        Delete a folder. Optionally delete all workflows in the folder.
+
+        Parameters
+        ----------
+        folder_id : str
+            Folder ID
+
+        delete_workflows : typing.Optional[bool]
+            If true, also delete all workflows in this folder
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[typing.Dict[str, typing.Optional[typing.Any]]]
+            Successfully deleted folder
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            f"v1/folders/{jsonable_encoder(folder_id)}",
+            method="DELETE",
+            params={
+                "delete_workflows": delete_workflows,
+            },
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    typing.Dict[str, typing.Optional[typing.Any]],
+                    parse_obj_as(
+                        type_=typing.Dict[str, typing.Optional[typing.Any]],  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    async def get_run_tags(
+        self, workflow_run_id: str, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> AsyncHttpResponse[RunTagsResponse]:
+        """
+        Get the current tag state for a workflow run.
+
+        Parameters
+        ----------
+        workflow_run_id : str
+            Workflow run ID
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[RunTagsResponse]
+            Successfully retrieved tags
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            f"v1/runs/{jsonable_encoder(workflow_run_id)}/tags",
+            method="GET",
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    RunTagsResponse,
+                    parse_obj_as(
+                        type_=RunTagsResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    async def apply_run_tags(
+        self,
+        workflow_run_id: str,
+        *,
+        tags: typing.Optional[typing.Sequence[TagInput]] = OMIT,
+        tags_to_delete: typing.Optional[typing.Sequence[TagDeleteInput]] = OMIT,
+        colors: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> AsyncHttpResponse[RunTagsResponse]:
+        """
+        Atomically apply tag changes to a workflow run. Sets and deletes happen in one transaction; same-key collisions resolve set-wins.
+
+        Parameters
+        ----------
+        workflow_run_id : str
+            Workflow run ID
+
+        tags : typing.Optional[typing.Sequence[TagInput]]
+            Tags to set (overwrite). List of {key?, value} objects.
+
+        tags_to_delete : typing.Optional[typing.Sequence[TagDeleteInput]]
+            Tags to soft-delete. List of {key?, value?} targets.
+
+        colors : typing.Optional[typing.Dict[str, typing.Optional[str]]]
+            Optional map of grouped tag key to palette color name for the value being set. Keys absent from this map keep their existing color or receive a random palette color.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[RunTagsResponse]
+            Successfully applied tag changes
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            f"v1/runs/{jsonable_encoder(workflow_run_id)}/tags",
+            method="POST",
+            json={
+                "tags": convert_and_respect_annotation_metadata(
+                    object_=tags, annotation=typing.Sequence[TagInput], direction="write"
+                ),
+                "tags_to_delete": convert_and_respect_annotation_metadata(
+                    object_=tags_to_delete, annotation=typing.Sequence[TagDeleteInput], direction="write"
+                ),
+                "colors": colors,
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    RunTagsResponse,
+                    parse_obj_as(
+                        type_=RunTagsResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    async def delete_run_tag(
+        self, workflow_run_id: str, key: str, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> AsyncHttpResponse[RunTagsResponse]:
+        """
+        Soft-delete a single grouped tag from a workflow run. Writes a DELETE event row.
+
+        Parameters
+        ----------
+        workflow_run_id : str
+            Workflow run ID
+
+        key : str
+            Tag key to delete
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[RunTagsResponse]
+            Successfully deleted tag (or no-op if absent)
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            f"v1/runs/{jsonable_encoder(workflow_run_id)}/tags/{jsonable_encoder(key)}",
+            method="DELETE",
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    RunTagsResponse,
+                    parse_obj_as(
+                        type_=RunTagsResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    async def get_run_tag_history(
+        self,
+        workflow_run_id: str,
+        *,
+        limit: typing.Optional[int] = None,
+        since: typing.Optional[dt.datetime] = None,
+        key: typing.Optional[str] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> AsyncHttpResponse[RunTagHistoryResponse]:
+        """
+        Chronological tag-event log for a workflow run (newest first). Includes SET and DELETE events.
+
+        Parameters
+        ----------
+        workflow_run_id : str
+            Workflow run ID
+
+        limit : typing.Optional[int]
+            Max events to return
+
+        since : typing.Optional[dt.datetime]
+            Only return events at or after this timestamp
+
+        key : typing.Optional[str]
+            Filter to events for a single tag key
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[RunTagHistoryResponse]
+            Successfully retrieved tag history
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            f"v1/runs/{jsonable_encoder(workflow_run_id)}/tags/history",
+            method="GET",
+            params={
+                "limit": limit,
+                "since": serialize_datetime(since) if since is not None else None,
+                "key": key,
+            },
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    RunTagHistoryResponse,
+                    parse_obj_as(
+                        type_=RunTagHistoryResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    async def list_tag_keys(
+        self, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> AsyncHttpResponse[typing.List[TagKey]]:
+        """
+        List all tag keys registered for the organization with their descriptions.
+
+        Parameters
+        ----------
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[typing.List[TagKey]]
+            Successfully retrieved tag keys
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            "v1/tag-keys",
+            method="GET",
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    typing.List[TagKey],
+                    parse_obj_as(
+                        type_=typing.List[TagKey],  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    async def delete_tag_key(
+        self, key: str, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> AsyncHttpResponse[TagKeyDeleteResponse]:
+        """
+        Delete a tag key from the organization registry and remove that tag from every workflow that currently has it (cascade). Returns how many workflows the tag was removed from.
+
+        Parameters
+        ----------
+        key : str
+            Tag key to delete
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[TagKeyDeleteResponse]
+            Successfully deleted tag key
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            f"v1/tag-keys/{jsonable_encoder(key)}",
+            method="DELETE",
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    TagKeyDeleteResponse,
+                    parse_obj_as(
+                        type_=TagKeyDeleteResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    async def update_tag_key(
+        self,
+        key: str,
+        *,
+        description: typing.Optional[str] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> AsyncHttpResponse[TagKey]:
+        """
+        Update the description for a tag key.
+
+        Parameters
+        ----------
+        key : str
+            Tag key to update
+
+        description : typing.Optional[str]
+            Free-form description (max 500 chars). Pass null to clear.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[TagKey]
+            Successfully updated tag key
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            f"v1/tag-keys/{jsonable_encoder(key)}",
+            method="PATCH",
+            json={
+                "description": description,
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    TagKey,
+                    parse_obj_as(
+                        type_=TagKey,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    async def list_tag_values(
+        self, *, key: typing.Optional[str] = None, request_options: typing.Optional[RequestOptions] = None
+    ) -> AsyncHttpResponse[typing.List[TagValue]]:
+        """
+        List the palette color and current workflow usage count for each grouped tag (key, value) for the organization. The frontend joins these onto tags by (key, value); workflow_count is the number of non-deleted workflows carrying the label and powers the per-label usage and delete blast-radius warnings.
+
+        Parameters
+        ----------
+        key : typing.Optional[str]
+            Filter to values for a single tag key
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[typing.List[TagValue]]
+            Successfully retrieved tag values
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            "v1/tag-values",
+            method="GET",
+            params={
+                "key": key,
+            },
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    typing.List[TagValue],
+                    parse_obj_as(
+                        type_=typing.List[TagValue],  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    async def delete_tag_value(
+        self, key: str, *, value: str, request_options: typing.Optional[RequestOptions] = None
+    ) -> AsyncHttpResponse[TagValueDeleteResponse]:
+        """
+        Soft-delete a grouped tag (key, value) and remove that label from every workflow carrying it (cascade). The value rides in the body so values containing '/' stay addressable. Returns how many workflows the label was removed from.
+
+        Parameters
+        ----------
+        key : str
+            Tag key (group)
+
+        value : str
+            Tag value (label) under the key to soft-delete.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[TagValueDeleteResponse]
+            Successfully deleted tag value
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            f"v1/tag-values/{jsonable_encoder(key)}",
+            method="DELETE",
+            json={
+                "value": value,
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    TagValueDeleteResponse,
+                    parse_obj_as(
+                        type_=TagValueDeleteResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    async def update_tag_value(
+        self, key: str, *, value: str, color: str, request_options: typing.Optional[RequestOptions] = None
+    ) -> AsyncHttpResponse[TagValue]:
+        """
+        Recolor a grouped tag (key, value). The value is supplied in the body so values containing '/' stay addressable. The new color must be a palette name.
+
+        Parameters
+        ----------
+        key : str
+            Tag key (group)
+
+        value : str
+            Tag value (label) under the key to recolor.
+
+        color : str
+            Palette color name to assign to this (key, value).
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[TagValue]
+            Successfully recolored tag value
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            f"v1/tag-values/{jsonable_encoder(key)}",
+            method="PATCH",
+            json={
+                "value": value,
+                "color": color,
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    TagValue,
+                    parse_obj_as(
+                        type_=TagValue,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    async def rename_tag_value(
+        self, key: str, *, value: str, new_value: str, request_options: typing.Optional[RequestOptions] = None
+    ) -> AsyncHttpResponse[TagValueRenameResponse]:
+        """
+        Rename a grouped tag (key, value) to (key, new_value). The cascade re-tags every workflow carrying the old label; the new label inherits the old color. Both values ride in the body so values containing '/' stay addressable. Rejects with 409 when the new value already exists for the key.
+
+        Parameters
+        ----------
+        key : str
+            Tag key (group)
+
+        value : str
+            Current tag value (label) under the key to rename.
+
+        new_value : str
+            New tag value (label) to rename it to.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[TagValueRenameResponse]
+            Successfully renamed tag value
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            f"v1/tag-values/{jsonable_encoder(key)}/rename",
+            method="PATCH",
+            json={
+                "value": value,
+                "new_value": new_value,
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    TagValueRenameResponse,
+                    parse_obj_as(
+                        type_=TagValueRenameResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 409:
+                raise ConflictError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    async def batch_get_workflow_tags(
+        self,
+        *,
+        workflow_permanent_ids: typing.Optional[str] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> AsyncHttpResponse[WorkflowTagsBatchResponse]:
+        """
+        Batch fetch current tags for many workflows. Avoids N+1 on the workflows-list page.
+
+        Parameters
+        ----------
+        workflow_permanent_ids : typing.Optional[str]
+            Comma-separated workflow permanent IDs
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[WorkflowTagsBatchResponse]
+            Successfully retrieved tags
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            "v1/workflow-tags",
+            method="GET",
+            params={
+                "workflow_permanent_ids": workflow_permanent_ids,
+            },
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    WorkflowTagsBatchResponse,
+                    parse_obj_as(
+                        type_=WorkflowTagsBatchResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 400:
+                raise BadRequestError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    async def batch_get_workflow_tags_post(
+        self,
+        *,
+        workflow_permanent_ids: typing.Optional[typing.Sequence[str]] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> AsyncHttpResponse[WorkflowTagsBatchResponse]:
+        """
+        Batch fetch current tags for many workflows (POST variant for id lists exceeding URL length).
+
+        Parameters
+        ----------
+        workflow_permanent_ids : typing.Optional[typing.Sequence[str]]
+            Workflow permanent IDs to fetch tags for.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[WorkflowTagsBatchResponse]
+            Successfully retrieved tags
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            "v1/workflow-tags",
+            method="POST",
+            json={
+                "workflow_permanent_ids": workflow_permanent_ids,
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    WorkflowTagsBatchResponse,
+                    parse_obj_as(
+                        type_=WorkflowTagsBatchResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 400:
+                raise BadRequestError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    async def batch_get_run_tags(
+        self, *, workflow_run_ids: typing.Optional[str] = None, request_options: typing.Optional[RequestOptions] = None
+    ) -> AsyncHttpResponse[RunTagsBatchResponse]:
+        """
+        Batch fetch current tags for many workflow runs. Avoids N+1 on run-list pages.
+
+        Parameters
+        ----------
+        workflow_run_ids : typing.Optional[str]
+            Comma-separated workflow run IDs
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[RunTagsBatchResponse]
+            Successfully retrieved tags
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            "v1/run-tags",
+            method="GET",
+            params={
+                "workflow_run_ids": workflow_run_ids,
+            },
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    RunTagsBatchResponse,
+                    parse_obj_as(
+                        type_=RunTagsBatchResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 400:
+                raise BadRequestError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    async def batch_get_run_tags_post(
+        self,
+        *,
+        workflow_run_ids: typing.Optional[typing.Sequence[str]] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> AsyncHttpResponse[RunTagsBatchResponse]:
+        """
+        Batch fetch current tags for many workflow runs (POST variant for id lists exceeding URL length).
+
+        Parameters
+        ----------
+        workflow_run_ids : typing.Optional[typing.Sequence[str]]
+            Workflow run IDs to fetch tags for.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[RunTagsBatchResponse]
+            Successfully retrieved tags
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            "v1/run-tags",
+            method="POST",
+            json={
+                "workflow_run_ids": workflow_run_ids,
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    RunTagsBatchResponse,
+                    parse_obj_as(
+                        type_=RunTagsBatchResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 400:
+                raise BadRequestError(
                     headers=dict(_response.headers),
                     body=typing.cast(
                         typing.Optional[typing.Any],
@@ -4162,7 +8175,7 @@ class AsyncRawSkyvern:
         *,
         request: typing.Optional[RetryRunWebhookRequest] = None,
         request_options: typing.Optional[RequestOptions] = None,
-    ) -> AsyncHttpResponse[typing.Optional[typing.Any]]:
+    ) -> AsyncHttpResponse[RunWebhookReplayResponse]:
         """
         Retry sending the webhook for a run
 
@@ -4178,7 +8191,7 @@ class AsyncRawSkyvern:
 
         Returns
         -------
-        AsyncHttpResponse[typing.Optional[typing.Any]]
+        AsyncHttpResponse[RunWebhookReplayResponse]
             Successful Response
         """
         _response = await self._client_wrapper.httpx_client.request(
@@ -4194,13 +8207,11 @@ class AsyncRawSkyvern:
             omit=OMIT,
         )
         try:
-            if _response is None or not _response.text.strip():
-                return AsyncHttpResponse(response=_response, data=None)
             if 200 <= _response.status_code < 300:
                 _data = typing.cast(
-                    typing.Optional[typing.Any],
+                    RunWebhookReplayResponse,
                     parse_obj_as(
-                        type_=typing.Optional[typing.Any],  # type: ignore
+                        type_=RunWebhookReplayResponse,  # type: ignore
                         object_=_response.json(),
                     ),
                 )
@@ -4293,207 +8304,92 @@ class AsyncRawSkyvern:
             raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
         raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
 
-    async def get_workflow_runs(
+    async def get_version(
+        self, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> AsyncHttpResponse[typing.Dict[str, str]]:
+        """
+        Returns the current Skyvern server version (git SHA for official builds).
+
+        Parameters
+        ----------
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[typing.Dict[str, str]]
+            Current server version
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            "v1/version",
+            method="GET",
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    typing.Dict[str, str],
+                    parse_obj_as(
+                        type_=typing.Dict[str, str],  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    async def get_runs_v2(
         self,
         *,
         page: typing.Optional[int] = None,
         page_size: typing.Optional[int] = None,
-        status: typing.Optional[typing.Union[WorkflowRunStatus, typing.Sequence[WorkflowRunStatus]]] = None,
+        status: typing.Optional[typing.Union[RunStatus, typing.Sequence[RunStatus]]] = None,
         search_key: typing.Optional[str] = None,
-        error_code: typing.Optional[str] = None,
+        run_type: typing.Optional[typing.Union[RunType, typing.Sequence[RunType]]] = None,
         request_options: typing.Optional[RequestOptions] = None,
-    ) -> AsyncHttpResponse[typing.List[WorkflowRun]]:
+    ) -> AsyncHttpResponse[typing.List[TaskRunListItem]]:
         """
-        List workflow runs across all workflows for the current organization.
-
-        Results are paginated and can be filtered by **status**, **search_key**, and **error_code**. All filters are combined with **AND** logic — a run must match every supplied filter to be returned.
-
-        ### search_key
-
-        A case-insensitive substring search that matches against **any** of the following fields:
-
-        | Searched field | Description |
-        |---|---|
-        | `workflow_run_id` | The unique run identifier (e.g. `wr_123…`) |
-        | Parameter **key** | The `key` of any workflow parameter definition associated with the run |
-        | Parameter **description** | The `description` of any workflow parameter definition |
-        | Run parameter **value** | The actual value supplied for any parameter when the run was created |
-        | `extra_http_headers` | Extra HTTP headers attached to the run (searched as raw JSON text) |
-
-        Soft-deleted parameter definitions are excluded from key/description matching. A run is returned if **any** of the fields above contain the search term.
-
-        ### error_code
-
-        An **exact-match** filter against the `error_code` field inside each task's `errors` JSON array. A run matches if **any** of its tasks contains an error object with a matching `error_code` value. Error codes are user-defined strings set during workflow execution (e.g. `INVALID_CREDENTIALS`, `LOGIN_FAILED`, `CAPTCHA_DETECTED`).
-
-        ### Combining filters
-
-        All query parameters use AND logic:
-        - `?status=failed` — only failed runs
-        - `?status=failed&error_code=LOGIN_FAILED` — failed runs **and** have a LOGIN_FAILED error
-        - `?status=failed&error_code=LOGIN_FAILED&search_key=prod_credential` — all three conditions must match
-
         Parameters
         ----------
         page : typing.Optional[int]
-            Page number for pagination.
 
         page_size : typing.Optional[int]
-            Number of runs to return per page.
 
-        status : typing.Optional[typing.Union[WorkflowRunStatus, typing.Sequence[WorkflowRunStatus]]]
-            Filter by one or more run statuses.
+        status : typing.Optional[typing.Union[RunStatus, typing.Sequence[RunStatus]]]
 
         search_key : typing.Optional[str]
-            Case-insensitive substring search across: workflow run ID, parameter key, parameter description, run parameter value, and extra HTTP headers. A run is returned if any of these fields match. Soft-deleted parameter definitions are excluded from key/description matching.
+            Case-insensitive substring search (min 3 chars for trigram index).
 
-        error_code : typing.Optional[str]
-            Exact-match filter on the error_code field inside each task's errors JSON array. A run matches if any of its tasks contains an error with a matching error_code. Error codes are user-defined strings set during workflow execution.
+        run_type : typing.Optional[typing.Union[RunType, typing.Sequence[RunType]]]
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
 
         Returns
         -------
-        AsyncHttpResponse[typing.List[WorkflowRun]]
+        AsyncHttpResponse[typing.List[TaskRunListItem]]
             Successful Response
         """
         _response = await self._client_wrapper.httpx_client.request(
-            "v1/workflows/runs",
+            "v1/runs",
             method="GET",
             params={
                 "page": page,
                 "page_size": page_size,
                 "status": status,
                 "search_key": search_key,
-                "error_code": error_code,
+                "run_type": run_type,
             },
             request_options=request_options,
         )
         try:
             if 200 <= _response.status_code < 300:
                 _data = typing.cast(
-                    typing.List[WorkflowRun],
+                    typing.List[TaskRunListItem],
                     parse_obj_as(
-                        type_=typing.List[WorkflowRun],  # type: ignore
-                        object_=_response.json(),
-                    ),
-                )
-                return AsyncHttpResponse(response=_response, data=_data)
-            if _response.status_code == 422:
-                raise UnprocessableEntityError(
-                    headers=dict(_response.headers),
-                    body=typing.cast(
-                        typing.Optional[typing.Any],
-                        parse_obj_as(
-                            type_=typing.Optional[typing.Any],  # type: ignore
-                            object_=_response.json(),
-                        ),
-                    ),
-                )
-            _response_json = _response.json()
-        except JSONDecodeError:
-            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
-        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
-
-    async def get_workflow(
-        self,
-        workflow_permanent_id: str,
-        *,
-        version: typing.Optional[int] = None,
-        template: typing.Optional[bool] = None,
-        request_options: typing.Optional[RequestOptions] = None,
-    ) -> AsyncHttpResponse[Workflow]:
-        """
-        Parameters
-        ----------
-        workflow_permanent_id : str
-
-        version : typing.Optional[int]
-
-        template : typing.Optional[bool]
-
-        request_options : typing.Optional[RequestOptions]
-            Request-specific configuration.
-
-        Returns
-        -------
-        AsyncHttpResponse[Workflow]
-            Successful Response
-        """
-        _response = await self._client_wrapper.httpx_client.request(
-            f"v1/workflows/{jsonable_encoder(workflow_permanent_id)}",
-            method="GET",
-            params={
-                "version": version,
-                "template": template,
-            },
-            request_options=request_options,
-        )
-        try:
-            if 200 <= _response.status_code < 300:
-                _data = typing.cast(
-                    Workflow,
-                    parse_obj_as(
-                        type_=Workflow,  # type: ignore
-                        object_=_response.json(),
-                    ),
-                )
-                return AsyncHttpResponse(response=_response, data=_data)
-            if _response.status_code == 422:
-                raise UnprocessableEntityError(
-                    headers=dict(_response.headers),
-                    body=typing.cast(
-                        typing.Optional[typing.Any],
-                        parse_obj_as(
-                            type_=typing.Optional[typing.Any],  # type: ignore
-                            object_=_response.json(),
-                        ),
-                    ),
-                )
-            _response_json = _response.json()
-        except JSONDecodeError:
-            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
-        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
-
-    async def get_workflow_versions(
-        self,
-        workflow_permanent_id: str,
-        *,
-        template: typing.Optional[bool] = None,
-        request_options: typing.Optional[RequestOptions] = None,
-    ) -> AsyncHttpResponse[typing.List[Workflow]]:
-        """
-        Get all versions of a workflow by its permanent ID.
-
-        Parameters
-        ----------
-        workflow_permanent_id : str
-
-        template : typing.Optional[bool]
-
-        request_options : typing.Optional[RequestOptions]
-            Request-specific configuration.
-
-        Returns
-        -------
-        AsyncHttpResponse[typing.List[Workflow]]
-            Successful Response
-        """
-        _response = await self._client_wrapper.httpx_client.request(
-            f"v1/workflows/{jsonable_encoder(workflow_permanent_id)}/versions",
-            method="GET",
-            params={
-                "template": template,
-            },
-            request_options=request_options,
-        )
-        try:
-            if 200 <= _response.status_code < 300:
-                _data = typing.cast(
-                    typing.List[Workflow],
-                    parse_obj_as(
-                        type_=typing.List[Workflow],  # type: ignore
+                        type_=typing.List[TaskRunListItem],  # type: ignore
                         object_=_response.json(),
                     ),
                 )
@@ -4515,13 +8411,12 @@ class AsyncRawSkyvern:
         raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
 
     async def upload_file(
-        self, *, file: core.File, request_options: typing.Optional[RequestOptions] = None
+        self, *, file: str, request_options: typing.Optional[RequestOptions] = None
     ) -> AsyncHttpResponse[UploadFileResponse]:
         """
         Parameters
         ----------
-        file : core.File
-            See core.File for more documentation
+        file : str
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -4534,10 +8429,10 @@ class AsyncRawSkyvern:
         _response = await self._client_wrapper.httpx_client.request(
             "v1/upload_file",
             method="POST",
-            data={},
-            files={
+            data={
                 "file": file,
             },
+            files={},
             request_options=request_options,
             omit=OMIT,
             force_multipart=True,
@@ -4569,15 +8464,32 @@ class AsyncRawSkyvern:
         raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
 
     async def list_browser_profiles(
-        self, *, include_deleted: typing.Optional[bool] = None, request_options: typing.Optional[RequestOptions] = None
+        self,
+        *,
+        page: typing.Optional[int] = None,
+        page_size: typing.Optional[int] = None,
+        include_deleted: typing.Optional[bool] = None,
+        search_key: typing.Optional[str] = None,
+        managed: typing.Optional[bool] = None,
+        request_options: typing.Optional[RequestOptions] = None,
     ) -> AsyncHttpResponse[typing.List[BrowserProfile]]:
         """
         Get all browser profiles for the organization
 
         Parameters
         ----------
+        page : typing.Optional[int]
+
+        page_size : typing.Optional[int]
+
         include_deleted : typing.Optional[bool]
             Include deleted browser profiles
+
+        search_key : typing.Optional[str]
+            Case-insensitive substring search across: browser profile name and description. A profile is returned if either field matches.
+
+        managed : typing.Optional[bool]
+            Omit to return all profiles; false returns only user-created profiles; true returns only auto-managed profiles.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -4591,7 +8503,11 @@ class AsyncRawSkyvern:
             "v1/browser_profiles",
             method="GET",
             params={
+                "page": page,
+                "page_size": page_size,
                 "include_deleted": include_deleted,
+                "search_key": search_key,
+                "managed": managed,
             },
             request_options=request_options,
         )
@@ -4628,10 +8544,12 @@ class AsyncRawSkyvern:
         description: typing.Optional[str] = OMIT,
         browser_session_id: typing.Optional[str] = OMIT,
         workflow_run_id: typing.Optional[str] = OMIT,
+        proxy_location: typing.Optional[CreateBrowserProfileRequestProxyLocation] = OMIT,
+        proxy_session_id: typing.Optional[str] = OMIT,
         request_options: typing.Optional[RequestOptions] = None,
     ) -> AsyncHttpResponse[BrowserProfile]:
         """
-        Create a browser profile from a persistent browser session or workflow run.
+        Create a blank browser profile, or create one from a persistent browser session or workflow run.
 
         Parameters
         ----------
@@ -4642,10 +8560,16 @@ class AsyncRawSkyvern:
             Optional profile description
 
         browser_session_id : typing.Optional[str]
-            Persistent browser session to convert into a profile
+            Persistent browser session to convert into a profile. Omit for a blank profile.
 
         workflow_run_id : typing.Optional[str]
-            Workflow run whose persisted session should be captured
+            Workflow run whose persisted session should be captured. Omit for a blank profile.
+
+        proxy_location : typing.Optional[CreateBrowserProfileRequestProxyLocation]
+            Optional proxy location for this profile's pinned proxy identity.
+
+        proxy_session_id : typing.Optional[str]
+            Explicit sticky-session id for this profile's pinned proxy identity.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -4663,6 +8587,10 @@ class AsyncRawSkyvern:
                 "description": description,
                 "browser_session_id": browser_session_id,
                 "workflow_run_id": workflow_run_id,
+                "proxy_location": convert_and_respect_annotation_metadata(
+                    object_=proxy_location, annotation=CreateBrowserProfileRequestProxyLocation, direction="write"
+                ),
+                "proxy_session_id": proxy_session_id,
             },
             headers={
                 "content-type": "application/json",
@@ -4832,6 +8760,114 @@ class AsyncRawSkyvern:
             raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
         raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
 
+    async def update_browser_profile(
+        self,
+        profile_id: str,
+        *,
+        name: typing.Optional[str] = OMIT,
+        description: typing.Optional[str] = OMIT,
+        proxy_location: typing.Optional[UpdateBrowserProfileRequestProxyLocation] = OMIT,
+        proxy_session_id: typing.Optional[str] = OMIT,
+        rotate_proxy_session_id: typing.Optional[bool] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> AsyncHttpResponse[BrowserProfile]:
+        """
+        Update a browser profile's name and/or description
+
+        Parameters
+        ----------
+        profile_id : str
+            The ID of the browser profile to update. browser_profile_id starts with `bp_`
+
+        name : typing.Optional[str]
+            New name for the browser profile
+
+        description : typing.Optional[str]
+            New description for the browser profile
+
+        proxy_location : typing.Optional[UpdateBrowserProfileRequestProxyLocation]
+            Optional proxy location for this profile's pinned proxy identity.
+
+        proxy_session_id : typing.Optional[str]
+            Opaque Skyvern-managed proxy sticky-session id.
+
+        rotate_proxy_session_id : typing.Optional[bool]
+            Rotate the Skyvern-managed proxy sticky-session id for this profile.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[BrowserProfile]
+            Successfully updated browser profile
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            f"v1/browser_profiles/{jsonable_encoder(profile_id)}",
+            method="PATCH",
+            json={
+                "name": name,
+                "description": description,
+                "proxy_location": convert_and_respect_annotation_metadata(
+                    object_=proxy_location, annotation=UpdateBrowserProfileRequestProxyLocation, direction="write"
+                ),
+                "proxy_session_id": proxy_session_id,
+                "rotate_proxy_session_id": rotate_proxy_session_id,
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    BrowserProfile,
+                    parse_obj_as(
+                        type_=BrowserProfile,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 409:
+                raise ConflictError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
     async def get_browser_sessions(
         self, *, request_options: typing.Optional[RequestOptions] = None
     ) -> AsyncHttpResponse[typing.List[BrowserSessionResponse]]:
@@ -4893,10 +8929,14 @@ class AsyncRawSkyvern:
     async def create_browser_session(
         self,
         *,
+        url: typing.Optional[str] = OMIT,
         timeout: typing.Optional[int] = OMIT,
-        proxy_location: typing.Optional[ProxyLocation] = OMIT,
+        proxy_location: typing.Optional[CreateBrowserSessionRequestProxyLocation] = OMIT,
+        proxy_session_id: typing.Optional[str] = OMIT,
         extensions: typing.Optional[typing.Sequence[Extensions]] = OMIT,
         browser_type: typing.Optional[PersistentBrowserType] = OMIT,
+        browser_profile_id: typing.Optional[str] = OMIT,
+        generate_browser_profile: typing.Optional[bool] = OMIT,
         request_options: typing.Optional[RequestOptions] = None,
     ) -> AsyncHttpResponse[BrowserSessionResponse]:
         """
@@ -4904,10 +8944,13 @@ class AsyncRawSkyvern:
 
         Parameters
         ----------
-        timeout : typing.Optional[int]
-            Timeout in minutes for the session. Timeout is applied after the session is started. Must be between 5 and 1440. Defaults to 60.
+        url : typing.Optional[str]
+            Optional URL to open when the standalone browser session starts.
 
-        proxy_location : typing.Optional[ProxyLocation]
+        timeout : typing.Optional[int]
+            Timeout in minutes for the session. Timeout is applied after the session is started. Must be between 5 and 240. Defaults to 60.
+
+        proxy_location : typing.Optional[CreateBrowserSessionRequestProxyLocation]
 
             Geographic Proxy location to route the browser traffic through. This is only available in Skyvern Cloud.
 
@@ -4922,9 +8965,17 @@ class AsyncRawSkyvern:
             - RESIDENTIAL_DE: Germany
             - RESIDENTIAL_NZ: New Zealand
             - RESIDENTIAL_PH: Philippines
+            - RESIDENTIAL_KR: South Korea
+            - RESIDENTIAL_SA: Saudi Arabia
             - RESIDENTIAL_ZA: South Africa
             - RESIDENTIAL_AR: Argentina
             - RESIDENTIAL_AU: Australia
+            - RESIDENTIAL_BR: Brazil
+            - RESIDENTIAL_TR: Turkey
+            - RESIDENTIAL_CA: Canada
+            - RESIDENTIAL_MX: Mexico
+            - RESIDENTIAL_IT: Italy
+            - RESIDENTIAL_NL: Netherlands
             - RESIDENTIAL_ISP: ISP proxy
             - US-CA: California (deprecated, routes through RESIDENTIAL_ISP)
             - US-NY: New York (deprecated, routes through RESIDENTIAL_ISP)
@@ -4933,11 +8984,23 @@ class AsyncRawSkyvern:
             - US-WA: Washington (deprecated, routes through RESIDENTIAL_ISP)
             - NONE: No proxy
 
+            For self-hosted deployments, you can pass a custom proxy URL as a dict: {"url": "http://user:password@proxy.example.com:8080"}. This routes the browser through your own proxy server and takes precedence over any globally configured proxy pool.
+             Can also be a GeoTarget object for granular city/state targeting: {"country": "US", "subdivision": "CA", "city": "San Francisco"}, or a custom proxy URL dict for self-hosted deployments: {"url": "http://user:password@proxy.example.com:8080"}
+
+        proxy_session_id : typing.Optional[str]
+            Opaque Skyvern-managed proxy sticky-session id for pinned Residential ISP sessions.
+
         extensions : typing.Optional[typing.Sequence[Extensions]]
             A list of extensions to install in the browser session.
 
         browser_type : typing.Optional[PersistentBrowserType]
             The type of browser to use for the session.
+
+        browser_profile_id : typing.Optional[str]
+            ID of a browser profile to load into this session (restores cookies, localStorage, etc.). browser_profile_id starts with `bp_`.
+
+        generate_browser_profile : typing.Optional[bool]
+            When true, the session's browser profile (cookies, localStorage, etc.) is saved to storage when the session ends so it can be turned into a reusable browser profile. Defaults to false to avoid storing profiles for sessions that never need them. Sessions started with a browser_profile_id always persist their profile regardless of this flag.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -4951,10 +9014,16 @@ class AsyncRawSkyvern:
             "v1/browser_sessions",
             method="POST",
             json={
+                "url": url,
                 "timeout": timeout,
-                "proxy_location": proxy_location,
+                "proxy_location": convert_and_respect_annotation_metadata(
+                    object_=proxy_location, annotation=CreateBrowserSessionRequestProxyLocation, direction="write"
+                ),
+                "proxy_session_id": proxy_session_id,
                 "extensions": extensions,
                 "browser_type": browser_type,
+                "browser_profile_id": browser_profile_id,
+                "generate_browser_profile": generate_browser_profile,
             },
             headers={
                 "content-type": "application/json",
@@ -4974,6 +9043,17 @@ class AsyncRawSkyvern:
                 return AsyncHttpResponse(response=_response, data=_data)
             if _response.status_code == 403:
                 raise ForbiddenError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 404:
+                raise NotFoundError(
                     headers=dict(_response.headers),
                     body=typing.cast(
                         typing.Optional[typing.Any],
@@ -5037,6 +9117,114 @@ class AsyncRawSkyvern:
                 return AsyncHttpResponse(response=_response, data=_data)
             if _response.status_code == 403:
                 raise ForbiddenError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    async def extend_browser_session(
+        self,
+        browser_session_id: str,
+        *,
+        additional_minutes: int,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> AsyncHttpResponse[BrowserSessionResponse]:
+        """
+        Extend a live browser session by a number of minutes. Sessions are created with a timeout of at most 240 minutes and can be extended, one or more times, up to a total lifetime of 360 minutes (6 hours). The minutes are added to the session's current deadline. A request for more than the remaining headroom is granted the remainder, and the response carries a warning. The response's `timeout` is the session's new total budget in minutes, counted from when the session started.
+
+        Parameters
+        ----------
+        browser_session_id : str
+            The ID of the browser session. browser_session_id starts with `pbs_`
+
+        additional_minutes : int
+            Minutes to add to the session's current deadline. A session can be extended, one or more times, up to a total lifetime of 360 minutes (6 hours) counted from when it started; a request for more than the remaining headroom is granted the remainder and the response carries a warning.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[BrowserSessionResponse]
+            Successfully extended browser session
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            f"v1/browser_sessions/{jsonable_encoder(browser_session_id)}/extend",
+            method="POST",
+            json={
+                "additional_minutes": additional_minutes,
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    BrowserSessionResponse,
+                    parse_obj_as(
+                        type_=BrowserSessionResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 403:
+                raise ForbiddenError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 409:
+                raise ConflictError(
                     headers=dict(_response.headers),
                     body=typing.cast(
                         typing.Optional[typing.Any],
@@ -5134,6 +9322,103 @@ class AsyncRawSkyvern:
             raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
         raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
 
+    async def update_browser_session(
+        self,
+        browser_session_id: str,
+        *,
+        generate_browser_profile: bool,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> AsyncHttpResponse[BrowserSessionResponse]:
+        """
+        Update a live browser session. Currently supports toggling generate_browser_profile, which is read when the session ends to decide whether to save its browser profile. A session hosted by an external browser provider fixes it at creation and returns 409.
+
+        Parameters
+        ----------
+        browser_session_id : str
+            The ID of the browser session. browser_session_id starts with `pbs_`
+
+        generate_browser_profile : bool
+            Enable or disable saving this session's browser profile when it ends. Can be toggled while the session is still alive, except on a session hosted by an external browser provider, where it is fixed when the session is created (409); the value is read at session teardown.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[BrowserSessionResponse]
+            Successfully updated browser session
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            f"v1/browser_sessions/{jsonable_encoder(browser_session_id)}",
+            method="PATCH",
+            json={
+                "generate_browser_profile": generate_browser_profile,
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    BrowserSessionResponse,
+                    parse_obj_as(
+                        type_=BrowserSessionResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 403:
+                raise ForbiddenError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 409:
+                raise ConflictError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
     async def send_totp_code(
         self,
         *,
@@ -5142,6 +9427,7 @@ class AsyncRawSkyvern:
         task_id: typing.Optional[str] = OMIT,
         workflow_id: typing.Optional[str] = OMIT,
         workflow_run_id: typing.Optional[str] = OMIT,
+        otp_request_id: typing.Optional[str] = OMIT,
         source: typing.Optional[str] = OMIT,
         expired_at: typing.Optional[dt.datetime] = OMIT,
         type: typing.Optional[OtpType] = OMIT,
@@ -5167,6 +9453,9 @@ class AsyncRawSkyvern:
         workflow_run_id : typing.Optional[str]
             The workflow run id that the TOTP code is for. It can be the workflow run id of the workflow run that the TOTP code is for.
 
+        otp_request_id : typing.Optional[str]
+            Explicit request marker for strict run-bound OTP delivery. When present, the guarded delivery endpoint is used.
+
         source : typing.Optional[str]
             An optional field. The source of the TOTP code. e.g. email, sms, etc.
 
@@ -5174,7 +9463,7 @@ class AsyncRawSkyvern:
             The timestamp when the TOTP code expires
 
         type : typing.Optional[OtpType]
-            Optional. If provided, forces extraction of this specific OTP type (totp or magic_link). Use this when the content contains multiple OTP types and you want to specify which one to extract.
+            Deprecated compatibility field. Skyvern auto-detects the OTP type from content, so this value does not constrain extraction.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -5185,13 +9474,16 @@ class AsyncRawSkyvern:
             Successful Response
         """
         _response = await self._client_wrapper.httpx_client.request(
-            "v1/credentials/totp",
+            "v1/otp-bound/credentials/totp"
+            if otp_request_id is not OMIT and otp_request_id is not None
+            else "v1/credentials/totp",
             method="POST",
             json={
                 "totp_identifier": totp_identifier,
                 "task_id": task_id,
                 "workflow_id": workflow_id,
                 "workflow_run_id": workflow_run_id,
+                "otp_request_id": otp_request_id,
                 "source": source,
                 "content": content,
                 "expired_at": expired_at,
@@ -5234,6 +9526,9 @@ class AsyncRawSkyvern:
         *,
         page: typing.Optional[int] = None,
         page_size: typing.Optional[int] = None,
+        vault_type: typing.Optional[CredentialVaultType] = None,
+        credential_type: typing.Optional[SkyvernForgeSdkSchemasCredentialsCredentialType] = None,
+        search: typing.Optional[str] = None,
         request_options: typing.Optional[RequestOptions] = None,
     ) -> AsyncHttpResponse[typing.List[CredentialResponse]]:
         """
@@ -5246,6 +9541,15 @@ class AsyncRawSkyvern:
 
         page_size : typing.Optional[int]
             Number of items per page
+
+        vault_type : typing.Optional[CredentialVaultType]
+            Filter credentials by vault type (e.g. 'skyvern', 'custom', 'bitwarden', 'azure_vault')
+
+        credential_type : typing.Optional[SkyvernForgeSdkSchemasCredentialsCredentialType]
+            Filter credentials by type (e.g. 'password', 'credit_card', 'secret')
+
+        search : typing.Optional[str]
+            Case-insensitive search across credential name, username, secret label, and card details
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -5261,6 +9565,9 @@ class AsyncRawSkyvern:
             params={
                 "page": page,
                 "page_size": page_size,
+                "vault_type": vault_type,
+                "credential_type": credential_type,
+                "search": search,
             },
             request_options=request_options,
         )
@@ -5296,6 +9603,11 @@ class AsyncRawSkyvern:
         name: str,
         credential_type: SkyvernForgeSdkSchemasCredentialsCredentialType,
         credential: CreateCredentialRequestCredential,
+        vault_type: typing.Optional[CredentialVaultType] = OMIT,
+        proxy_location: typing.Optional[CreateCredentialRequestProxyLocation] = OMIT,
+        proxy_session_id: typing.Optional[str] = OMIT,
+        rotate_proxy_session_id: typing.Optional[bool] = OMIT,
+        tested_url: typing.Optional[str] = OMIT,
         request_options: typing.Optional[RequestOptions] = None,
     ) -> AsyncHttpResponse[CredentialResponse]:
         """
@@ -5311,6 +9623,21 @@ class AsyncRawSkyvern:
 
         credential : CreateCredentialRequestCredential
             The credential data to store
+
+        vault_type : typing.Optional[CredentialVaultType]
+            Which vault to store this credential in. If omitted, uses the instance default. Use this to mix Skyvern-hosted and custom credentials within the same organization.
+
+        proxy_location : typing.Optional[CreateCredentialRequestProxyLocation]
+            Optional proxy location for this credential's pinned proxy identity.
+
+        proxy_session_id : typing.Optional[str]
+            Optional advanced reuse key for this credential's pinned proxy identity.
+
+        rotate_proxy_session_id : typing.Optional[bool]
+            Rotate the Skyvern-managed proxy sticky-session id when updating this credential.
+
+        tested_url : typing.Optional[str]
+            Login page URL used during the credential test
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -5329,6 +9656,13 @@ class AsyncRawSkyvern:
                 "credential": convert_and_respect_annotation_metadata(
                     object_=credential, annotation=CreateCredentialRequestCredential, direction="write"
                 ),
+                "vault_type": vault_type,
+                "proxy_location": convert_and_respect_annotation_metadata(
+                    object_=proxy_location, annotation=CreateCredentialRequestProxyLocation, direction="write"
+                ),
+                "proxy_session_id": proxy_session_id,
+                "rotate_proxy_session_id": rotate_proxy_session_id,
+                "tested_url": tested_url,
             },
             headers={
                 "content-type": "application/json",
@@ -5369,6 +9703,11 @@ class AsyncRawSkyvern:
         name: str,
         credential_type: SkyvernForgeSdkSchemasCredentialsCredentialType,
         credential: CreateCredentialRequestCredential,
+        vault_type: typing.Optional[CredentialVaultType] = OMIT,
+        proxy_location: typing.Optional[CreateCredentialRequestProxyLocation] = OMIT,
+        proxy_session_id: typing.Optional[str] = OMIT,
+        rotate_proxy_session_id: typing.Optional[bool] = OMIT,
+        tested_url: typing.Optional[str] = OMIT,
         request_options: typing.Optional[RequestOptions] = None,
     ) -> AsyncHttpResponse[CredentialResponse]:
         """
@@ -5388,6 +9727,21 @@ class AsyncRawSkyvern:
         credential : CreateCredentialRequestCredential
             The credential data to store
 
+        vault_type : typing.Optional[CredentialVaultType]
+            Which vault to store this credential in. If omitted, uses the instance default. Use this to mix Skyvern-hosted and custom credentials within the same organization.
+
+        proxy_location : typing.Optional[CreateCredentialRequestProxyLocation]
+            Optional proxy location for this credential's pinned proxy identity.
+
+        proxy_session_id : typing.Optional[str]
+            Optional advanced reuse key for this credential's pinned proxy identity.
+
+        rotate_proxy_session_id : typing.Optional[bool]
+            Rotate the Skyvern-managed proxy sticky-session id when updating this credential.
+
+        tested_url : typing.Optional[str]
+            Login page URL used during the credential test
+
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
 
@@ -5405,6 +9759,13 @@ class AsyncRawSkyvern:
                 "credential": convert_and_respect_annotation_metadata(
                     object_=credential, annotation=CreateCredentialRequestCredential, direction="write"
                 ),
+                "vault_type": vault_type,
+                "proxy_location": convert_and_respect_annotation_metadata(
+                    object_=proxy_location, annotation=CreateCredentialRequestProxyLocation, direction="write"
+                ),
+                "proxy_session_id": proxy_session_id,
+                "rotate_proxy_session_id": rotate_proxy_session_id,
+                "tested_url": tested_url,
             },
             headers={
                 "content-type": "application/json",
@@ -5530,10 +9891,227 @@ class AsyncRawSkyvern:
             raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
         raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
 
+    async def list_custom_llms(
+        self, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> AsyncHttpResponse[CustomLlmListResponse]:
+        """
+        List the custom LLM configurations available to the current organization.
+
+        Parameters
+        ----------
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[CustomLlmListResponse]
+            Successful Response
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            "v1/custom-llms",
+            method="GET",
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    CustomLlmListResponse,
+                    parse_obj_as(
+                        type_=CustomLlmListResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    async def create_custom_llm(
+        self, *, config: CustomLlmConfig, request_options: typing.Optional[RequestOptions] = None
+    ) -> AsyncHttpResponse[CustomLlmResponse]:
+        """
+        Create a custom LLM configuration for the current organization.
+
+        Parameters
+        ----------
+        config : CustomLlmConfig
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[CustomLlmResponse]
+            Successful Response
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            "v1/custom-llms",
+            method="POST",
+            json={
+                "config": convert_and_respect_annotation_metadata(
+                    object_=config, annotation=CustomLlmConfig, direction="write"
+                ),
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    CustomLlmResponse,
+                    parse_obj_as(
+                        type_=CustomLlmResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    async def update_custom_llm(
+        self, custom_llm_id: str, *, config: CustomLlmConfig, request_options: typing.Optional[RequestOptions] = None
+    ) -> AsyncHttpResponse[CustomLlmResponse]:
+        """
+        Update a custom LLM configuration for the current organization.
+
+        Parameters
+        ----------
+        custom_llm_id : str
+            The custom LLM id.
+
+        config : CustomLlmConfig
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[CustomLlmResponse]
+            Successful Response
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            f"v1/custom-llms/{jsonable_encoder(custom_llm_id)}",
+            method="PUT",
+            json={
+                "config": convert_and_respect_annotation_metadata(
+                    object_=config, annotation=CustomLlmConfig, direction="write"
+                ),
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    CustomLlmResponse,
+                    parse_obj_as(
+                        type_=CustomLlmResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    async def delete_custom_llm(
+        self, custom_llm_id: str, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> AsyncHttpResponse[ClearOrganizationAuthTokenResponse]:
+        """
+        Delete a custom LLM configuration for the current organization.
+
+        Parameters
+        ----------
+        custom_llm_id : str
+            The custom LLM id.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[ClearOrganizationAuthTokenResponse]
+            Successful Response
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            f"v1/custom-llms/{jsonable_encoder(custom_llm_id)}",
+            method="DELETE",
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    ClearOrganizationAuthTokenResponse,
+                    parse_obj_as(
+                        type_=ClearOrganizationAuthTokenResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
     async def login(
         self,
         *,
-        credential_type: SkyvernSchemasRunBlocksCredentialType,
+        credential_type: SkyvernSchemasCredentialTypeCredentialType,
+        user_agent: typing.Optional[str] = None,
         url: typing.Optional[str] = OMIT,
         webhook_url: typing.Optional[str] = OMIT,
         proxy_location: typing.Optional[ProxyLocation] = OMIT,
@@ -5543,6 +10121,7 @@ class AsyncRawSkyvern:
         browser_profile_id: typing.Optional[str] = OMIT,
         browser_address: typing.Optional[str] = OMIT,
         extra_http_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
+        cdp_connect_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
         max_screenshot_scrolling_times: typing.Optional[int] = OMIT,
         prompt: typing.Optional[str] = OMIT,
         credential_id: typing.Optional[str] = OMIT,
@@ -5561,8 +10140,10 @@ class AsyncRawSkyvern:
 
         Parameters
         ----------
-        credential_type : SkyvernSchemasRunBlocksCredentialType
+        credential_type : SkyvernSchemasCredentialTypeCredentialType
             Where to get the credential from
+
+        user_agent : typing.Optional[str]
 
         url : typing.Optional[str]
             Website URL
@@ -5590,6 +10171,9 @@ class AsyncRawSkyvern:
 
         extra_http_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
             Additional HTTP headers to include in requests
+
+        cdp_connect_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
+            HTTP headers attached ONLY to the CDP WebSocket handshake when connecting to a remote browser via browser_address. Never forwarded to target websites.
 
         max_screenshot_scrolling_times : typing.Optional[int]
             Maximum number of times to scroll for screenshots
@@ -5645,6 +10229,7 @@ class AsyncRawSkyvern:
                 "browser_profile_id": browser_profile_id,
                 "browser_address": browser_address,
                 "extra_http_headers": extra_http_headers,
+                "cdp_connect_headers": cdp_connect_headers,
                 "max_screenshot_scrolling_times": max_screenshot_scrolling_times,
                 "credential_type": credential_type,
                 "prompt": prompt,
@@ -5660,6 +10245,7 @@ class AsyncRawSkyvern:
             },
             headers={
                 "content-type": "application/json",
+                "x-user-agent": str(user_agent) if user_agent is not None else None,
             },
             request_options=request_options,
             omit=OMIT,
@@ -5694,6 +10280,7 @@ class AsyncRawSkyvern:
         self,
         *,
         navigation_goal: str,
+        user_agent: typing.Optional[str] = None,
         url: typing.Optional[str] = OMIT,
         webhook_url: typing.Optional[str] = OMIT,
         proxy_location: typing.Optional[ProxyLocation] = OMIT,
@@ -5703,6 +10290,7 @@ class AsyncRawSkyvern:
         browser_profile_id: typing.Optional[str] = OMIT,
         browser_address: typing.Optional[str] = OMIT,
         extra_http_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
+        cdp_connect_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
         max_screenshot_scrolling_times: typing.Optional[int] = OMIT,
         download_suffix: typing.Optional[str] = OMIT,
         download_timeout: typing.Optional[float] = OMIT,
@@ -5716,6 +10304,8 @@ class AsyncRawSkyvern:
         ----------
         navigation_goal : str
             Instructions for navigating to and downloading the file
+
+        user_agent : typing.Optional[str]
 
         url : typing.Optional[str]
             Website URL
@@ -5743,6 +10333,9 @@ class AsyncRawSkyvern:
 
         extra_http_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
             Additional HTTP headers to include in requests
+
+        cdp_connect_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
+            HTTP headers attached ONLY to the CDP WebSocket handshake when connecting to a remote browser via browser_address. Never forwarded to target websites.
 
         max_screenshot_scrolling_times : typing.Optional[int]
             Maximum number of times to scroll for screenshots
@@ -5777,6 +10370,7 @@ class AsyncRawSkyvern:
                 "browser_profile_id": browser_profile_id,
                 "browser_address": browser_address,
                 "extra_http_headers": extra_http_headers,
+                "cdp_connect_headers": cdp_connect_headers,
                 "max_screenshot_scrolling_times": max_screenshot_scrolling_times,
                 "navigation_goal": navigation_goal,
                 "download_suffix": download_suffix,
@@ -5785,6 +10379,7 @@ class AsyncRawSkyvern:
             },
             headers={
                 "content-type": "application/json",
+                "x-user-agent": str(user_agent) if user_agent is not None else None,
             },
             request_options=request_options,
             omit=OMIT,
@@ -6064,56 +10659,6 @@ class AsyncRawSkyvern:
             raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
         raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
 
-    async def clear_workflow_cache(
-        self, workflow_permanent_id: str, *, request_options: typing.Optional[RequestOptions] = None
-    ) -> AsyncHttpResponse[ClearCacheResponse]:
-        """
-        Clear all cached scripts for a specific workflow. This will trigger script regeneration on subsequent runs.
-
-        Parameters
-        ----------
-        workflow_permanent_id : str
-            The workflow permanent ID to clear cache for
-
-        request_options : typing.Optional[RequestOptions]
-            Request-specific configuration.
-
-        Returns
-        -------
-        AsyncHttpResponse[ClearCacheResponse]
-            Successful Response
-        """
-        _response = await self._client_wrapper.httpx_client.request(
-            f"v1/scripts/{jsonable_encoder(workflow_permanent_id)}/cache",
-            method="DELETE",
-            request_options=request_options,
-        )
-        try:
-            if 200 <= _response.status_code < 300:
-                _data = typing.cast(
-                    ClearCacheResponse,
-                    parse_obj_as(
-                        type_=ClearCacheResponse,  # type: ignore
-                        object_=_response.json(),
-                    ),
-                )
-                return AsyncHttpResponse(response=_response, data=_data)
-            if _response.status_code == 422:
-                raise UnprocessableEntityError(
-                    headers=dict(_response.headers),
-                    body=typing.cast(
-                        typing.Optional[typing.Any],
-                        parse_obj_as(
-                            type_=typing.Optional[typing.Any],  # type: ignore
-                            object_=_response.json(),
-                        ),
-                    ),
-                )
-            _response_json = _response.json()
-        except JSONDecodeError:
-            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
-        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
-
     async def run_sdk_action(
         self,
         *,
@@ -6196,35 +10741,37 @@ class AsyncRawSkyvern:
             raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
         raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
 
-    async def create_checkout_session_api_v1billing_checkout_post(
-        self, *, tier: PlanTier, request_options: typing.Optional[RequestOptions] = None
-    ) -> AsyncHttpResponse[CheckoutSessionResponse]:
+    async def update_workflow_folder(
+        self,
+        workflow_permanent_id: str,
+        *,
+        folder_id: typing.Optional[str] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> AsyncHttpResponse[Workflow]:
         """
-        Create a Stripe Checkout Session for subscribing to a tier.
-
-        Frontend should redirect the user to the returned URL.
-        After successful checkout, Stripe will send a webhook that we handle
-        to store the subscription and initialize billing state.
-
-        Returns 400 if org already has an active subscription (use portal instead).
+        Update a workflow's folder assignment for the latest version
 
         Parameters
         ----------
-        tier : PlanTier
+        workflow_permanent_id : str
+            Workflow permanent ID
+
+        folder_id : typing.Optional[str]
+            Folder ID to assign workflow to. Set to null to remove from folder.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
 
         Returns
         -------
-        AsyncHttpResponse[CheckoutSessionResponse]
-            Successful Response
+        AsyncHttpResponse[Workflow]
+            Successfully updated workflow folder
         """
         _response = await self._client_wrapper.httpx_client.request(
-            "api/v1/billing/checkout",
-            method="POST",
+            f"v1/agents/{jsonable_encoder(workflow_permanent_id)}/folder",
+            method="PUT",
             json={
-                "tier": tier,
+                "folder_id": folder_id,
             },
             headers={
                 "content-type": "application/json",
@@ -6235,13 +10782,35 @@ class AsyncRawSkyvern:
         try:
             if 200 <= _response.status_code < 300:
                 _data = typing.cast(
-                    CheckoutSessionResponse,
+                    Workflow,
                     parse_obj_as(
-                        type_=CheckoutSessionResponse,  # type: ignore
+                        type_=Workflow,  # type: ignore
                         object_=_response.json(),
                     ),
                 )
                 return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 400:
+                raise BadRequestError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
             if _response.status_code == 422:
                 raise UnprocessableEntityError(
                     headers=dict(_response.headers),
@@ -6258,87 +10827,488 @@ class AsyncRawSkyvern:
             raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
         raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
 
-    async def create_portal_session_api_v1billing_portal_post(
-        self, *, request_options: typing.Optional[RequestOptions] = None
-    ) -> AsyncHttpResponse[PortalSessionResponse]:
+    async def get_workflow_tags(
+        self, workflow_permanent_id: str, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> AsyncHttpResponse[TagsResponse]:
         """
-        Create a Stripe Customer Portal session for managing subscription.
-
-        Frontend should redirect the user to the returned URL.
-        The portal allows users to:
-        - Update payment methods
-        - Upgrade/downgrade plans
-        - Cancel subscription
-        - View invoices
+        Get the current tag state for a workflow.
 
         Parameters
         ----------
+        workflow_permanent_id : str
+            Workflow permanent ID
+
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
 
         Returns
         -------
-        AsyncHttpResponse[PortalSessionResponse]
-            Successful Response
+        AsyncHttpResponse[TagsResponse]
+            Successfully retrieved tags
         """
         _response = await self._client_wrapper.httpx_client.request(
-            "api/v1/billing/portal",
-            method="POST",
-            request_options=request_options,
-        )
-        try:
-            if 200 <= _response.status_code < 300:
-                _data = typing.cast(
-                    PortalSessionResponse,
-                    parse_obj_as(
-                        type_=PortalSessionResponse,  # type: ignore
-                        object_=_response.json(),
-                    ),
-                )
-                return AsyncHttpResponse(response=_response, data=_data)
-            if _response.status_code == 422:
-                raise UnprocessableEntityError(
-                    headers=dict(_response.headers),
-                    body=typing.cast(
-                        typing.Optional[typing.Any],
-                        parse_obj_as(
-                            type_=typing.Optional[typing.Any],  # type: ignore
-                            object_=_response.json(),
-                        ),
-                    ),
-                )
-            _response_json = _response.json()
-        except JSONDecodeError:
-            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
-        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
-
-    async def get_organization_billing_api_v1billing_state_get(
-        self, *, request_options: typing.Optional[RequestOptions] = None
-    ) -> AsyncHttpResponse[typing.Optional[BillingStateResponse]]:
-        """
-        Parameters
-        ----------
-        request_options : typing.Optional[RequestOptions]
-            Request-specific configuration.
-
-        Returns
-        -------
-        AsyncHttpResponse[typing.Optional[BillingStateResponse]]
-            Successful Response
-        """
-        _response = await self._client_wrapper.httpx_client.request(
-            "api/v1/billing/state",
+            f"v1/agents/{jsonable_encoder(workflow_permanent_id)}/tags",
             method="GET",
             request_options=request_options,
         )
         try:
-            if _response is None or not _response.text.strip():
-                return AsyncHttpResponse(response=_response, data=None)
             if 200 <= _response.status_code < 300:
                 _data = typing.cast(
-                    typing.Optional[BillingStateResponse],
+                    TagsResponse,
                     parse_obj_as(
-                        type_=typing.Optional[BillingStateResponse],  # type: ignore
+                        type_=TagsResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    async def apply_workflow_tags(
+        self,
+        workflow_permanent_id: str,
+        *,
+        tags: typing.Optional[typing.Sequence[TagInput]] = OMIT,
+        tags_to_delete: typing.Optional[typing.Sequence[TagDeleteInput]] = OMIT,
+        colors: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> AsyncHttpResponse[TagsResponse]:
+        """
+        Atomically apply tag changes to a workflow. Sets and deletes happen in one transaction; same-key collisions resolve set-wins.
+
+        Parameters
+        ----------
+        workflow_permanent_id : str
+            Workflow permanent ID
+
+        tags : typing.Optional[typing.Sequence[TagInput]]
+            Tags to set (overwrite). List of {key?, value} objects.
+
+        tags_to_delete : typing.Optional[typing.Sequence[TagDeleteInput]]
+            Tags to soft-delete. List of {key?, value?} targets.
+
+        colors : typing.Optional[typing.Dict[str, typing.Optional[str]]]
+            Optional map of grouped tag key to palette color name for the value being set. Keys absent from this map keep their existing color or receive a random palette color.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[TagsResponse]
+            Successfully applied tag changes
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            f"v1/agents/{jsonable_encoder(workflow_permanent_id)}/tags",
+            method="POST",
+            json={
+                "tags": convert_and_respect_annotation_metadata(
+                    object_=tags, annotation=typing.Sequence[TagInput], direction="write"
+                ),
+                "tags_to_delete": convert_and_respect_annotation_metadata(
+                    object_=tags_to_delete, annotation=typing.Sequence[TagDeleteInput], direction="write"
+                ),
+                "colors": colors,
+            },
+            headers={
+                "content-type": "application/json",
+            },
+            request_options=request_options,
+            omit=OMIT,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    TagsResponse,
+                    parse_obj_as(
+                        type_=TagsResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    async def delete_workflow_tag(
+        self, workflow_permanent_id: str, key: str, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> AsyncHttpResponse[TagsResponse]:
+        """
+        Soft-delete a single tag from a workflow. Writes a DELETE event row.
+
+        Parameters
+        ----------
+        workflow_permanent_id : str
+            Workflow permanent ID
+
+        key : str
+            Tag key to delete
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[TagsResponse]
+            Successfully deleted tag (or no-op if absent)
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            f"v1/agents/{jsonable_encoder(workflow_permanent_id)}/tags/{jsonable_encoder(key)}",
+            method="DELETE",
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    TagsResponse,
+                    parse_obj_as(
+                        type_=TagsResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    async def get_workflow_tag_history(
+        self,
+        workflow_permanent_id: str,
+        *,
+        limit: typing.Optional[int] = None,
+        since: typing.Optional[dt.datetime] = None,
+        key: typing.Optional[str] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> AsyncHttpResponse[TagHistoryResponse]:
+        """
+        Chronological tag-event log for a workflow (newest first). Includes SET and DELETE events.
+
+        Parameters
+        ----------
+        workflow_permanent_id : str
+            Workflow permanent ID
+
+        limit : typing.Optional[int]
+            Max events to return
+
+        since : typing.Optional[dt.datetime]
+            Only return events at or after this timestamp
+
+        key : typing.Optional[str]
+            Filter to events for a single tag key
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[TagHistoryResponse]
+            Successfully retrieved tag history
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            f"v1/agents/{jsonable_encoder(workflow_permanent_id)}/tags/history",
+            method="GET",
+            params={
+                "limit": limit,
+                "since": serialize_datetime(since) if since is not None else None,
+                "key": key,
+            },
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    TagHistoryResponse,
+                    parse_obj_as(
+                        type_=TagHistoryResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    async def retry_workflow_run(
+        self,
+        workflow_run_id: str,
+        *,
+        otp_request_id: typing.Optional[str] = None,
+        max_steps_override: typing.Optional[int] = None,
+        user_agent: typing.Optional[str] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> AsyncHttpResponse[WorkflowRunResponse]:
+        """
+        Retry a workflow run using the original run parameters.
+
+        Parameters
+        ----------
+        workflow_run_id : str
+            The id of the workflow run to retry.
+
+        otp_request_id : typing.Optional[str]
+            A fresh explicit marker for a strict OTP-bound retry. Omission preserves legacy retry behavior.
+
+        max_steps_override : typing.Optional[int]
+
+        user_agent : typing.Optional[str]
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[WorkflowRunResponse]
+            Successfully retried workflow run
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            (
+                f"v1/otp-bound/workflows/runs/{jsonable_encoder(workflow_run_id)}/retry"
+                if otp_request_id is not None
+                else f"v1/agents/runs/{jsonable_encoder(workflow_run_id)}/retry"
+            ),
+            method="POST",
+            json={"otp_request_id": otp_request_id} if otp_request_id is not None else None,
+            headers={
+                "x-max-steps-override": str(max_steps_override) if max_steps_override is not None else None,
+                "x-user-agent": str(user_agent) if user_agent is not None else None,
+            },
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    WorkflowRunResponse,
+                    parse_obj_as(
+                        type_=WorkflowRunResponse,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 400:
+                raise BadRequestError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 404:
+                raise NotFoundError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    async def get_workflow_runs(
+        self,
+        *,
+        page: typing.Optional[int] = None,
+        page_size: typing.Optional[int] = None,
+        status: typing.Optional[typing.Union[WorkflowRunStatus, typing.Sequence[WorkflowRunStatus]]] = None,
+        search_key: typing.Optional[str] = None,
+        error_code: typing.Optional[str] = None,
+        created_at_start: typing.Optional[dt.datetime] = None,
+        created_at_end: typing.Optional[dt.datetime] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> AsyncHttpResponse[typing.List[WorkflowRun]]:
+        """
+        List workflow runs across all workflows for the current organization.
+
+        Results are paginated and can be filtered by **status**, **search_key**, and **error_code**. All filters are combined with **AND** logic — a run must match every supplied filter to be returned.
+
+        ### search_key
+
+        A case-insensitive substring search that matches against **any** of the following fields:
+
+        | Searched field | Description |
+        |---|---|
+        | `workflow_run_id` | The unique run identifier (e.g. `wr_123…`) |
+        | Parameter **key** | The `key` of any workflow parameter definition associated with the run |
+        | Parameter **description** | The `description` of any workflow parameter definition |
+        | Run parameter **value** | The actual value supplied for any parameter when the run was created |
+        | `extra_http_headers` | Extra HTTP headers attached to the run (searched as raw JSON text) |
+
+        Soft-deleted parameter definitions are excluded from key/description matching. A run is returned if **any** of the fields above contain the search term.
+
+        ### error_code
+
+        An **exact-match** filter against the `error_code` field inside each task's `errors` JSON array. A run matches if **any** of its tasks contains an error object with a matching `error_code` value. Error codes are user-defined strings set during workflow execution (e.g. `INVALID_CREDENTIALS`, `LOGIN_FAILED`, `CAPTCHA_DETECTED`).
+
+        ### Combining filters
+
+        All query parameters use AND logic:
+        - `?status=failed` — only failed runs
+        - `?status=failed&error_code=LOGIN_FAILED` — failed runs **and** have a LOGIN_FAILED error
+        - `?status=failed&error_code=LOGIN_FAILED&search_key=prod_credential` — all three conditions must match
+
+        Parameters
+        ----------
+        page : typing.Optional[int]
+            Page number for pagination.
+
+        page_size : typing.Optional[int]
+            Number of runs to return per page.
+
+        status : typing.Optional[typing.Union[WorkflowRunStatus, typing.Sequence[WorkflowRunStatus]]]
+            Filter by one or more run statuses.
+
+        search_key : typing.Optional[str]
+            Case-insensitive substring search across: workflow run ID, parameter key, parameter description, run parameter value, and extra HTTP headers. A run is returned if any of these fields match. Soft-deleted parameter definitions are excluded from key/description matching.
+
+        error_code : typing.Optional[str]
+            Exact-match filter on the error_code field inside each task's errors JSON array. A run matches if any of its tasks contains an error with a matching error_code. Error codes are user-defined strings set during workflow execution.
+
+        created_at_start : typing.Optional[dt.datetime]
+            Only include runs created at or after this time. Pass a timezone-aware datetime: a naive one is sent with the local timezone of the machine making the call, not as UTC. Supplying it replaces the 30-day default window of a free-text search_key.
+
+        created_at_end : typing.Optional[dt.datetime]
+            Only include runs created strictly before this time. Pass a timezone-aware datetime: a naive one is sent with the local timezone of the machine making the call, not as UTC. Without created_at_start, a free-text search_key covers the 30 days before this time.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[typing.List[WorkflowRun]]
+            Successful Response
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            "v1/agents/runs",
+            method="GET",
+            params={
+                "page": page,
+                "page_size": page_size,
+                "status": status,
+                "search_key": search_key,
+                "error_code": error_code,
+                "created_at_start": serialize_datetime(created_at_start) if created_at_start is not None else None,
+                "created_at_end": serialize_datetime(created_at_end) if created_at_end is not None else None,
+            },
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    typing.List[WorkflowRun],
+                    parse_obj_as(
+                        type_=typing.List[WorkflowRun],  # type: ignore
                         object_=_response.json(),
                     ),
                 )
@@ -6359,45 +11329,203 @@ class AsyncRawSkyvern:
             raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
         raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
 
-    async def change_tier_api_v1billing_change_tier_post(
-        self, *, tier: PlanTier, request_options: typing.Optional[RequestOptions] = None
-    ) -> AsyncHttpResponse[ChangeTierResponse]:
+    async def get_workflow_runs_by_id(
+        self,
+        workflow_id: str,
+        *,
+        page: typing.Optional[int] = None,
+        page_size: typing.Optional[int] = None,
+        status: typing.Optional[typing.Union[WorkflowRunStatus, typing.Sequence[WorkflowRunStatus]]] = None,
+        search_key: typing.Optional[str] = None,
+        error_code: typing.Optional[str] = None,
+        created_at_start: typing.Optional[dt.datetime] = None,
+        created_at_end: typing.Optional[dt.datetime] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> AsyncHttpResponse[typing.List[WorkflowRun]]:
         """
-        Redirect to Stripe Portal for tier changes.
-        Portal handles proration based on configured settings:
-        - Upgrades: Immediate proration charge
-        - Downgrades: Apply at end of billing period
+        List runs for a specific workflow.
+
+        Supports filtering by **status**, **search_key**, and **error_code**. All filters are combined with **AND** logic.
+
+        ### search_key
+
+        Case-insensitive substring search across: workflow run ID, parameter key, parameter description, run parameter value, and extra HTTP headers. Soft-deleted parameter definitions are excluded.
+
+        ### error_code
+
+        Exact-match filter on the `error_code` field inside each task's `errors` JSON array. A run matches if any of its tasks contains an error with a matching `error_code`.
 
         Parameters
         ----------
-        tier : PlanTier
+        workflow_id : str
+
+        page : typing.Optional[int]
+            Page number for pagination.
+
+        page_size : typing.Optional[int]
+            Number of runs to return per page.
+
+        status : typing.Optional[typing.Union[WorkflowRunStatus, typing.Sequence[WorkflowRunStatus]]]
+            Filter by one or more run statuses.
+
+        search_key : typing.Optional[str]
+            Case-insensitive substring search across: workflow run ID, parameter key, parameter description, run parameter value, and extra HTTP headers. A run is returned if any of these fields match. Soft-deleted parameter definitions are excluded from key/description matching.
+
+        error_code : typing.Optional[str]
+            Exact-match filter on the error_code field inside each task's errors JSON array. A run matches if any of its tasks contains an error with a matching error_code. Error codes are user-defined strings set during workflow execution.
+
+        created_at_start : typing.Optional[dt.datetime]
+            Only include runs created at or after this UTC timestamp (ISO 8601).
+
+        created_at_end : typing.Optional[dt.datetime]
+            Only include runs created strictly before this UTC timestamp (ISO 8601).
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
 
         Returns
         -------
-        AsyncHttpResponse[ChangeTierResponse]
+        AsyncHttpResponse[typing.List[WorkflowRun]]
             Successful Response
         """
         _response = await self._client_wrapper.httpx_client.request(
-            "api/v1/billing/change-tier",
-            method="POST",
-            json={
-                "tier": tier,
-            },
-            headers={
-                "content-type": "application/json",
+            f"v1/agents/{jsonable_encoder(workflow_id)}/runs",
+            method="GET",
+            params={
+                "page": page,
+                "page_size": page_size,
+                "status": status,
+                "search_key": search_key,
+                "error_code": error_code,
+                "created_at_start": serialize_datetime(created_at_start) if created_at_start is not None else None,
+                "created_at_end": serialize_datetime(created_at_end) if created_at_end is not None else None,
             },
             request_options=request_options,
-            omit=OMIT,
         )
         try:
             if 200 <= _response.status_code < 300:
                 _data = typing.cast(
-                    ChangeTierResponse,
+                    typing.List[WorkflowRun],
                     parse_obj_as(
-                        type_=ChangeTierResponse,  # type: ignore
+                        type_=typing.List[WorkflowRun],  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    async def get_workflow(
+        self,
+        workflow_permanent_id: str,
+        *,
+        version: typing.Optional[int] = None,
+        template: typing.Optional[bool] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> AsyncHttpResponse[Workflow]:
+        """
+        Parameters
+        ----------
+        workflow_permanent_id : str
+
+        version : typing.Optional[int]
+
+        template : typing.Optional[bool]
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[Workflow]
+            Successful Response
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            f"v1/agents/{jsonable_encoder(workflow_permanent_id)}",
+            method="GET",
+            params={
+                "version": version,
+                "template": template,
+            },
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    Workflow,
+                    parse_obj_as(
+                        type_=Workflow,  # type: ignore
+                        object_=_response.json(),
+                    ),
+                )
+                return AsyncHttpResponse(response=_response, data=_data)
+            if _response.status_code == 422:
+                raise UnprocessableEntityError(
+                    headers=dict(_response.headers),
+                    body=typing.cast(
+                        typing.Optional[typing.Any],
+                        parse_obj_as(
+                            type_=typing.Optional[typing.Any],  # type: ignore
+                            object_=_response.json(),
+                        ),
+                    ),
+                )
+            _response_json = _response.json()
+        except JSONDecodeError:
+            raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response.text)
+        raise ApiError(status_code=_response.status_code, headers=dict(_response.headers), body=_response_json)
+
+    async def get_workflow_versions(
+        self,
+        workflow_permanent_id: str,
+        *,
+        template: typing.Optional[bool] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> AsyncHttpResponse[typing.List[Workflow]]:
+        """
+        Get all versions of a workflow by its permanent ID.
+
+        Parameters
+        ----------
+        workflow_permanent_id : str
+
+        template : typing.Optional[bool]
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        AsyncHttpResponse[typing.List[Workflow]]
+            Successful Response
+        """
+        _response = await self._client_wrapper.httpx_client.request(
+            f"v1/agents/{jsonable_encoder(workflow_permanent_id)}/versions",
+            method="GET",
+            params={
+                "template": template,
+            },
+            request_options=request_options,
+        )
+        try:
+            if 200 <= _response.status_code < 300:
+                _data = typing.cast(
+                    typing.List[Workflow],
+                    parse_obj_as(
+                        type_=typing.List[Workflow],  # type: ignore
                         object_=_response.json(),
                     ),
                 )

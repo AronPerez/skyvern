@@ -5,6 +5,7 @@ import type * as Skyvern from "../index.js";
 export type ForLoopBlockYamlLoopBlocksItem =
     | Skyvern.ForLoopBlockYamlLoopBlocksItem.Task
     | Skyvern.ForLoopBlockYamlLoopBlocksItem.ForLoop
+    | Skyvern.ForLoopBlockYamlLoopBlocksItem.WhileLoop
     | Skyvern.ForLoopBlockYamlLoopBlocksItem.Code
     | Skyvern.ForLoopBlockYamlLoopBlocksItem.TextPrompt
     | Skyvern.ForLoopBlockYamlLoopBlocksItem.DownloadToS3
@@ -25,7 +26,13 @@ export type ForLoopBlockYamlLoopBlocksItem =
     | Skyvern.ForLoopBlockYamlLoopBlocksItem.TaskV2
     | Skyvern.ForLoopBlockYamlLoopBlocksItem.HttpRequest
     | Skyvern.ForLoopBlockYamlLoopBlocksItem.Conditional
-    | Skyvern.ForLoopBlockYamlLoopBlocksItem.PrintPage;
+    | Skyvern.ForLoopBlockYamlLoopBlocksItem.PrintPage
+    | Skyvern.ForLoopBlockYamlLoopBlocksItem.PdfFill
+    | Skyvern.ForLoopBlockYamlLoopBlocksItem.SplitPdf
+    | Skyvern.ForLoopBlockYamlLoopBlocksItem.WorkflowTrigger
+    | Skyvern.ForLoopBlockYamlLoopBlocksItem.GoogleSheetsRead
+    | Skyvern.ForLoopBlockYamlLoopBlocksItem.EmailInbox
+    | Skyvern.ForLoopBlockYamlLoopBlocksItem.GoogleSheetsWrite;
 
 export namespace ForLoopBlockYamlLoopBlocksItem {
     export interface Task extends Skyvern.TaskBlockYaml {
@@ -34,6 +41,10 @@ export namespace ForLoopBlockYamlLoopBlocksItem {
 
     export interface ForLoop extends Skyvern.ForLoopBlockYaml {
         block_type: "for_loop";
+    }
+
+    export interface WhileLoop extends Skyvern.WhileLoopBlockYaml {
+        block_type: "while_loop";
     }
 
     export interface Code extends Skyvern.CodeBlockYaml {
@@ -118,5 +129,29 @@ export namespace ForLoopBlockYamlLoopBlocksItem {
 
     export interface PrintPage extends Skyvern.PrintPageBlockYaml {
         block_type: "print_page";
+    }
+
+    export interface PdfFill extends Skyvern.PdfFillBlockYaml {
+        block_type: "pdf_fill";
+    }
+
+    export interface SplitPdf extends Skyvern.SplitPdfBlockYaml {
+        block_type: "split_pdf";
+    }
+
+    export interface WorkflowTrigger extends Skyvern.WorkflowTriggerBlockYaml {
+        block_type: "workflow_trigger";
+    }
+
+    export interface GoogleSheetsRead extends Skyvern.GoogleSheetsReadBlockYaml {
+        block_type: "google_sheets_read";
+    }
+
+    export interface EmailInbox extends Skyvern.EmailInboxBlockYaml {
+        block_type: "email_inbox";
+    }
+
+    export interface GoogleSheetsWrite extends Skyvern.GoogleSheetsWriteBlockYaml {
+        block_type: "google_sheets_write";
     }
 }

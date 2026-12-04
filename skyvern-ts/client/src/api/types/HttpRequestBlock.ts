@@ -11,6 +11,7 @@ export interface HttpRequestBlock {
     continue_on_failure?: boolean;
     model?: Record<string, unknown>;
     disable_cache?: boolean;
+    ignore_workflow_system_prompt?: boolean;
     next_loop_on_failure?: boolean;
     method?: string;
     url?: string;
@@ -21,5 +22,6 @@ export interface HttpRequestBlock {
     follow_redirects?: boolean;
     download_filename?: string;
     save_response_as_file?: boolean;
+    secret_response_paths?: string[];
     parameters?: Skyvern.HttpRequestBlockParametersItem[];
 }

@@ -14,10 +14,22 @@ export interface CredentialResponse {
     credential_type: Skyvern.CredentialTypeOutput;
     /** Name of the credential */
     name: string;
+    /** Which vault stores this credential (e.g., 'skyvern', 'bitwarden', 'azure_vault', 'custom') */
+    vault_type?: Skyvern.CredentialVaultType;
     /** Browser profile ID linked to this credential */
     browser_profile_id?: string;
     /** Login page URL used during the credential test */
     tested_url?: string;
+    /** User-provided context describing the login sequence (e.g., 'click SSO button first') */
+    user_context?: string;
+    /** Whether the user intends to save a browser session, regardless of test outcome */
+    save_browser_session_intent?: boolean;
+    /** ID of the credential folder this credential belongs to, if any */
+    folder_id?: string;
+    /** Optional proxy location used for the credential's pinned proxy identity. */
+    proxy_location?: CredentialResponse.ProxyLocation;
+    /** Opaque Skyvern-managed proxy sticky-session id. */
+    proxy_session_id?: string;
 }
 
 export namespace CredentialResponse {
@@ -28,4 +40,8 @@ export namespace CredentialResponse {
         | Skyvern.PasswordCredentialResponse
         | Skyvern.CreditCardCredentialResponse
         | Skyvern.SecretCredentialResponse;
+    /**
+     * Optional proxy location used for the credential's pinned proxy identity.
+     */
+    export type ProxyLocation = Skyvern.ProxyLocation | Skyvern.GeoTarget | Record<string, unknown>;
 }

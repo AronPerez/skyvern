@@ -1,50 +1,36 @@
 import typing
 from typing import Any
 
-from skyvern.forge.sdk.forge_log import setup_logger
+from skyvern._version import __version__
 from skyvern.utils import setup_windows_event_loop_policy
 
 if typing.TYPE_CHECKING:
-    from skyvern.library import Skyvern  # noqa: E402
+    # Expose the server lazy-imports (runtime-gated via __getattr__ below) to type checkers so
+    # `skyvern.SkyvernPage` / `skyvern.cached` resolve to the real symbols. Without this mypy sees
+    # them only as __getattr__'s Any and flakily reports "not valid as a type" / "Any? not
+    # callable" in the generated scripts, depending on incremental-cache state.
+    from skyvern.core.script_generations.skyvern_page import RunContext, SkyvernPage  # noqa: E402,F401
+    from skyvern.core.script_generations.workflow_wrappers import cached, workflow  # noqa: E402,F401
+    from skyvern.library import Skyvern  # noqa: E402,F401
+
+
 setup_windows_event_loop_policy()
-setup_logger()
+# Server entrypoints configure package logging; base SDK imports stay side-effect-light.
 
-# noinspection PyUnresolvedReferences
-__all__ = [
-    "Skyvern",
-    "SkyvernPage",
-    "RunContext",
-    "action",
-    "cached",
-    "download",
-    "extract",
-    "http_request",
-    "goto",
-    "login",
-    "loop",
-    "parse_file",
-    "parse_pdf",
-    "prompt",
-    "render_list",
-    "render_template",
-    "run_code",
-    "run_script",
-    "run_task",
-    "send_email",
-    "setup",
-    "upload_file",
-    "validate",
-    "wait",
-    "workflow",
-]
-
-_lazy_imports = {
+_base_lazy_imports = {
     "Skyvern": "skyvern.library",
+    "SkyvernEnvironment": "skyvern.client",
+    "RunEngine": "skyvern.schemas.run_enums",
+    "RunStatus": "skyvern.schemas.run_enums",
+}
+
+_server_lazy_imports = {
     "SkyvernPage": "skyvern.core.script_generations.skyvern_page",
     "RunContext": "skyvern.core.script_generations.skyvern_page",
     "setup": "skyvern.core.script_generations.run_initializer",
     "cached": "skyvern.core.script_generations.workflow_wrappers",
     "workflow": "skyvern.core.script_generations.workflow_wrappers",
+    "conditional": "skyvern.services.script_service",
     "action": "skyvern.services.script_service",
     "download": "skyvern.services.script_service",
     "extract": "skyvern.services.script_service",
@@ -52,6 +38,7 @@ _lazy_imports = {
     "goto": "skyvern.services.script_service",
     "login": "skyvern.services.script_service",
     "loop": "skyvern.services.script_service",
+    "while_loop": "skyvern.services.script_service",
     "parse_file": "skyvern.services.script_service",
     "parse_pdf": "skyvern.services.script_service",
     "prompt": "skyvern.services.script_service",
@@ -65,14 +52,25 @@ _lazy_imports = {
     "validate": "skyvern.services.script_service",
     "wait": "skyvern.services.script_service",
 }
+# Keep server-only names in __all__ for backwards-compatible wildcard exports;
+# direct access remains lazily gated by the skyvern[server] extra.
+_all_lazy_imports = {**_base_lazy_imports, **_server_lazy_imports}
+__all__ = ["__version__", *_base_lazy_imports, *_server_lazy_imports]
 
 
 def __getattr__(name: str) -> Any:
-    if name in _lazy_imports:
-        module_path = _lazy_imports[name]
+    if name in _all_lazy_imports:
+        module_path = _all_lazy_imports[name]
         from importlib import import_module  # noqa: PLC0415
 
-        module = import_module(module_path)
+        try:
+            module = import_module(module_path)
+        except ImportError as exc:
+            if name in _server_lazy_imports:
+                from skyvern.exceptions import raise_server_extra_required  # noqa: PLC0415
+
+                raise_server_extra_required(f"skyvern.{name}", exc)
+            raise
 
         # For attributes that need to be extracted from the module
         if hasattr(module, name):

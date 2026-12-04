@@ -4,6 +4,12 @@ from typing import Any, Protocol
 
 from skyvern.config import settings
 
+# Sentinel for the optional ``system_prompt`` parameter on ``ai_extract``.
+# Distinguishes "caller omitted the argument" (resolve from workflow context,
+# honoring the current block's ``ignore_workflow_system_prompt`` flag) from
+# "caller passed None" (opt out, send no system prompt).
+SYSTEM_PROMPT_UNSET: Any = object()
+
 
 class SkyvernPageAi(Protocol):
     """Protocol defining the interface for AI-powered page interactions."""
@@ -14,8 +20,17 @@ class SkyvernPageAi(Protocol):
         intention: str,
         data: str | dict[str, Any] | None = None,
         timeout: float = settings.BROWSER_ACTION_TIMEOUT_MS,
+        failed_selector: str | None = None,
+        block_label: str | None = None,
+        recoverable_marker_id: int | None = None,
+        v3_parent_episode_id: str | None = None,
     ) -> str | None:
-        """Click an element using AI to locate it based on intention."""
+        """Click an element using AI to locate it based on intention.
+
+        ``v3_parent_episode_id`` is set on the recursive fall-through call when
+        the v3 mid-run agent gave up (Class B). It tells the implementation to
+        update the existing fallback episode rather than create a duplicate.
+        """
         ...
 
     async def ai_input_text(
@@ -27,8 +42,16 @@ class SkyvernPageAi(Protocol):
         totp_identifier: str | None = None,
         totp_url: str | None = None,
         timeout: float = settings.BROWSER_ACTION_TIMEOUT_MS,
+        failed_selector: str | None = None,
+        block_label: str | None = None,
+        recoverable_marker_id: int | None = None,
+        value_is_sensitive: bool = False,
+        v3_parent_episode_id: str | None = None,
     ) -> str:
-        """Input text into an element using AI to determine the value."""
+        """Input text into an element using AI to determine the value.
+
+        See ``ai_click`` for the ``v3_parent_episode_id`` contract.
+        """
         ...
 
     async def ai_upload_file(
@@ -61,6 +84,9 @@ class SkyvernPageAi(Protocol):
         error_code_mapping: dict[str, str] | None = None,
         intention: str | None = None,
         data: str | dict[str, Any] | None = None,
+        skip_refresh: bool = False,
+        include_extracted_text: bool = True,
+        system_prompt: str | None | Any = SYSTEM_PROMPT_UNSET,
     ) -> dict[str, Any] | list | str | None:
         """Extract information from the page using AI."""
         ...
@@ -76,6 +102,8 @@ class SkyvernPageAi(Protocol):
     async def ai_act(
         self,
         prompt: str,
+        skip_refresh: bool = False,
+        use_economy_tree: bool = False,
     ) -> None:
         """Perform an action on the page using AI based on a natural language prompt."""
         ...
@@ -106,12 +134,17 @@ class SkyvernPageAi(Protocol):
     async def ai_element_fallback(
         self,
         navigation_goal: str,
-        max_steps: int = 10,
+        max_steps: int = 5,
+        validate_first: bool = False,
     ) -> None:
         """Activate the AI agent from the CURRENT page position to achieve a navigation goal.
 
         This is a mid-block fallback that picks up from the current page state
         instead of re-running the entire block from scratch.
+
+        ``validate_first=True`` re-enables the legacy pre-act validate on
+        iteration 0 for defensive callers that may invoke this when the page
+        already satisfies the goal.
         """
         ...
 

@@ -8,11 +8,19 @@ import pydantic
 import typing_extensions
 from ..core.pydantic_utilities import IS_PYDANTIC_V2, UniversalBaseModel, update_forward_refs
 from ..core.serialization import FieldMetadata
+from .ai_fallback_mode import AiFallbackMode
 from .branch_condition_yaml import BranchConditionYaml
+from .branch_criteria_yaml import BranchCriteriaYaml
+from .code_block_step_yaml import CodeBlockStepYaml
+from .code_block_yaml_data_schema import CodeBlockYamlDataSchema
+from .email_organize_action import EmailOrganizeAction
+from .email_inbox_block_yaml_email_client import EmailInboxBlockYamlEmailClient
 from .extraction_block_yaml_data_schema import ExtractionBlockYamlDataSchema
 from .file_storage_type import FileStorageType
 from .file_type import FileType
 from .for_loop_block_yaml_data_schema import ForLoopBlockYamlDataSchema
+from .google_sheets_write_block_yaml_write_mode import GoogleSheetsWriteBlockYamlWriteMode
+from .pdf_fill_block_yaml_payload import PdfFillBlockYamlPayload
 from .pdf_format import PdfFormat
 from .run_engine import RunEngine
 from .task_block_yaml_data_schema import TaskBlockYamlDataSchema
@@ -24,11 +32,14 @@ class WorkflowDefinitionYamlBlocksItem_Action(UniversalBaseModel):
     next_block_label: typing.Optional[str] = None
     continue_on_failure: typing.Optional[bool] = None
     model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
     next_loop_on_failure: typing.Optional[bool] = None
     url: typing.Optional[str] = None
     title: typing.Optional[str] = None
     engine: typing.Optional[RunEngine] = None
     navigation_goal: typing.Optional[str] = None
+    selector: typing.Optional[str] = None
+    ai_fallback: typing.Optional[AiFallbackMode] = None
     error_code_mapping: typing.Optional[typing.Dict[str, typing.Optional[str]]] = None
     max_retries: typing.Optional[int] = None
     parameter_keys: typing.Optional[typing.List[str]] = None
@@ -54,9 +65,13 @@ class WorkflowDefinitionYamlBlocksItem_Code(UniversalBaseModel):
     next_block_label: typing.Optional[str] = None
     continue_on_failure: typing.Optional[bool] = None
     model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
     next_loop_on_failure: typing.Optional[bool] = None
     code: str
     parameter_keys: typing.Optional[typing.List[str]] = None
+    prompt: typing.Optional[str] = None
+    steps: typing.Optional[typing.List[CodeBlockStepYaml]] = None
+    data_schema: typing.Optional[CodeBlockYamlDataSchema] = None
 
     if IS_PYDANTIC_V2:
         model_config: typing.ClassVar[pydantic.ConfigDict] = pydantic.ConfigDict(extra="allow", frozen=True)  # type: ignore # Pydantic v2
@@ -74,6 +89,7 @@ class WorkflowDefinitionYamlBlocksItem_Conditional(UniversalBaseModel):
     next_block_label: typing.Optional[str] = None
     continue_on_failure: typing.Optional[bool] = None
     model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
     next_loop_on_failure: typing.Optional[bool] = None
     branch_conditions: typing.Optional[typing.List[BranchConditionYaml]] = None
 
@@ -93,8 +109,42 @@ class WorkflowDefinitionYamlBlocksItem_DownloadToS3(UniversalBaseModel):
     next_block_label: typing.Optional[str] = None
     continue_on_failure: typing.Optional[bool] = None
     model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
     next_loop_on_failure: typing.Optional[bool] = None
     url: str
+
+    if IS_PYDANTIC_V2:
+        model_config: typing.ClassVar[pydantic.ConfigDict] = pydantic.ConfigDict(extra="allow", frozen=True)  # type: ignore # Pydantic v2
+    else:
+
+        class Config:
+            frozen = True
+            smart_union = True
+            extra = pydantic.Extra.allow
+
+
+class WorkflowDefinitionYamlBlocksItem_EmailInbox(UniversalBaseModel):
+    block_type: typing.Literal["email_inbox"] = "email_inbox"
+    label: str
+    next_block_label: typing.Optional[str] = None
+    continue_on_failure: typing.Optional[bool] = None
+    model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
+    next_loop_on_failure: typing.Optional[bool] = None
+    email_client: EmailInboxBlockYamlEmailClient
+    credential_source: typing.Optional[typing.Literal["native", "nango"]] = None
+    connection_id: typing.Optional[str] = None
+    credential_id: typing.Optional[str] = None
+    folder: typing.Optional[str] = None
+    prompt: typing.Optional[str] = None
+    sender: typing.Optional[str] = None
+    subject: typing.Optional[str] = None
+    newer_than_days: typing.Optional[int] = None
+    max_results: typing.Optional[int] = None
+    include_body: typing.Optional[bool] = None
+    organize_action: typing.Optional[EmailOrganizeAction] = None
+    organize_label: typing.Optional[str] = None
+    parameter_keys: typing.Optional[typing.List[str]] = None
 
     if IS_PYDANTIC_V2:
         model_config: typing.ClassVar[pydantic.ConfigDict] = pydantic.ConfigDict(extra="allow", frozen=True)  # type: ignore # Pydantic v2
@@ -112,6 +162,7 @@ class WorkflowDefinitionYamlBlocksItem_Extraction(UniversalBaseModel):
     next_block_label: typing.Optional[str] = None
     continue_on_failure: typing.Optional[bool] = None
     model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
     next_loop_on_failure: typing.Optional[bool] = None
     data_extraction_goal: str
     url: typing.Optional[str] = None
@@ -139,6 +190,7 @@ class WorkflowDefinitionYamlBlocksItem_FileDownload(UniversalBaseModel):
     next_block_label: typing.Optional[str] = None
     continue_on_failure: typing.Optional[bool] = None
     model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
     next_loop_on_failure: typing.Optional[bool] = None
     navigation_goal: str
     url: typing.Optional[str] = None
@@ -170,6 +222,7 @@ class WorkflowDefinitionYamlBlocksItem_FileUpload(UniversalBaseModel):
     next_block_label: typing.Optional[str] = None
     continue_on_failure: typing.Optional[bool] = None
     model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
     next_loop_on_failure: typing.Optional[bool] = None
     storage_type: typing.Optional[FileStorageType] = None
     s3bucket: typing_extensions.Annotated[typing.Optional[str], FieldMetadata(alias="s3_bucket")] = None
@@ -180,6 +233,18 @@ class WorkflowDefinitionYamlBlocksItem_FileUpload(UniversalBaseModel):
     azure_storage_account_key: typing.Optional[str] = None
     azure_blob_container_name: typing.Optional[str] = None
     azure_folder_path: typing.Optional[str] = None
+    google_credential_id: typing.Optional[str] = None
+    google_drive_folder_id: typing.Optional[str] = None
+    google_drive_save_as_sheet: typing.Optional[bool] = None
+    sftp_host: typing.Optional[str] = None
+    sftp_port: typing.Optional[int] = None
+    sftp_username: typing.Optional[str] = None
+    sftp_password: typing.Optional[str] = None
+    sftp_private_key: typing.Optional[str] = None
+    sftp_private_key_passphrase: typing.Optional[str] = None
+    sftp_remote_path: typing.Optional[str] = None
+    sftp_host_key: typing.Optional[str] = None
+    prompt: typing.Optional[str] = None
     path: typing.Optional[str] = None
 
     if IS_PYDANTIC_V2:
@@ -198,9 +263,10 @@ class WorkflowDefinitionYamlBlocksItem_FileUrlParser(UniversalBaseModel):
     next_block_label: typing.Optional[str] = None
     continue_on_failure: typing.Optional[bool] = None
     model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
     next_loop_on_failure: typing.Optional[bool] = None
     file_url: str
-    file_type: FileType
+    file_type: typing.Optional[FileType] = None
     json_schema: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
 
     if IS_PYDANTIC_V2:
@@ -219,6 +285,7 @@ class WorkflowDefinitionYamlBlocksItem_ForLoop(UniversalBaseModel):
     next_block_label: typing.Optional[str] = None
     continue_on_failure: typing.Optional[bool] = None
     model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
     next_loop_on_failure: typing.Optional[bool] = None
     loop_blocks: typing.List["ForLoopBlockYamlLoopBlocksItem"]
     loop_over_parameter_key: typing.Optional[str] = None
@@ -236,8 +303,60 @@ class WorkflowDefinitionYamlBlocksItem_ForLoop(UniversalBaseModel):
             extra = pydantic.Extra.allow
 
 
-from .for_loop_block_yaml import ForLoopBlockYaml  # noqa: E402, F401, I001
 from .for_loop_block_yaml_loop_blocks_item import ForLoopBlockYamlLoopBlocksItem  # noqa: E402, F401, I001
+
+
+class WorkflowDefinitionYamlBlocksItem_GoogleSheetsRead(UniversalBaseModel):
+    block_type: typing.Literal["google_sheets_read"] = "google_sheets_read"
+    label: str
+    next_block_label: typing.Optional[str] = None
+    continue_on_failure: typing.Optional[bool] = None
+    model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
+    next_loop_on_failure: typing.Optional[bool] = None
+    spreadsheet_url: str
+    sheet_name: typing.Optional[str] = None
+    range: typing.Optional[str] = None
+    credential_id: typing.Optional[str] = None
+    has_header_row: typing.Optional[bool] = None
+    parameter_keys: typing.Optional[typing.List[str]] = None
+
+    if IS_PYDANTIC_V2:
+        model_config: typing.ClassVar[pydantic.ConfigDict] = pydantic.ConfigDict(extra="allow", frozen=True)  # type: ignore # Pydantic v2
+    else:
+
+        class Config:
+            frozen = True
+            smart_union = True
+            extra = pydantic.Extra.allow
+
+
+class WorkflowDefinitionYamlBlocksItem_GoogleSheetsWrite(UniversalBaseModel):
+    block_type: typing.Literal["google_sheets_write"] = "google_sheets_write"
+    label: str
+    next_block_label: typing.Optional[str] = None
+    continue_on_failure: typing.Optional[bool] = None
+    model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
+    next_loop_on_failure: typing.Optional[bool] = None
+    spreadsheet_url: str
+    sheet_name: typing.Optional[str] = None
+    range: typing.Optional[str] = None
+    credential_id: typing.Optional[str] = None
+    write_mode: typing.Optional[GoogleSheetsWriteBlockYamlWriteMode] = None
+    values: typing.Optional[str] = None
+    column_mapping: typing.Optional[typing.Dict[str, typing.Optional[str]]] = None
+    create_sheet_if_missing: typing.Optional[bool] = None
+    parameter_keys: typing.Optional[typing.List[str]] = None
+
+    if IS_PYDANTIC_V2:
+        model_config: typing.ClassVar[pydantic.ConfigDict] = pydantic.ConfigDict(extra="allow", frozen=True)  # type: ignore # Pydantic v2
+    else:
+
+        class Config:
+            frozen = True
+            smart_union = True
+            extra = pydantic.Extra.allow
 
 
 class WorkflowDefinitionYamlBlocksItem_GotoUrl(UniversalBaseModel):
@@ -246,6 +365,7 @@ class WorkflowDefinitionYamlBlocksItem_GotoUrl(UniversalBaseModel):
     next_block_label: typing.Optional[str] = None
     continue_on_failure: typing.Optional[bool] = None
     model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
     next_loop_on_failure: typing.Optional[bool] = None
     url: str
 
@@ -265,6 +385,7 @@ class WorkflowDefinitionYamlBlocksItem_HttpRequest(UniversalBaseModel):
     next_block_label: typing.Optional[str] = None
     continue_on_failure: typing.Optional[bool] = None
     model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
     next_loop_on_failure: typing.Optional[bool] = None
     method: typing.Optional[str] = None
     url: typing.Optional[str] = None
@@ -275,6 +396,7 @@ class WorkflowDefinitionYamlBlocksItem_HttpRequest(UniversalBaseModel):
     follow_redirects: typing.Optional[bool] = None
     download_filename: typing.Optional[str] = None
     save_response_as_file: typing.Optional[bool] = None
+    secret_response_paths: typing.Optional[typing.List[str]] = None
     parameter_keys: typing.Optional[typing.List[str]] = None
 
     if IS_PYDANTIC_V2:
@@ -293,15 +415,16 @@ class WorkflowDefinitionYamlBlocksItem_HumanInteraction(UniversalBaseModel):
     next_block_label: typing.Optional[str] = None
     continue_on_failure: typing.Optional[bool] = None
     model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
     next_loop_on_failure: typing.Optional[bool] = None
     instructions: typing.Optional[str] = None
     positive_descriptor: typing.Optional[str] = None
     negative_descriptor: typing.Optional[str] = None
-    timeout_seconds: int
-    sender: str
+    timeout_seconds: typing.Optional[int] = None
+    sender: typing.Optional[str] = None
     recipients: typing.List[str]
-    subject: str
-    body: str
+    subject: typing.Optional[str] = None
+    body: typing.Optional[str] = None
 
     if IS_PYDANTIC_V2:
         model_config: typing.ClassVar[pydantic.ConfigDict] = pydantic.ConfigDict(extra="allow", frozen=True)  # type: ignore # Pydantic v2
@@ -319,6 +442,7 @@ class WorkflowDefinitionYamlBlocksItem_Login(UniversalBaseModel):
     next_block_label: typing.Optional[str] = None
     continue_on_failure: typing.Optional[bool] = None
     model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
     next_loop_on_failure: typing.Optional[bool] = None
     url: typing.Optional[str] = None
     title: typing.Optional[str] = None
@@ -334,6 +458,7 @@ class WorkflowDefinitionYamlBlocksItem_Login(UniversalBaseModel):
     complete_criterion: typing.Optional[str] = None
     terminate_criterion: typing.Optional[str] = None
     complete_verification: typing.Optional[bool] = None
+    skip_saved_profile: typing.Optional[bool] = None
 
     if IS_PYDANTIC_V2:
         model_config: typing.ClassVar[pydantic.ConfigDict] = pydantic.ConfigDict(extra="allow", frozen=True)  # type: ignore # Pydantic v2
@@ -351,6 +476,7 @@ class WorkflowDefinitionYamlBlocksItem_Navigation(UniversalBaseModel):
     next_block_label: typing.Optional[str] = None
     continue_on_failure: typing.Optional[bool] = None
     model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
     next_loop_on_failure: typing.Optional[bool] = None
     navigation_goal: str
     url: typing.Optional[str] = None
@@ -380,12 +506,37 @@ class WorkflowDefinitionYamlBlocksItem_Navigation(UniversalBaseModel):
             extra = pydantic.Extra.allow
 
 
+class WorkflowDefinitionYamlBlocksItem_PdfFill(UniversalBaseModel):
+    block_type: typing.Literal["pdf_fill"] = "pdf_fill"
+    label: str
+    next_block_label: typing.Optional[str] = None
+    continue_on_failure: typing.Optional[bool] = None
+    model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
+    next_loop_on_failure: typing.Optional[bool] = None
+    file_url: str
+    prompt: str
+    payload: typing.Optional[PdfFillBlockYamlPayload] = None
+    llm_key: typing.Optional[str] = None
+    parameter_keys: typing.Optional[typing.List[str]] = None
+
+    if IS_PYDANTIC_V2:
+        model_config: typing.ClassVar[pydantic.ConfigDict] = pydantic.ConfigDict(extra="allow", frozen=True)  # type: ignore # Pydantic v2
+    else:
+
+        class Config:
+            frozen = True
+            smart_union = True
+            extra = pydantic.Extra.allow
+
+
 class WorkflowDefinitionYamlBlocksItem_PdfParser(UniversalBaseModel):
     block_type: typing.Literal["pdf_parser"] = "pdf_parser"
     label: str
     next_block_label: typing.Optional[str] = None
     continue_on_failure: typing.Optional[bool] = None
     model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
     next_loop_on_failure: typing.Optional[bool] = None
     file_url: str
     json_schema: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
@@ -406,6 +557,7 @@ class WorkflowDefinitionYamlBlocksItem_PrintPage(UniversalBaseModel):
     next_block_label: typing.Optional[str] = None
     continue_on_failure: typing.Optional[bool] = None
     model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
     next_loop_on_failure: typing.Optional[bool] = None
     include_timestamp: typing.Optional[bool] = None
     custom_filename: typing.Optional[str] = None
@@ -430,16 +582,44 @@ class WorkflowDefinitionYamlBlocksItem_SendEmail(UniversalBaseModel):
     next_block_label: typing.Optional[str] = None
     continue_on_failure: typing.Optional[bool] = None
     model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
     next_loop_on_failure: typing.Optional[bool] = None
-    smtp_host_secret_parameter_key: str
-    smtp_port_secret_parameter_key: str
-    smtp_username_secret_parameter_key: str
-    smtp_password_secret_parameter_key: str
+    smtp_host_secret_parameter_key: typing.Optional[str] = None
+    smtp_port_secret_parameter_key: typing.Optional[str] = None
+    smtp_username_secret_parameter_key: typing.Optional[str] = None
+    smtp_password_secret_parameter_key: typing.Optional[str] = None
+    custom_smtp_host: typing.Optional[str] = None
+    custom_smtp_port: typing.Optional[int] = None
+    custom_smtp_username: typing.Optional[str] = None
+    custom_smtp_password: typing.Optional[str] = None
     sender: str
     recipients: typing.List[str]
     subject: str
     body: str
     file_attachments: typing.Optional[typing.List[str]] = None
+
+    if IS_PYDANTIC_V2:
+        model_config: typing.ClassVar[pydantic.ConfigDict] = pydantic.ConfigDict(extra="allow", frozen=True)  # type: ignore # Pydantic v2
+    else:
+
+        class Config:
+            frozen = True
+            smart_union = True
+            extra = pydantic.Extra.allow
+
+
+class WorkflowDefinitionYamlBlocksItem_SplitPdf(UniversalBaseModel):
+    block_type: typing.Literal["split_pdf"] = "split_pdf"
+    label: str
+    next_block_label: typing.Optional[str] = None
+    continue_on_failure: typing.Optional[bool] = None
+    model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
+    next_loop_on_failure: typing.Optional[bool] = None
+    file_url: str
+    prompt: str
+    llm_key: typing.Optional[str] = None
+    parameter_keys: typing.Optional[typing.List[str]] = None
 
     if IS_PYDANTIC_V2:
         model_config: typing.ClassVar[pydantic.ConfigDict] = pydantic.ConfigDict(extra="allow", frozen=True)  # type: ignore # Pydantic v2
@@ -457,6 +637,7 @@ class WorkflowDefinitionYamlBlocksItem_Task(UniversalBaseModel):
     next_block_label: typing.Optional[str] = None
     continue_on_failure: typing.Optional[bool] = None
     model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
     next_loop_on_failure: typing.Optional[bool] = None
     url: typing.Optional[str] = None
     title: typing.Optional[str] = None
@@ -494,6 +675,7 @@ class WorkflowDefinitionYamlBlocksItem_TaskV2(UniversalBaseModel):
     next_block_label: typing.Optional[str] = None
     continue_on_failure: typing.Optional[bool] = None
     model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
     next_loop_on_failure: typing.Optional[bool] = None
     prompt: str
     url: typing.Optional[str] = None
@@ -519,6 +701,7 @@ class WorkflowDefinitionYamlBlocksItem_TextPrompt(UniversalBaseModel):
     next_block_label: typing.Optional[str] = None
     continue_on_failure: typing.Optional[bool] = None
     model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
     next_loop_on_failure: typing.Optional[bool] = None
     llm_key: typing.Optional[str] = None
     prompt: str
@@ -541,6 +724,7 @@ class WorkflowDefinitionYamlBlocksItem_UploadToS3(UniversalBaseModel):
     next_block_label: typing.Optional[str] = None
     continue_on_failure: typing.Optional[bool] = None
     model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
     next_loop_on_failure: typing.Optional[bool] = None
     path: typing.Optional[str] = None
 
@@ -560,12 +744,14 @@ class WorkflowDefinitionYamlBlocksItem_Validation(UniversalBaseModel):
     next_block_label: typing.Optional[str] = None
     continue_on_failure: typing.Optional[bool] = None
     model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
     next_loop_on_failure: typing.Optional[bool] = None
     complete_criterion: typing.Optional[str] = None
     terminate_criterion: typing.Optional[str] = None
     error_code_mapping: typing.Optional[typing.Dict[str, typing.Optional[str]]] = None
     parameter_keys: typing.Optional[typing.List[str]] = None
     disable_cache: typing.Optional[bool] = None
+    without_page_information: typing.Optional[bool] = None
 
     if IS_PYDANTIC_V2:
         model_config: typing.ClassVar[pydantic.ConfigDict] = pydantic.ConfigDict(extra="allow", frozen=True)  # type: ignore # Pydantic v2
@@ -583,8 +769,60 @@ class WorkflowDefinitionYamlBlocksItem_Wait(UniversalBaseModel):
     next_block_label: typing.Optional[str] = None
     continue_on_failure: typing.Optional[bool] = None
     model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
     next_loop_on_failure: typing.Optional[bool] = None
     wait_sec: typing.Optional[int] = None
+
+    if IS_PYDANTIC_V2:
+        model_config: typing.ClassVar[pydantic.ConfigDict] = pydantic.ConfigDict(extra="allow", frozen=True)  # type: ignore # Pydantic v2
+    else:
+
+        class Config:
+            frozen = True
+            smart_union = True
+            extra = pydantic.Extra.allow
+
+
+class WorkflowDefinitionYamlBlocksItem_WhileLoop(UniversalBaseModel):
+    block_type: typing.Literal["while_loop"] = "while_loop"
+    label: str
+    next_block_label: typing.Optional[str] = None
+    continue_on_failure: typing.Optional[bool] = None
+    model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
+    next_loop_on_failure: typing.Optional[bool] = None
+    loop_blocks: typing.List["WhileLoopBlockYamlLoopBlocksItem"]
+    condition: BranchCriteriaYaml
+
+    if IS_PYDANTIC_V2:
+        model_config: typing.ClassVar[pydantic.ConfigDict] = pydantic.ConfigDict(extra="allow", frozen=True)  # type: ignore # Pydantic v2
+    else:
+
+        class Config:
+            frozen = True
+            smart_union = True
+            extra = pydantic.Extra.allow
+
+
+from .for_loop_block_yaml import ForLoopBlockYaml  # noqa: E402, F401, I001
+from .while_loop_block_yaml import WhileLoopBlockYaml  # noqa: E402, F401, I001
+from .while_loop_block_yaml_loop_blocks_item import WhileLoopBlockYamlLoopBlocksItem  # noqa: E402, F401, I001
+
+
+class WorkflowDefinitionYamlBlocksItem_WorkflowTrigger(UniversalBaseModel):
+    block_type: typing.Literal["workflow_trigger"] = "workflow_trigger"
+    label: str
+    next_block_label: typing.Optional[str] = None
+    continue_on_failure: typing.Optional[bool] = None
+    model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    ignore_workflow_system_prompt: typing.Optional[bool] = None
+    next_loop_on_failure: typing.Optional[bool] = None
+    workflow_permanent_id: str
+    payload: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = None
+    wait_for_completion: typing.Optional[bool] = None
+    browser_session_id: typing.Optional[str] = None
+    use_parent_browser_session: typing.Optional[bool] = None
+    parameter_keys: typing.Optional[typing.List[str]] = None
 
     if IS_PYDANTIC_V2:
         model_config: typing.ClassVar[pydantic.ConfigDict] = pydantic.ConfigDict(extra="allow", frozen=True)  # type: ignore # Pydantic v2
@@ -601,24 +839,32 @@ WorkflowDefinitionYamlBlocksItem = typing.Union[
     WorkflowDefinitionYamlBlocksItem_Code,
     WorkflowDefinitionYamlBlocksItem_Conditional,
     WorkflowDefinitionYamlBlocksItem_DownloadToS3,
+    WorkflowDefinitionYamlBlocksItem_EmailInbox,
     WorkflowDefinitionYamlBlocksItem_Extraction,
     WorkflowDefinitionYamlBlocksItem_FileDownload,
     WorkflowDefinitionYamlBlocksItem_FileUpload,
     WorkflowDefinitionYamlBlocksItem_FileUrlParser,
     WorkflowDefinitionYamlBlocksItem_ForLoop,
+    WorkflowDefinitionYamlBlocksItem_GoogleSheetsRead,
+    WorkflowDefinitionYamlBlocksItem_GoogleSheetsWrite,
     WorkflowDefinitionYamlBlocksItem_GotoUrl,
     WorkflowDefinitionYamlBlocksItem_HttpRequest,
     WorkflowDefinitionYamlBlocksItem_HumanInteraction,
     WorkflowDefinitionYamlBlocksItem_Login,
     WorkflowDefinitionYamlBlocksItem_Navigation,
+    WorkflowDefinitionYamlBlocksItem_PdfFill,
     WorkflowDefinitionYamlBlocksItem_PdfParser,
     WorkflowDefinitionYamlBlocksItem_PrintPage,
     WorkflowDefinitionYamlBlocksItem_SendEmail,
+    WorkflowDefinitionYamlBlocksItem_SplitPdf,
     WorkflowDefinitionYamlBlocksItem_Task,
     WorkflowDefinitionYamlBlocksItem_TaskV2,
     WorkflowDefinitionYamlBlocksItem_TextPrompt,
     WorkflowDefinitionYamlBlocksItem_UploadToS3,
     WorkflowDefinitionYamlBlocksItem_Validation,
     WorkflowDefinitionYamlBlocksItem_Wait,
+    WorkflowDefinitionYamlBlocksItem_WhileLoop,
+    WorkflowDefinitionYamlBlocksItem_WorkflowTrigger,
 ]
 update_forward_refs(WorkflowDefinitionYamlBlocksItem_ForLoop)
+update_forward_refs(WorkflowDefinitionYamlBlocksItem_WhileLoop)

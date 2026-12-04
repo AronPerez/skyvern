@@ -6,52 +6,76 @@ import datetime as dt
 import typing
 
 import httpx
-from . import core
 from .core.client_wrapper import AsyncClientWrapper, SyncClientWrapper
 from .core.request_options import RequestOptions
 from .environment import SkyvernEnvironment
 from .raw_client import AsyncRawSkyvern, RawSkyvern
 from .types.artifact import Artifact
 from .types.artifact_type import ArtifactType
-from .types.billing_state_response import BillingStateResponse
 from .types.browser_profile import BrowserProfile
 from .types.browser_session_response import BrowserSessionResponse
-from .types.change_tier_response import ChangeTierResponse
-from .types.checkout_session_response import CheckoutSessionResponse
-from .types.clear_cache_response import ClearCacheResponse
+from .types.bulk_cancel_runs_response import BulkCancelRunsResponse
+from .types.clear_organization_auth_token_response import ClearOrganizationAuthTokenResponse
+from .types.create_browser_profile_request_proxy_location import CreateBrowserProfileRequestProxyLocation
+from .types.create_browser_session_request_proxy_location import CreateBrowserSessionRequestProxyLocation
 from .types.create_credential_request_credential import CreateCredentialRequestCredential
+from .types.create_credential_request_proxy_location import CreateCredentialRequestProxyLocation
 from .types.create_script_response import CreateScriptResponse
 from .types.credential_response import CredentialResponse
+from .types.credential_vault_type import CredentialVaultType
+from .types.custom_llm_config import CustomLlmConfig
+from .types.custom_llm_list_response import CustomLlmListResponse
+from .types.custom_llm_response import CustomLlmResponse
 from .types.extensions import Extensions
+from .types.folder import Folder
 from .types.get_run_response import GetRunResponse
 from .types.otp_type import OtpType
 from .types.persistent_browser_type import PersistentBrowserType
-from .types.plan_tier import PlanTier
-from .types.portal_session_response import PortalSessionResponse
 from .types.proxy_location import ProxyLocation
 from .types.retry_run_webhook_request import RetryRunWebhookRequest
 from .types.run_engine import RunEngine
 from .types.run_sdk_action_request_action import RunSdkActionRequestAction
 from .types.run_sdk_action_response import RunSdkActionResponse
+from .types.run_status import RunStatus
+from .types.run_tag_history_response import RunTagHistoryResponse
+from .types.run_tags_batch_response import RunTagsBatchResponse
+from .types.run_tags_response import RunTagsResponse
+from .types.run_type import RunType
+from .types.run_webhook_replay_response import RunWebhookReplayResponse
 from .types.script import Script
 from .types.script_file_create import ScriptFileCreate
 from .types.skyvern_forge_sdk_schemas_credentials_credential_type import SkyvernForgeSdkSchemasCredentialsCredentialType
-from .types.skyvern_schemas_run_blocks_credential_type import SkyvernSchemasRunBlocksCredentialType
-from .types.task_run_request_data_extraction_schema import TaskRunRequestDataExtractionSchema
-from .types.task_run_request_proxy_location import TaskRunRequestProxyLocation
+from .types.skyvern_schemas_credential_type_credential_type import SkyvernSchemasCredentialTypeCredentialType
+from .types.tag_delete_input import TagDeleteInput
+from .types.tag_history_response import TagHistoryResponse
+from .types.tag_input import TagInput
+from .types.tag_key import TagKey
+from .types.tag_key_delete_response import TagKeyDeleteResponse
+from .types.tag_value import TagValue
+from .types.tag_value_delete_response import TagValueDeleteResponse
+from .types.tag_value_rename_response import TagValueRenameResponse
+from .types.tags_response import TagsResponse
+from .types.task_run_list_item import TaskRunListItem
+from .types.task_run_request_input_data_extraction_schema import TaskRunRequestInputDataExtractionSchema
+from .types.task_run_request_input_proxy_location import TaskRunRequestInputProxyLocation
 from .types.task_run_response import TaskRunResponse
 from .types.totp_code import TotpCode
+from .types.update_browser_profile_request_proxy_location import UpdateBrowserProfileRequestProxyLocation
 from .types.upload_file_response import UploadFileResponse
 from .types.workflow import Workflow
 from .types.workflow_create_yaml_request import WorkflowCreateYamlRequest
 from .types.workflow_run import WorkflowRun
-from .types.workflow_run_request_proxy_location import WorkflowRunRequestProxyLocation
+from .types.workflow_run_request_input_proxy_location import WorkflowRunRequestInputProxyLocation
 from .types.workflow_run_response import WorkflowRunResponse
 from .types.workflow_run_status import WorkflowRunStatus
 from .types.workflow_run_timeline import WorkflowRunTimeline
 from .types.workflow_status import WorkflowStatus
+from .types.workflow_tags_batch_response import WorkflowTagsBatchResponse
 
 if typing.TYPE_CHECKING:
+    from .agents.client import AgentsClient, AsyncAgentsClient
+    from .artifacts.client import ArtifactsClient, AsyncArtifactsClient
+    from .schedules.client import AsyncSchedulesClient, SchedulesClient
     from .scripts.client import AsyncScriptsClient, ScriptsClient
 # this is used as the default value for optional parameters
 OMIT = typing.cast(typing.Any, ...)
@@ -123,7 +147,10 @@ class Skyvern:
             timeout=_defaulted_timeout,
         )
         self._raw_client = RawSkyvern(client_wrapper=self._client_wrapper)
+        self._artifacts: typing.Optional[ArtifactsClient] = None
         self._scripts: typing.Optional[ScriptsClient] = None
+        self._schedules: typing.Optional[SchedulesClient] = None
+        self._agents: typing.Optional[AgentsClient] = None
 
     @property
     def with_raw_response(self) -> RawSkyvern:
@@ -144,16 +171,18 @@ class Skyvern:
         url: typing.Optional[str] = OMIT,
         engine: typing.Optional[RunEngine] = OMIT,
         title: typing.Optional[str] = OMIT,
-        proxy_location: typing.Optional[TaskRunRequestProxyLocation] = OMIT,
-        data_extraction_schema: typing.Optional[TaskRunRequestDataExtractionSchema] = OMIT,
+        proxy_location: typing.Optional[TaskRunRequestInputProxyLocation] = OMIT,
+        data_extraction_schema: typing.Optional[TaskRunRequestInputDataExtractionSchema] = OMIT,
         error_code_mapping: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
         max_steps: typing.Optional[int] = OMIT,
         webhook_url: typing.Optional[str] = OMIT,
         totp_identifier: typing.Optional[str] = OMIT,
         totp_url: typing.Optional[str] = OMIT,
+        otp_request_id: typing.Optional[str] = OMIT,
         browser_session_id: typing.Optional[str] = OMIT,
         model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = OMIT,
         extra_http_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
+        cdp_connect_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
         publish_workflow: typing.Optional[bool] = OMIT,
         include_action_history_in_verification: typing.Optional[bool] = OMIT,
         max_screenshot_scrolls: typing.Optional[int] = OMIT,
@@ -178,12 +207,12 @@ class Skyvern:
 
         engine : typing.Optional[RunEngine]
 
-            The engine that powers the agent task. The default value is `skyvern-2.0`, the latest Skyvern agent that performs pretty well with complex and multi-step tasks. `skyvern-1.0` is good for simple tasks like filling a form, or searching for information on Google. The `openai-cua` engine uses OpenAI's CUA model. The `anthropic-cua` uses Anthropic's Claude Sonnet 3.7 model with the computer use tool.
+            The engine that powers the agent task. The default value is `skyvern-1.0`, which is good for simple tasks like filling a form, or searching for information on Google. `skyvern-2.0` remains available for existing V2 workflows and explicitly requested V2 task runs. The `openai-cua` engine uses OpenAI's CUA model. The `anthropic-cua` uses Anthropic's Claude Sonnet 3.7 model with the computer use tool.
 
         title : typing.Optional[str]
             The title for the task
 
-        proxy_location : typing.Optional[TaskRunRequestProxyLocation]
+        proxy_location : typing.Optional[TaskRunRequestInputProxyLocation]
 
             Geographic Proxy location to route the browser traffic through. This is only available in Skyvern Cloud.
 
@@ -198,9 +227,17 @@ class Skyvern:
             - RESIDENTIAL_DE: Germany
             - RESIDENTIAL_NZ: New Zealand
             - RESIDENTIAL_PH: Philippines
+            - RESIDENTIAL_KR: South Korea
+            - RESIDENTIAL_SA: Saudi Arabia
             - RESIDENTIAL_ZA: South Africa
             - RESIDENTIAL_AR: Argentina
             - RESIDENTIAL_AU: Australia
+            - RESIDENTIAL_BR: Brazil
+            - RESIDENTIAL_TR: Turkey
+            - RESIDENTIAL_CA: Canada
+            - RESIDENTIAL_MX: Mexico
+            - RESIDENTIAL_IT: Italy
+            - RESIDENTIAL_NL: Netherlands
             - RESIDENTIAL_ISP: ISP proxy
             - US-CA: California (deprecated, routes through RESIDENTIAL_ISP)
             - US-NY: New York (deprecated, routes through RESIDENTIAL_ISP)
@@ -208,9 +245,11 @@ class Skyvern:
             - US-FL: Florida (deprecated, routes through RESIDENTIAL_ISP)
             - US-WA: Washington (deprecated, routes through RESIDENTIAL_ISP)
             - NONE: No proxy
+
+            For self-hosted deployments, you can pass a custom proxy URL as a dict: {"url": "http://user:password@proxy.example.com:8080"}. This routes the browser through your own proxy server and takes precedence over any globally configured proxy pool.
              Can also be a GeoTarget object for granular city/state targeting: {"country": "US", "subdivision": "CA", "city": "San Francisco"}
 
-        data_extraction_schema : typing.Optional[TaskRunRequestDataExtractionSchema]
+        data_extraction_schema : typing.Optional[TaskRunRequestInputDataExtractionSchema]
 
             The schema for data to be extracted from the webpage. If you're looking for consistent data schema being returned by the agent, it's highly recommended to use https://json-schema.org/.
 
@@ -245,8 +284,11 @@ class Skyvern:
         extra_http_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
             The extra HTTP headers for the requests in browser.
 
+        cdp_connect_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
+            HTTP headers attached ONLY to the CDP WebSocket handshake when connecting to a remote browser via browser_address. Use this for browser-provider auth (e.g., x-api-key for Skyvern Cloud, Browserless, or similar). These headers are NEVER forwarded to target websites.
+
         publish_workflow : typing.Optional[bool]
-            Whether to publish this task as a reusable workflow. Only available for skyvern-2.0.
+            Deprecated. Whether to publish a `skyvern-2.0` task as a reusable workflow. For backwards compatibility, this routes the request through the legacy `skyvern-2.0` publish path. Prefer creating reusable workflows through the workflow APIs.
 
         include_action_history_in_verification : typing.Optional[bool]
             Whether to include action history when verifying that the task is complete
@@ -258,7 +300,7 @@ class Skyvern:
             The CDP address for the task.
 
         run_with : typing.Optional[str]
-            Whether to run the task with agent or code.
+            Whether to run the task with agent or code. Null means use the default.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -293,9 +335,11 @@ class Skyvern:
             webhook_url=webhook_url,
             totp_identifier=totp_identifier,
             totp_url=totp_url,
+            otp_request_id=otp_request_id,
             browser_session_id=browser_session_id,
             model=model,
             extra_http_headers=extra_http_headers,
+            cdp_connect_headers=cdp_connect_headers,
             publish_workflow=publish_workflow,
             include_action_history_in_verification=include_action_history_in_verification,
             max_screenshot_scrolls=max_screenshot_scrolls,
@@ -308,32 +352,36 @@ class Skyvern:
     def run_workflow(
         self,
         *,
-        workflow_id: str,
+        agent_id: str,
         template: typing.Optional[bool] = None,
         max_steps_override: typing.Optional[int] = None,
         user_agent: typing.Optional[str] = None,
         parameters: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = OMIT,
         title: typing.Optional[str] = OMIT,
-        proxy_location: typing.Optional[WorkflowRunRequestProxyLocation] = OMIT,
+        proxy_location: typing.Optional[WorkflowRunRequestInputProxyLocation] = OMIT,
         webhook_url: typing.Optional[str] = OMIT,
         totp_url: typing.Optional[str] = OMIT,
         totp_identifier: typing.Optional[str] = OMIT,
         browser_session_id: typing.Optional[str] = OMIT,
+        otp_request_id: typing.Optional[str] = OMIT,
         browser_profile_id: typing.Optional[str] = OMIT,
         max_screenshot_scrolls: typing.Optional[int] = OMIT,
+        max_elapsed_time_minutes: typing.Optional[int] = OMIT,
         extra_http_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
+        cdp_connect_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
         browser_address: typing.Optional[str] = OMIT,
         ai_fallback: typing.Optional[bool] = OMIT,
         run_with: typing.Optional[str] = OMIT,
+        run_metadata: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
         request_options: typing.Optional[RequestOptions] = None,
     ) -> WorkflowRunResponse:
         """
-        Run a workflow
+        Run an agent
 
         Parameters
         ----------
-        workflow_id : str
-            ID of the workflow to run. Workflow ID starts with `wpid_`.
+        agent_id : str
+            ID of the agent to run. Starts with `wpid_`. `workflow_id` is accepted as an alias.
 
         template : typing.Optional[bool]
 
@@ -347,7 +395,7 @@ class Skyvern:
         title : typing.Optional[str]
             The title for this workflow run
 
-        proxy_location : typing.Optional[WorkflowRunRequestProxyLocation]
+        proxy_location : typing.Optional[WorkflowRunRequestInputProxyLocation]
 
             Geographic Proxy location to route the browser traffic through. This is only available in Skyvern Cloud.
 
@@ -362,9 +410,17 @@ class Skyvern:
             - RESIDENTIAL_DE: Germany
             - RESIDENTIAL_NZ: New Zealand
             - RESIDENTIAL_PH: Philippines
+            - RESIDENTIAL_KR: South Korea
+            - RESIDENTIAL_SA: Saudi Arabia
             - RESIDENTIAL_ZA: South Africa
             - RESIDENTIAL_AR: Argentina
             - RESIDENTIAL_AU: Australia
+            - RESIDENTIAL_BR: Brazil
+            - RESIDENTIAL_TR: Turkey
+            - RESIDENTIAL_CA: Canada
+            - RESIDENTIAL_MX: Mexico
+            - RESIDENTIAL_IT: Italy
+            - RESIDENTIAL_NL: Netherlands
             - RESIDENTIAL_ISP: ISP proxy
             - US-CA: California (deprecated, routes through RESIDENTIAL_ISP)
             - US-NY: New York (deprecated, routes through RESIDENTIAL_ISP)
@@ -372,6 +428,8 @@ class Skyvern:
             - US-FL: Florida (deprecated, routes through RESIDENTIAL_ISP)
             - US-WA: Washington (deprecated, routes through RESIDENTIAL_ISP)
             - NONE: No proxy
+
+            For self-hosted deployments, you can pass a custom proxy URL as a dict: {"url": "http://user:password@proxy.example.com:8080"}. This routes the browser through your own proxy server and takes precedence over any globally configured proxy pool.
              Can also be a GeoTarget object for granular city/state targeting: {"country": "US", "subdivision": "CA", "city": "San Francisco"}
 
         webhook_url : typing.Optional[str]
@@ -394,8 +452,14 @@ class Skyvern:
         max_screenshot_scrolls : typing.Optional[int]
             The maximum number of scrolls for the post action screenshot. When it's None or 0, it takes the current viewpoint screenshot.
 
+        max_elapsed_time_minutes : typing.Optional[int]
+            Timeout this workflow run after the configured elapsed runtime in minutes. When omitted, the platform default is 240 minutes. The maximum configurable value is 480 minutes.
+
         extra_http_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
             The extra HTTP headers for the requests in browser.
+
+        cdp_connect_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
+            HTTP headers attached ONLY to the CDP WebSocket handshake when connecting to a remote browser via browser_address. Use this for browser-provider auth (e.g., x-api-key for Skyvern Cloud, Browserless, or similar). These headers are NEVER forwarded to target websites.
 
         browser_address : typing.Optional[str]
             The CDP address for the workflow run.
@@ -404,7 +468,10 @@ class Skyvern:
             Whether to fallback to AI if the workflow run fails.
 
         run_with : typing.Optional[str]
-            Whether to run the workflow with agent or code.
+            Whether to run the workflow with agent or code. Null inherits from the workflow setting.
+
+        run_metadata : typing.Optional[typing.Dict[str, typing.Optional[str]]]
+            String key/value metadata to attach to this workflow run for analytics tag filtering.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -412,7 +479,7 @@ class Skyvern:
         Returns
         -------
         WorkflowRunResponse
-            Successfully run workflow
+            Successfully ran agent
 
         Examples
         --------
@@ -425,11 +492,11 @@ class Skyvern:
             max_steps_override=1,
             user_agent="x-user-agent",
             template=True,
-            workflow_id="wpid_123",
+            agent_id="wpid_123",
         )
         """
         _response = self._raw_client.run_workflow(
-            workflow_id=workflow_id,
+            agent_id=agent_id,
             template=template,
             max_steps_override=max_steps_override,
             user_agent=user_agent,
@@ -439,13 +506,17 @@ class Skyvern:
             webhook_url=webhook_url,
             totp_url=totp_url,
             totp_identifier=totp_identifier,
+            otp_request_id=otp_request_id,
             browser_session_id=browser_session_id,
             browser_profile_id=browser_profile_id,
             max_screenshot_scrolls=max_screenshot_scrolls,
+            max_elapsed_time_minutes=max_elapsed_time_minutes,
             extra_http_headers=extra_http_headers,
+            cdp_connect_headers=cdp_connect_headers,
             browser_address=browser_address,
             ai_fallback=ai_fallback,
             run_with=run_with,
+            run_metadata=run_metadata,
             request_options=request_options,
         )
         return _response.data
@@ -514,6 +585,39 @@ class Skyvern:
         _response = self._raw_client.cancel_run(run_id, request_options=request_options)
         return _response.data
 
+    def bulk_cancel_runs(
+        self, *, run_ids: typing.Sequence[str], request_options: typing.Optional[RequestOptions] = None
+    ) -> BulkCancelRunsResponse:
+        """
+        Cancel multiple runs (tasks or workflows) in a single request
+
+        Parameters
+        ----------
+        run_ids : typing.Sequence[str]
+            List of run IDs to cancel
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        BulkCancelRunsResponse
+            Successful Response
+
+        Examples
+        --------
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.bulk_cancel_runs(
+            run_ids=["run_ids"],
+        )
+        """
+        _response = self._raw_client.bulk_cancel_runs(run_ids=run_ids, request_options=request_options)
+        return _response.data
+
     def get_workflows(
         self,
         *,
@@ -526,6 +630,7 @@ class Skyvern:
         title: typing.Optional[str] = None,
         folder_id: typing.Optional[str] = None,
         status: typing.Optional[typing.Union[WorkflowStatus, typing.Sequence[WorkflowStatus]]] = None,
+        tags: typing.Optional[typing.Union[str, typing.Sequence[str]]] = None,
         template: typing.Optional[bool] = None,
         request_options: typing.Optional[RequestOptions] = None,
     ) -> typing.List[Workflow]:
@@ -561,6 +666,9 @@ class Skyvern:
             Filter workflows by folder ID
 
         status : typing.Optional[typing.Union[WorkflowStatus, typing.Sequence[WorkflowStatus]]]
+
+        tags : typing.Optional[typing.Union[str, typing.Sequence[str]]]
+            Filter by tags. Each term is a label (`production`), a group (`env:*`), or a group:label (`env:prod`). Repeat the param or comma-separate (`?tags=env:prod,env:staging`). AND across distinct terms, OR within a group's labels (`?tags=customer:acme,env:prod,env:staging` -> customer=acme AND env in (prod, staging)). A label term matches the value across any/no group. Matches current tag values only. Not supported with `template=true`.
 
         template : typing.Optional[bool]
 
@@ -601,6 +709,7 @@ class Skyvern:
             title=title,
             folder_id=folder_id,
             status=status,
+            tags=tags,
             template=template,
             request_options=request_options,
         )
@@ -615,7 +724,7 @@ class Skyvern:
         request_options: typing.Optional[RequestOptions] = None,
     ) -> Workflow:
         """
-        Create a new workflow
+        Create a new agent
 
         Parameters
         ----------
@@ -634,7 +743,7 @@ class Skyvern:
         Returns
         -------
         Workflow
-            Successfully created workflow
+            Successfully created agent
 
         Examples
         --------
@@ -664,12 +773,12 @@ class Skyvern:
         request_options: typing.Optional[RequestOptions] = None,
     ) -> Workflow:
         """
-        Update a workflow
+        Update an agent
 
         Parameters
         ----------
         workflow_id : str
-            The ID of the workflow to update. Workflow ID starts with `wpid_`.
+            The ID of the agent to update. Starts with `wpid_`.
 
         json_definition : typing.Optional[WorkflowCreateYamlRequest]
             Workflow definition in JSON format
@@ -683,7 +792,7 @@ class Skyvern:
         Returns
         -------
         Workflow
-            Successfully updated workflow
+            Successfully updated agent
 
         Examples
         --------
@@ -708,12 +817,12 @@ class Skyvern:
         self, workflow_id: str, *, request_options: typing.Optional[RequestOptions] = None
     ) -> typing.Optional[typing.Any]:
         """
-        Delete a workflow
+        Delete an agent
 
         Parameters
         ----------
         workflow_id : str
-            The ID of the workflow to delete. Workflow ID starts with `wpid_`.
+            The ID of the agent to delete. Starts with `wpid_`.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -721,7 +830,7 @@ class Skyvern:
         Returns
         -------
         typing.Optional[typing.Any]
-            Successfully deleted workflow
+            Successfully deleted agent
 
         Examples
         --------
@@ -737,21 +846,35 @@ class Skyvern:
         _response = self._raw_client.delete_workflow(workflow_id, request_options=request_options)
         return _response.data
 
-    def get_artifact(self, artifact_id: str, *, request_options: typing.Optional[RequestOptions] = None) -> Artifact:
+    def get_folders(
+        self,
+        *,
+        page: typing.Optional[int] = None,
+        page_size: typing.Optional[int] = None,
+        search: typing.Optional[str] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> typing.List[Folder]:
         """
-        Get an artifact
+        Get all folders for the organization
 
         Parameters
         ----------
-        artifact_id : str
+        page : typing.Optional[int]
+            Page number
+
+        page_size : typing.Optional[int]
+            Number of folders per page
+
+        search : typing.Optional[str]
+            Search folders by title or description
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
 
         Returns
         -------
-        Artifact
-            Successfully retrieved artifact
+        typing.List[Folder]
+            Successfully retrieved folders
 
         Examples
         --------
@@ -760,11 +883,752 @@ class Skyvern:
         client = Skyvern(
             api_key="YOUR_API_KEY",
         )
-        client.get_artifact(
-            artifact_id="artifact_id",
+        client.get_folders(
+            page=1,
+            page_size=1,
+            search="search",
         )
         """
-        _response = self._raw_client.get_artifact(artifact_id, request_options=request_options)
+        _response = self._raw_client.get_folders(
+            page=page, page_size=page_size, search=search, request_options=request_options
+        )
+        return _response.data
+
+    def create_folder(
+        self,
+        *,
+        title: str,
+        description: typing.Optional[str] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> Folder:
+        """
+        Create a new folder to organize workflows
+
+        Parameters
+        ----------
+        title : str
+            Folder title
+
+        description : typing.Optional[str]
+            Folder description
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        Folder
+            Successfully created folder
+
+        Examples
+        --------
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.create_folder(
+            title="title",
+        )
+        """
+        _response = self._raw_client.create_folder(
+            title=title, description=description, request_options=request_options
+        )
+        return _response.data
+
+    def get_folder(self, folder_id: str, *, request_options: typing.Optional[RequestOptions] = None) -> Folder:
+        """
+        Get a specific folder by ID
+
+        Parameters
+        ----------
+        folder_id : str
+            Folder ID
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        Folder
+            Successfully retrieved folder
+
+        Examples
+        --------
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.get_folder(
+            folder_id="fld_123",
+        )
+        """
+        _response = self._raw_client.get_folder(folder_id, request_options=request_options)
+        return _response.data
+
+    def update_folder(
+        self,
+        folder_id: str,
+        *,
+        title: typing.Optional[str] = OMIT,
+        description: typing.Optional[str] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> Folder:
+        """
+        Update a folder's title or description
+
+        Parameters
+        ----------
+        folder_id : str
+            Folder ID
+
+        title : typing.Optional[str]
+            Folder title
+
+        description : typing.Optional[str]
+            Folder description
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        Folder
+            Successfully updated folder
+
+        Examples
+        --------
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.update_folder(
+            folder_id="fld_123",
+        )
+        """
+        _response = self._raw_client.update_folder(
+            folder_id, title=title, description=description, request_options=request_options
+        )
+        return _response.data
+
+    def delete_folder(
+        self,
+        folder_id: str,
+        *,
+        delete_workflows: typing.Optional[bool] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> typing.Dict[str, typing.Optional[typing.Any]]:
+        """
+        Delete a folder. Optionally delete all workflows in the folder.
+
+        Parameters
+        ----------
+        folder_id : str
+            Folder ID
+
+        delete_workflows : typing.Optional[bool]
+            If true, also delete all workflows in this folder
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        typing.Dict[str, typing.Optional[typing.Any]]
+            Successfully deleted folder
+
+        Examples
+        --------
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.delete_folder(
+            folder_id="fld_123",
+            delete_workflows=True,
+        )
+        """
+        _response = self._raw_client.delete_folder(
+            folder_id, delete_workflows=delete_workflows, request_options=request_options
+        )
+        return _response.data
+
+    def get_run_tags(
+        self, workflow_run_id: str, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> RunTagsResponse:
+        """
+        Get the current tag state for a workflow run.
+
+        Parameters
+        ----------
+        workflow_run_id : str
+            Workflow run ID
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        RunTagsResponse
+            Successfully retrieved tags
+
+        Examples
+        --------
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.get_run_tags(
+            workflow_run_id="wr_123",
+        )
+        """
+        _response = self._raw_client.get_run_tags(workflow_run_id, request_options=request_options)
+        return _response.data
+
+    def apply_run_tags(
+        self,
+        workflow_run_id: str,
+        *,
+        tags: typing.Optional[typing.Sequence[TagInput]] = OMIT,
+        tags_to_delete: typing.Optional[typing.Sequence[TagDeleteInput]] = OMIT,
+        colors: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> RunTagsResponse:
+        """
+        Atomically apply tag changes to a workflow run. Sets and deletes happen in one transaction; same-key collisions resolve set-wins.
+
+        Parameters
+        ----------
+        workflow_run_id : str
+            Workflow run ID
+
+        tags : typing.Optional[typing.Sequence[TagInput]]
+            Tags to set (overwrite). List of {key?, value} objects.
+
+        tags_to_delete : typing.Optional[typing.Sequence[TagDeleteInput]]
+            Tags to soft-delete. List of {key?, value?} targets.
+
+        colors : typing.Optional[typing.Dict[str, typing.Optional[str]]]
+            Optional map of grouped tag key to palette color name for the value being set. Keys absent from this map keep their existing color or receive a random palette color.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        RunTagsResponse
+            Successfully applied tag changes
+
+        Examples
+        --------
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.apply_run_tags(
+            workflow_run_id="wr_123",
+        )
+        """
+        _response = self._raw_client.apply_run_tags(
+            workflow_run_id, tags=tags, tags_to_delete=tags_to_delete, colors=colors, request_options=request_options
+        )
+        return _response.data
+
+    def delete_run_tag(
+        self, workflow_run_id: str, key: str, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> RunTagsResponse:
+        """
+        Soft-delete a single grouped tag from a workflow run. Writes a DELETE event row.
+
+        Parameters
+        ----------
+        workflow_run_id : str
+            Workflow run ID
+
+        key : str
+            Tag key to delete
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        RunTagsResponse
+            Successfully deleted tag (or no-op if absent)
+
+        Examples
+        --------
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.delete_run_tag(
+            workflow_run_id="wr_123",
+            key="env",
+        )
+        """
+        _response = self._raw_client.delete_run_tag(workflow_run_id, key, request_options=request_options)
+        return _response.data
+
+    def get_run_tag_history(
+        self,
+        workflow_run_id: str,
+        *,
+        limit: typing.Optional[int] = None,
+        since: typing.Optional[dt.datetime] = None,
+        key: typing.Optional[str] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> RunTagHistoryResponse:
+        """
+        Chronological tag-event log for a workflow run (newest first). Includes SET and DELETE events.
+
+        Parameters
+        ----------
+        workflow_run_id : str
+            Workflow run ID
+
+        limit : typing.Optional[int]
+            Max events to return
+
+        since : typing.Optional[dt.datetime]
+            Only return events at or after this timestamp
+
+        key : typing.Optional[str]
+            Filter to events for a single tag key
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        RunTagHistoryResponse
+            Successfully retrieved tag history
+
+        Examples
+        --------
+        import datetime
+
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.get_run_tag_history(
+            workflow_run_id="wr_123",
+            limit=1,
+            since=datetime.datetime.fromisoformat(
+                "2024-01-15 09:30:00+00:00",
+            ),
+            key="key",
+        )
+        """
+        _response = self._raw_client.get_run_tag_history(
+            workflow_run_id, limit=limit, since=since, key=key, request_options=request_options
+        )
+        return _response.data
+
+    def list_tag_keys(self, *, request_options: typing.Optional[RequestOptions] = None) -> typing.List[TagKey]:
+        """
+        List all tag keys registered for the organization with their descriptions.
+
+        Parameters
+        ----------
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        typing.List[TagKey]
+            Successfully retrieved tag keys
+
+        Examples
+        --------
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.list_tag_keys()
+        """
+        _response = self._raw_client.list_tag_keys(request_options=request_options)
+        return _response.data
+
+    def delete_tag_key(
+        self, key: str, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> TagKeyDeleteResponse:
+        """
+        Delete a tag key from the organization registry and remove that tag from every workflow that currently has it (cascade). Returns how many workflows the tag was removed from.
+
+        Parameters
+        ----------
+        key : str
+            Tag key to delete
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        TagKeyDeleteResponse
+            Successfully deleted tag key
+
+        Examples
+        --------
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.delete_tag_key(
+            key="env",
+        )
+        """
+        _response = self._raw_client.delete_tag_key(key, request_options=request_options)
+        return _response.data
+
+    def update_tag_key(
+        self,
+        key: str,
+        *,
+        description: typing.Optional[str] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> TagKey:
+        """
+        Update the description for a tag key.
+
+        Parameters
+        ----------
+        key : str
+            Tag key to update
+
+        description : typing.Optional[str]
+            Free-form description (max 500 chars). Pass null to clear.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        TagKey
+            Successfully updated tag key
+
+        Examples
+        --------
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.update_tag_key(
+            key="key",
+        )
+        """
+        _response = self._raw_client.update_tag_key(key, description=description, request_options=request_options)
+        return _response.data
+
+    def list_tag_values(
+        self, *, key: typing.Optional[str] = None, request_options: typing.Optional[RequestOptions] = None
+    ) -> typing.List[TagValue]:
+        """
+        List the palette color and current workflow usage count for each grouped tag (key, value) for the organization. The frontend joins these onto tags by (key, value); workflow_count is the number of non-deleted workflows carrying the label and powers the per-label usage and delete blast-radius warnings.
+
+        Parameters
+        ----------
+        key : typing.Optional[str]
+            Filter to values for a single tag key
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        typing.List[TagValue]
+            Successfully retrieved tag values
+
+        Examples
+        --------
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.list_tag_values(
+            key="key",
+        )
+        """
+        _response = self._raw_client.list_tag_values(key=key, request_options=request_options)
+        return _response.data
+
+    def delete_tag_value(
+        self, key: str, *, value: str, request_options: typing.Optional[RequestOptions] = None
+    ) -> TagValueDeleteResponse:
+        """
+        Soft-delete a grouped tag (key, value) and remove that label from every workflow carrying it (cascade). The value rides in the body so values containing '/' stay addressable. Returns how many workflows the label was removed from.
+
+        Parameters
+        ----------
+        key : str
+            Tag key (group)
+
+        value : str
+            Tag value (label) under the key to soft-delete.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        TagValueDeleteResponse
+            Successfully deleted tag value
+
+        Examples
+        --------
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.delete_tag_value(
+            key="env",
+            value="value",
+        )
+        """
+        _response = self._raw_client.delete_tag_value(key, value=value, request_options=request_options)
+        return _response.data
+
+    def update_tag_value(
+        self, key: str, *, value: str, color: str, request_options: typing.Optional[RequestOptions] = None
+    ) -> TagValue:
+        """
+        Recolor a grouped tag (key, value). The value is supplied in the body so values containing '/' stay addressable. The new color must be a palette name.
+
+        Parameters
+        ----------
+        key : str
+            Tag key (group)
+
+        value : str
+            Tag value (label) under the key to recolor.
+
+        color : str
+            Palette color name to assign to this (key, value).
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        TagValue
+            Successfully recolored tag value
+
+        Examples
+        --------
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.update_tag_value(
+            key="env",
+            value="value",
+            color="color",
+        )
+        """
+        _response = self._raw_client.update_tag_value(key, value=value, color=color, request_options=request_options)
+        return _response.data
+
+    def rename_tag_value(
+        self, key: str, *, value: str, new_value: str, request_options: typing.Optional[RequestOptions] = None
+    ) -> TagValueRenameResponse:
+        """
+        Rename a grouped tag (key, value) to (key, new_value). The cascade re-tags every workflow carrying the old label; the new label inherits the old color. Both values ride in the body so values containing '/' stay addressable. Rejects with 409 when the new value already exists for the key.
+
+        Parameters
+        ----------
+        key : str
+            Tag key (group)
+
+        value : str
+            Current tag value (label) under the key to rename.
+
+        new_value : str
+            New tag value (label) to rename it to.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        TagValueRenameResponse
+            Successfully renamed tag value
+
+        Examples
+        --------
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.rename_tag_value(
+            key="env",
+            value="value",
+            new_value="new_value",
+        )
+        """
+        _response = self._raw_client.rename_tag_value(
+            key, value=value, new_value=new_value, request_options=request_options
+        )
+        return _response.data
+
+    def batch_get_workflow_tags(
+        self,
+        *,
+        workflow_permanent_ids: typing.Optional[str] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> WorkflowTagsBatchResponse:
+        """
+        Batch fetch current tags for many workflows. Avoids N+1 on the workflows-list page.
+
+        Parameters
+        ----------
+        workflow_permanent_ids : typing.Optional[str]
+            Comma-separated workflow permanent IDs
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        WorkflowTagsBatchResponse
+            Successfully retrieved tags
+
+        Examples
+        --------
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.batch_get_workflow_tags(
+            workflow_permanent_ids="workflow_permanent_ids",
+        )
+        """
+        _response = self._raw_client.batch_get_workflow_tags(
+            workflow_permanent_ids=workflow_permanent_ids, request_options=request_options
+        )
+        return _response.data
+
+    def batch_get_workflow_tags_post(
+        self,
+        *,
+        workflow_permanent_ids: typing.Optional[typing.Sequence[str]] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> WorkflowTagsBatchResponse:
+        """
+        Batch fetch current tags for many workflows (POST variant for id lists exceeding URL length).
+
+        Parameters
+        ----------
+        workflow_permanent_ids : typing.Optional[typing.Sequence[str]]
+            Workflow permanent IDs to fetch tags for.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        WorkflowTagsBatchResponse
+            Successfully retrieved tags
+
+        Examples
+        --------
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.batch_get_workflow_tags_post()
+        """
+        _response = self._raw_client.batch_get_workflow_tags_post(
+            workflow_permanent_ids=workflow_permanent_ids, request_options=request_options
+        )
+        return _response.data
+
+    def batch_get_run_tags(
+        self, *, workflow_run_ids: typing.Optional[str] = None, request_options: typing.Optional[RequestOptions] = None
+    ) -> RunTagsBatchResponse:
+        """
+        Batch fetch current tags for many workflow runs. Avoids N+1 on run-list pages.
+
+        Parameters
+        ----------
+        workflow_run_ids : typing.Optional[str]
+            Comma-separated workflow run IDs
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        RunTagsBatchResponse
+            Successfully retrieved tags
+
+        Examples
+        --------
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.batch_get_run_tags(
+            workflow_run_ids="workflow_run_ids",
+        )
+        """
+        _response = self._raw_client.batch_get_run_tags(
+            workflow_run_ids=workflow_run_ids, request_options=request_options
+        )
+        return _response.data
+
+    def batch_get_run_tags_post(
+        self,
+        *,
+        workflow_run_ids: typing.Optional[typing.Sequence[str]] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> RunTagsBatchResponse:
+        """
+        Batch fetch current tags for many workflow runs (POST variant for id lists exceeding URL length).
+
+        Parameters
+        ----------
+        workflow_run_ids : typing.Optional[typing.Sequence[str]]
+            Workflow run IDs to fetch tags for.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        RunTagsBatchResponse
+            Successfully retrieved tags
+
+        Examples
+        --------
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.batch_get_run_tags_post()
+        """
+        _response = self._raw_client.batch_get_run_tags_post(
+            workflow_run_ids=workflow_run_ids, request_options=request_options
+        )
         return _response.data
 
     def get_run_artifacts(
@@ -814,7 +1678,7 @@ class Skyvern:
         *,
         request: typing.Optional[RetryRunWebhookRequest] = None,
         request_options: typing.Optional[RequestOptions] = None,
-    ) -> typing.Optional[typing.Any]:
+    ) -> RunWebhookReplayResponse:
         """
         Retry sending the webhook for a run
 
@@ -830,7 +1694,7 @@ class Skyvern:
 
         Returns
         -------
-        typing.Optional[typing.Any]
+        RunWebhookReplayResponse
             Successful Response
 
         Examples
@@ -881,69 +1745,62 @@ class Skyvern:
         _response = self._raw_client.get_run_timeline(run_id, request_options=request_options)
         return _response.data
 
-    def get_workflow_runs(
+    def get_version(self, *, request_options: typing.Optional[RequestOptions] = None) -> typing.Dict[str, str]:
+        """
+        Returns the current Skyvern server version (git SHA for official builds).
+
+        Parameters
+        ----------
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        typing.Dict[str, str]
+            Current server version
+
+        Examples
+        --------
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.get_version()
+        """
+        _response = self._raw_client.get_version(request_options=request_options)
+        return _response.data
+
+    def get_runs_v2(
         self,
         *,
         page: typing.Optional[int] = None,
         page_size: typing.Optional[int] = None,
-        status: typing.Optional[typing.Union[WorkflowRunStatus, typing.Sequence[WorkflowRunStatus]]] = None,
+        status: typing.Optional[typing.Union[RunStatus, typing.Sequence[RunStatus]]] = None,
         search_key: typing.Optional[str] = None,
-        error_code: typing.Optional[str] = None,
+        run_type: typing.Optional[typing.Union[RunType, typing.Sequence[RunType]]] = None,
         request_options: typing.Optional[RequestOptions] = None,
-    ) -> typing.List[WorkflowRun]:
+    ) -> typing.List[TaskRunListItem]:
         """
-        List workflow runs across all workflows for the current organization.
-
-        Results are paginated and can be filtered by **status**, **search_key**, and **error_code**. All filters are combined with **AND** logic — a run must match every supplied filter to be returned.
-
-        ### search_key
-
-        A case-insensitive substring search that matches against **any** of the following fields:
-
-        | Searched field | Description |
-        |---|---|
-        | `workflow_run_id` | The unique run identifier (e.g. `wr_123…`) |
-        | Parameter **key** | The `key` of any workflow parameter definition associated with the run |
-        | Parameter **description** | The `description` of any workflow parameter definition |
-        | Run parameter **value** | The actual value supplied for any parameter when the run was created |
-        | `extra_http_headers` | Extra HTTP headers attached to the run (searched as raw JSON text) |
-
-        Soft-deleted parameter definitions are excluded from key/description matching. A run is returned if **any** of the fields above contain the search term.
-
-        ### error_code
-
-        An **exact-match** filter against the `error_code` field inside each task's `errors` JSON array. A run matches if **any** of its tasks contains an error object with a matching `error_code` value. Error codes are user-defined strings set during workflow execution (e.g. `INVALID_CREDENTIALS`, `LOGIN_FAILED`, `CAPTCHA_DETECTED`).
-
-        ### Combining filters
-
-        All query parameters use AND logic:
-        - `?status=failed` — only failed runs
-        - `?status=failed&error_code=LOGIN_FAILED` — failed runs **and** have a LOGIN_FAILED error
-        - `?status=failed&error_code=LOGIN_FAILED&search_key=prod_credential` — all three conditions must match
-
         Parameters
         ----------
         page : typing.Optional[int]
-            Page number for pagination.
 
         page_size : typing.Optional[int]
-            Number of runs to return per page.
 
-        status : typing.Optional[typing.Union[WorkflowRunStatus, typing.Sequence[WorkflowRunStatus]]]
-            Filter by one or more run statuses.
+        status : typing.Optional[typing.Union[RunStatus, typing.Sequence[RunStatus]]]
 
         search_key : typing.Optional[str]
-            Case-insensitive substring search across: workflow run ID, parameter key, parameter description, run parameter value, and extra HTTP headers. A run is returned if any of these fields match. Soft-deleted parameter definitions are excluded from key/description matching.
+            Case-insensitive substring search (min 3 chars for trigram index).
 
-        error_code : typing.Optional[str]
-            Exact-match filter on the error_code field inside each task's errors JSON array. A run matches if any of its tasks contains an error with a matching error_code. Error codes are user-defined strings set during workflow execution.
+        run_type : typing.Optional[typing.Union[RunType, typing.Sequence[RunType]]]
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
 
         Returns
         -------
-        typing.List[WorkflowRun]
+        typing.List[TaskRunListItem]
             Successful Response
 
         Examples
@@ -953,115 +1810,27 @@ class Skyvern:
         client = Skyvern(
             api_key="YOUR_API_KEY",
         )
-        client.get_workflow_runs(
+        client.get_runs_v2(
             page=1,
             page_size=1,
             search_key="search_key",
-            error_code="error_code",
         )
         """
-        _response = self._raw_client.get_workflow_runs(
+        _response = self._raw_client.get_runs_v2(
             page=page,
             page_size=page_size,
             status=status,
             search_key=search_key,
-            error_code=error_code,
+            run_type=run_type,
             request_options=request_options,
         )
         return _response.data
 
-    def get_workflow(
-        self,
-        workflow_permanent_id: str,
-        *,
-        version: typing.Optional[int] = None,
-        template: typing.Optional[bool] = None,
-        request_options: typing.Optional[RequestOptions] = None,
-    ) -> Workflow:
+    def upload_file(self, *, file: str, request_options: typing.Optional[RequestOptions] = None) -> UploadFileResponse:
         """
         Parameters
         ----------
-        workflow_permanent_id : str
-
-        version : typing.Optional[int]
-
-        template : typing.Optional[bool]
-
-        request_options : typing.Optional[RequestOptions]
-            Request-specific configuration.
-
-        Returns
-        -------
-        Workflow
-            Successful Response
-
-        Examples
-        --------
-        from skyvern import Skyvern
-
-        client = Skyvern(
-            api_key="YOUR_API_KEY",
-        )
-        client.get_workflow(
-            workflow_permanent_id="workflow_permanent_id",
-            version=1,
-            template=True,
-        )
-        """
-        _response = self._raw_client.get_workflow(
-            workflow_permanent_id, version=version, template=template, request_options=request_options
-        )
-        return _response.data
-
-    def get_workflow_versions(
-        self,
-        workflow_permanent_id: str,
-        *,
-        template: typing.Optional[bool] = None,
-        request_options: typing.Optional[RequestOptions] = None,
-    ) -> typing.List[Workflow]:
-        """
-        Get all versions of a workflow by its permanent ID.
-
-        Parameters
-        ----------
-        workflow_permanent_id : str
-
-        template : typing.Optional[bool]
-
-        request_options : typing.Optional[RequestOptions]
-            Request-specific configuration.
-
-        Returns
-        -------
-        typing.List[Workflow]
-            Successful Response
-
-        Examples
-        --------
-        from skyvern import Skyvern
-
-        client = Skyvern(
-            api_key="YOUR_API_KEY",
-        )
-        client.get_workflow_versions(
-            workflow_permanent_id="workflow_permanent_id",
-            template=True,
-        )
-        """
-        _response = self._raw_client.get_workflow_versions(
-            workflow_permanent_id, template=template, request_options=request_options
-        )
-        return _response.data
-
-    def upload_file(
-        self, *, file: core.File, request_options: typing.Optional[RequestOptions] = None
-    ) -> UploadFileResponse:
-        """
-        Parameters
-        ----------
-        file : core.File
-            See core.File for more documentation
+        file : str
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -1078,21 +1847,40 @@ class Skyvern:
         client = Skyvern(
             api_key="YOUR_API_KEY",
         )
-        client.upload_file()
+        client.upload_file(
+            file="file",
+        )
         """
         _response = self._raw_client.upload_file(file=file, request_options=request_options)
         return _response.data
 
     def list_browser_profiles(
-        self, *, include_deleted: typing.Optional[bool] = None, request_options: typing.Optional[RequestOptions] = None
+        self,
+        *,
+        page: typing.Optional[int] = None,
+        page_size: typing.Optional[int] = None,
+        include_deleted: typing.Optional[bool] = None,
+        search_key: typing.Optional[str] = None,
+        managed: typing.Optional[bool] = None,
+        request_options: typing.Optional[RequestOptions] = None,
     ) -> typing.List[BrowserProfile]:
         """
         Get all browser profiles for the organization
 
         Parameters
         ----------
+        page : typing.Optional[int]
+
+        page_size : typing.Optional[int]
+
         include_deleted : typing.Optional[bool]
             Include deleted browser profiles
+
+        search_key : typing.Optional[str]
+            Case-insensitive substring search across: browser profile name and description. A profile is returned if either field matches.
+
+        managed : typing.Optional[bool]
+            Omit to return all profiles; false returns only user-created profiles; true returns only auto-managed profiles.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -1110,11 +1898,20 @@ class Skyvern:
             api_key="YOUR_API_KEY",
         )
         client.list_browser_profiles(
+            page=1,
+            page_size=1,
             include_deleted=True,
+            search_key="search_key",
+            managed=True,
         )
         """
         _response = self._raw_client.list_browser_profiles(
-            include_deleted=include_deleted, request_options=request_options
+            page=page,
+            page_size=page_size,
+            include_deleted=include_deleted,
+            search_key=search_key,
+            managed=managed,
+            request_options=request_options,
         )
         return _response.data
 
@@ -1125,10 +1922,12 @@ class Skyvern:
         description: typing.Optional[str] = OMIT,
         browser_session_id: typing.Optional[str] = OMIT,
         workflow_run_id: typing.Optional[str] = OMIT,
+        proxy_location: typing.Optional[CreateBrowserProfileRequestProxyLocation] = OMIT,
+        proxy_session_id: typing.Optional[str] = OMIT,
         request_options: typing.Optional[RequestOptions] = None,
     ) -> BrowserProfile:
         """
-        Create a browser profile from a persistent browser session or workflow run.
+        Create a blank browser profile, or create one from a persistent browser session or workflow run.
 
         Parameters
         ----------
@@ -1139,10 +1938,16 @@ class Skyvern:
             Optional profile description
 
         browser_session_id : typing.Optional[str]
-            Persistent browser session to convert into a profile
+            Persistent browser session to convert into a profile. Omit for a blank profile.
 
         workflow_run_id : typing.Optional[str]
-            Workflow run whose persisted session should be captured
+            Workflow run whose persisted session should be captured. Omit for a blank profile.
+
+        proxy_location : typing.Optional[CreateBrowserProfileRequestProxyLocation]
+            Optional proxy location for this profile's pinned proxy identity.
+
+        proxy_session_id : typing.Optional[str]
+            Explicit sticky-session id for this profile's pinned proxy identity.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -1168,6 +1973,8 @@ class Skyvern:
             description=description,
             browser_session_id=browser_session_id,
             workflow_run_id=workflow_run_id,
+            proxy_location=proxy_location,
+            proxy_session_id=proxy_session_id,
             request_options=request_options,
         )
         return _response.data
@@ -1237,6 +2044,70 @@ class Skyvern:
         _response = self._raw_client.delete_browser_profile(profile_id, request_options=request_options)
         return _response.data
 
+    def update_browser_profile(
+        self,
+        profile_id: str,
+        *,
+        name: typing.Optional[str] = OMIT,
+        description: typing.Optional[str] = OMIT,
+        proxy_location: typing.Optional[UpdateBrowserProfileRequestProxyLocation] = OMIT,
+        proxy_session_id: typing.Optional[str] = OMIT,
+        rotate_proxy_session_id: typing.Optional[bool] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> BrowserProfile:
+        """
+        Update a browser profile's name and/or description
+
+        Parameters
+        ----------
+        profile_id : str
+            The ID of the browser profile to update. browser_profile_id starts with `bp_`
+
+        name : typing.Optional[str]
+            New name for the browser profile
+
+        description : typing.Optional[str]
+            New description for the browser profile
+
+        proxy_location : typing.Optional[UpdateBrowserProfileRequestProxyLocation]
+            Optional proxy location for this profile's pinned proxy identity.
+
+        proxy_session_id : typing.Optional[str]
+            Opaque Skyvern-managed proxy sticky-session id.
+
+        rotate_proxy_session_id : typing.Optional[bool]
+            Rotate the Skyvern-managed proxy sticky-session id for this profile.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        BrowserProfile
+            Successfully updated browser profile
+
+        Examples
+        --------
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.update_browser_profile(
+            profile_id="bp_123456",
+        )
+        """
+        _response = self._raw_client.update_browser_profile(
+            profile_id,
+            name=name,
+            description=description,
+            proxy_location=proxy_location,
+            proxy_session_id=proxy_session_id,
+            rotate_proxy_session_id=rotate_proxy_session_id,
+            request_options=request_options,
+        )
+        return _response.data
+
     def get_browser_sessions(
         self, *, request_options: typing.Optional[RequestOptions] = None
     ) -> typing.List[BrowserSessionResponse]:
@@ -1268,10 +2139,14 @@ class Skyvern:
     def create_browser_session(
         self,
         *,
+        url: typing.Optional[str] = OMIT,
         timeout: typing.Optional[int] = OMIT,
-        proxy_location: typing.Optional[ProxyLocation] = OMIT,
+        proxy_location: typing.Optional[CreateBrowserSessionRequestProxyLocation] = OMIT,
+        proxy_session_id: typing.Optional[str] = OMIT,
         extensions: typing.Optional[typing.Sequence[Extensions]] = OMIT,
         browser_type: typing.Optional[PersistentBrowserType] = OMIT,
+        browser_profile_id: typing.Optional[str] = OMIT,
+        generate_browser_profile: typing.Optional[bool] = OMIT,
         request_options: typing.Optional[RequestOptions] = None,
     ) -> BrowserSessionResponse:
         """
@@ -1279,10 +2154,13 @@ class Skyvern:
 
         Parameters
         ----------
-        timeout : typing.Optional[int]
-            Timeout in minutes for the session. Timeout is applied after the session is started. Must be between 5 and 1440. Defaults to 60.
+        url : typing.Optional[str]
+            Optional URL to open when the standalone browser session starts.
 
-        proxy_location : typing.Optional[ProxyLocation]
+        timeout : typing.Optional[int]
+            Timeout in minutes for the session. Timeout is applied after the session is started. Must be between 5 and 240. Defaults to 60.
+
+        proxy_location : typing.Optional[CreateBrowserSessionRequestProxyLocation]
 
             Geographic Proxy location to route the browser traffic through. This is only available in Skyvern Cloud.
 
@@ -1297,9 +2175,17 @@ class Skyvern:
             - RESIDENTIAL_DE: Germany
             - RESIDENTIAL_NZ: New Zealand
             - RESIDENTIAL_PH: Philippines
+            - RESIDENTIAL_KR: South Korea
+            - RESIDENTIAL_SA: Saudi Arabia
             - RESIDENTIAL_ZA: South Africa
             - RESIDENTIAL_AR: Argentina
             - RESIDENTIAL_AU: Australia
+            - RESIDENTIAL_BR: Brazil
+            - RESIDENTIAL_TR: Turkey
+            - RESIDENTIAL_CA: Canada
+            - RESIDENTIAL_MX: Mexico
+            - RESIDENTIAL_IT: Italy
+            - RESIDENTIAL_NL: Netherlands
             - RESIDENTIAL_ISP: ISP proxy
             - US-CA: California (deprecated, routes through RESIDENTIAL_ISP)
             - US-NY: New York (deprecated, routes through RESIDENTIAL_ISP)
@@ -1308,11 +2194,23 @@ class Skyvern:
             - US-WA: Washington (deprecated, routes through RESIDENTIAL_ISP)
             - NONE: No proxy
 
+            For self-hosted deployments, you can pass a custom proxy URL as a dict: {"url": "http://user:password@proxy.example.com:8080"}. This routes the browser through your own proxy server and takes precedence over any globally configured proxy pool.
+             Can also be a GeoTarget object for granular city/state targeting: {"country": "US", "subdivision": "CA", "city": "San Francisco"}, or a custom proxy URL dict for self-hosted deployments: {"url": "http://user:password@proxy.example.com:8080"}
+
+        proxy_session_id : typing.Optional[str]
+            Opaque Skyvern-managed proxy sticky-session id for pinned Residential ISP sessions.
+
         extensions : typing.Optional[typing.Sequence[Extensions]]
             A list of extensions to install in the browser session.
 
         browser_type : typing.Optional[PersistentBrowserType]
             The type of browser to use for the session.
+
+        browser_profile_id : typing.Optional[str]
+            ID of a browser profile to load into this session (restores cookies, localStorage, etc.). browser_profile_id starts with `bp_`.
+
+        generate_browser_profile : typing.Optional[bool]
+            When true, the session's browser profile (cookies, localStorage, etc.) is saved to storage when the session ends so it can be turned into a reusable browser profile. Defaults to false to avoid storing profiles for sessions that never need them. Sessions started with a browser_profile_id always persist their profile regardless of this flag.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -1332,10 +2230,14 @@ class Skyvern:
         client.create_browser_session()
         """
         _response = self._raw_client.create_browser_session(
+            url=url,
             timeout=timeout,
             proxy_location=proxy_location,
+            proxy_session_id=proxy_session_id,
             extensions=extensions,
             browser_type=browser_type,
+            browser_profile_id=browser_profile_id,
+            generate_browser_profile=generate_browser_profile,
             request_options=request_options,
         )
         return _response.data
@@ -1373,6 +2275,49 @@ class Skyvern:
         _response = self._raw_client.close_browser_session(browser_session_id, request_options=request_options)
         return _response.data
 
+    def extend_browser_session(
+        self,
+        browser_session_id: str,
+        *,
+        additional_minutes: int,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> BrowserSessionResponse:
+        """
+        Extend a live browser session by a number of minutes. Sessions are created with a timeout of at most 240 minutes and can be extended, one or more times, up to a total lifetime of 360 minutes (6 hours). The minutes are added to the session's current deadline. A request for more than the remaining headroom is granted the remainder, and the response carries a warning. The response's `timeout` is the session's new total budget in minutes, counted from when the session started.
+
+        Parameters
+        ----------
+        browser_session_id : str
+            The ID of the browser session. browser_session_id starts with `pbs_`
+
+        additional_minutes : int
+            Minutes to add to the session's current deadline. A session can be extended, one or more times, up to a total lifetime of 360 minutes (6 hours) counted from when it started; a request for more than the remaining headroom is granted the remainder and the response carries a warning.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        BrowserSessionResponse
+            Successfully extended browser session
+
+        Examples
+        --------
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.extend_browser_session(
+            browser_session_id="pbs_123456",
+            additional_minutes=1,
+        )
+        """
+        _response = self._raw_client.extend_browser_session(
+            browser_session_id, additional_minutes=additional_minutes, request_options=request_options
+        )
+        return _response.data
+
     def get_browser_session(
         self, browser_session_id: str, *, request_options: typing.Optional[RequestOptions] = None
     ) -> BrowserSessionResponse:
@@ -1406,6 +2351,49 @@ class Skyvern:
         _response = self._raw_client.get_browser_session(browser_session_id, request_options=request_options)
         return _response.data
 
+    def update_browser_session(
+        self,
+        browser_session_id: str,
+        *,
+        generate_browser_profile: bool,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> BrowserSessionResponse:
+        """
+        Update a live browser session. Currently supports toggling generate_browser_profile, which is read when the session ends to decide whether to save its browser profile. A session hosted by an external browser provider fixes it at creation and returns 409.
+
+        Parameters
+        ----------
+        browser_session_id : str
+            The ID of the browser session. browser_session_id starts with `pbs_`
+
+        generate_browser_profile : bool
+            Enable or disable saving this session's browser profile when it ends. Can be toggled while the session is still alive, except on a session hosted by an external browser provider, where it is fixed when the session is created (409); the value is read at session teardown.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        BrowserSessionResponse
+            Successfully updated browser session
+
+        Examples
+        --------
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.update_browser_session(
+            browser_session_id="pbs_123456",
+            generate_browser_profile=True,
+        )
+        """
+        _response = self._raw_client.update_browser_session(
+            browser_session_id, generate_browser_profile=generate_browser_profile, request_options=request_options
+        )
+        return _response.data
+
     def send_totp_code(
         self,
         *,
@@ -1414,6 +2402,7 @@ class Skyvern:
         task_id: typing.Optional[str] = OMIT,
         workflow_id: typing.Optional[str] = OMIT,
         workflow_run_id: typing.Optional[str] = OMIT,
+        otp_request_id: typing.Optional[str] = OMIT,
         source: typing.Optional[str] = OMIT,
         expired_at: typing.Optional[dt.datetime] = OMIT,
         type: typing.Optional[OtpType] = OMIT,
@@ -1439,6 +2428,9 @@ class Skyvern:
         workflow_run_id : typing.Optional[str]
             The workflow run id that the TOTP code is for. It can be the workflow run id of the workflow run that the TOTP code is for.
 
+        otp_request_id : typing.Optional[str]
+            Explicit request marker for strict run-bound OTP delivery. When present, the guarded delivery endpoint is used.
+
         source : typing.Optional[str]
             An optional field. The source of the TOTP code. e.g. email, sms, etc.
 
@@ -1446,7 +2438,7 @@ class Skyvern:
             The timestamp when the TOTP code expires
 
         type : typing.Optional[OtpType]
-            Optional. If provided, forces extraction of this specific OTP type (totp or magic_link). Use this when the content contains multiple OTP types and you want to specify which one to extract.
+            Deprecated compatibility field. Skyvern auto-detects the OTP type from content, so this value does not constrain extraction.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -1474,6 +2466,7 @@ class Skyvern:
             task_id=task_id,
             workflow_id=workflow_id,
             workflow_run_id=workflow_run_id,
+            otp_request_id=otp_request_id,
             source=source,
             expired_at=expired_at,
             type=type,
@@ -1486,6 +2479,9 @@ class Skyvern:
         *,
         page: typing.Optional[int] = None,
         page_size: typing.Optional[int] = None,
+        vault_type: typing.Optional[CredentialVaultType] = None,
+        credential_type: typing.Optional[SkyvernForgeSdkSchemasCredentialsCredentialType] = None,
+        search: typing.Optional[str] = None,
         request_options: typing.Optional[RequestOptions] = None,
     ) -> typing.List[CredentialResponse]:
         """
@@ -1498,6 +2494,15 @@ class Skyvern:
 
         page_size : typing.Optional[int]
             Number of items per page
+
+        vault_type : typing.Optional[CredentialVaultType]
+            Filter credentials by vault type (e.g. 'skyvern', 'custom', 'bitwarden', 'azure_vault')
+
+        credential_type : typing.Optional[SkyvernForgeSdkSchemasCredentialsCredentialType]
+            Filter credentials by type (e.g. 'password', 'credit_card', 'secret')
+
+        search : typing.Optional[str]
+            Case-insensitive search across credential name, username, secret label, and card details
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -1517,9 +2522,19 @@ class Skyvern:
         client.get_credentials(
             page=1,
             page_size=10,
+            vault_type="skyvern",
+            credential_type="password",
+            search="search",
         )
         """
-        _response = self._raw_client.get_credentials(page=page, page_size=page_size, request_options=request_options)
+        _response = self._raw_client.get_credentials(
+            page=page,
+            page_size=page_size,
+            vault_type=vault_type,
+            credential_type=credential_type,
+            search=search,
+            request_options=request_options,
+        )
         return _response.data
 
     def create_credential(
@@ -1528,6 +2543,11 @@ class Skyvern:
         name: str,
         credential_type: SkyvernForgeSdkSchemasCredentialsCredentialType,
         credential: CreateCredentialRequestCredential,
+        vault_type: typing.Optional[CredentialVaultType] = OMIT,
+        proxy_location: typing.Optional[CreateCredentialRequestProxyLocation] = OMIT,
+        proxy_session_id: typing.Optional[str] = OMIT,
+        rotate_proxy_session_id: typing.Optional[bool] = OMIT,
+        tested_url: typing.Optional[str] = OMIT,
         request_options: typing.Optional[RequestOptions] = None,
     ) -> CredentialResponse:
         """
@@ -1543,6 +2563,21 @@ class Skyvern:
 
         credential : CreateCredentialRequestCredential
             The credential data to store
+
+        vault_type : typing.Optional[CredentialVaultType]
+            Which vault to store this credential in. If omitted, uses the instance default. Use this to mix Skyvern-hosted and custom credentials within the same organization.
+
+        proxy_location : typing.Optional[CreateCredentialRequestProxyLocation]
+            Optional proxy location for this credential's pinned proxy identity.
+
+        proxy_session_id : typing.Optional[str]
+            Optional advanced reuse key for this credential's pinned proxy identity.
+
+        rotate_proxy_session_id : typing.Optional[bool]
+            Rotate the Skyvern-managed proxy sticky-session id when updating this credential.
+
+        tested_url : typing.Optional[str]
+            Login page URL used during the credential test
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -1560,17 +2595,24 @@ class Skyvern:
             api_key="YOUR_API_KEY",
         )
         client.create_credential(
-            name="My Credential",
+            name="Amazon Login",
             credential_type="password",
             credential=NonEmptyPasswordCredential(
                 password="securepassword123",
                 username="user@example.com",
-                totp="JBSWY3DPEHPK3PXP",
             ),
         )
         """
         _response = self._raw_client.create_credential(
-            name=name, credential_type=credential_type, credential=credential, request_options=request_options
+            name=name,
+            credential_type=credential_type,
+            credential=credential,
+            vault_type=vault_type,
+            proxy_location=proxy_location,
+            proxy_session_id=proxy_session_id,
+            rotate_proxy_session_id=rotate_proxy_session_id,
+            tested_url=tested_url,
+            request_options=request_options,
         )
         return _response.data
 
@@ -1581,6 +2623,11 @@ class Skyvern:
         name: str,
         credential_type: SkyvernForgeSdkSchemasCredentialsCredentialType,
         credential: CreateCredentialRequestCredential,
+        vault_type: typing.Optional[CredentialVaultType] = OMIT,
+        proxy_location: typing.Optional[CreateCredentialRequestProxyLocation] = OMIT,
+        proxy_session_id: typing.Optional[str] = OMIT,
+        rotate_proxy_session_id: typing.Optional[bool] = OMIT,
+        tested_url: typing.Optional[str] = OMIT,
         request_options: typing.Optional[RequestOptions] = None,
     ) -> CredentialResponse:
         """
@@ -1600,6 +2647,21 @@ class Skyvern:
         credential : CreateCredentialRequestCredential
             The credential data to store
 
+        vault_type : typing.Optional[CredentialVaultType]
+            Which vault to store this credential in. If omitted, uses the instance default. Use this to mix Skyvern-hosted and custom credentials within the same organization.
+
+        proxy_location : typing.Optional[CreateCredentialRequestProxyLocation]
+            Optional proxy location for this credential's pinned proxy identity.
+
+        proxy_session_id : typing.Optional[str]
+            Optional advanced reuse key for this credential's pinned proxy identity.
+
+        rotate_proxy_session_id : typing.Optional[bool]
+            Rotate the Skyvern-managed proxy sticky-session id when updating this credential.
+
+        tested_url : typing.Optional[str]
+            Login page URL used during the credential test
+
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
 
@@ -1617,10 +2679,10 @@ class Skyvern:
         )
         client.update_credential(
             credential_id="cred_1234567890",
-            name="My Credential",
+            name="Amazon Login",
             credential_type="password",
             credential=NonEmptyPasswordCredential(
-                password="newpassword123",
+                password="securepassword123",
                 username="user@example.com",
             ),
         )
@@ -1630,6 +2692,11 @@ class Skyvern:
             name=name,
             credential_type=credential_type,
             credential=credential,
+            vault_type=vault_type,
+            proxy_location=proxy_location,
+            proxy_session_id=proxy_session_id,
+            rotate_proxy_session_id=rotate_proxy_session_id,
+            tested_url=tested_url,
             request_options=request_options,
         )
         return _response.data
@@ -1697,10 +2764,146 @@ class Skyvern:
         _response = self._raw_client.get_credential(credential_id, request_options=request_options)
         return _response.data
 
+    def list_custom_llms(self, *, request_options: typing.Optional[RequestOptions] = None) -> CustomLlmListResponse:
+        """
+        List the custom LLM configurations available to the current organization.
+
+        Parameters
+        ----------
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        CustomLlmListResponse
+            Successful Response
+
+        Examples
+        --------
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.list_custom_llms()
+        """
+        _response = self._raw_client.list_custom_llms(request_options=request_options)
+        return _response.data
+
+    def create_custom_llm(
+        self, *, config: CustomLlmConfig, request_options: typing.Optional[RequestOptions] = None
+    ) -> CustomLlmResponse:
+        """
+        Create a custom LLM configuration for the current organization.
+
+        Parameters
+        ----------
+        config : CustomLlmConfig
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        CustomLlmResponse
+            Successful Response
+
+        Examples
+        --------
+        from skyvern import CustomLlmConfig, Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.create_custom_llm(
+            config=CustomLlmConfig(
+                display_name="display_name",
+                provider="openai_compatible",
+                model_name="model_name",
+            ),
+        )
+        """
+        _response = self._raw_client.create_custom_llm(config=config, request_options=request_options)
+        return _response.data
+
+    def update_custom_llm(
+        self, custom_llm_id: str, *, config: CustomLlmConfig, request_options: typing.Optional[RequestOptions] = None
+    ) -> CustomLlmResponse:
+        """
+        Update a custom LLM configuration for the current organization.
+
+        Parameters
+        ----------
+        custom_llm_id : str
+            The custom LLM id.
+
+        config : CustomLlmConfig
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        CustomLlmResponse
+            Successful Response
+
+        Examples
+        --------
+        from skyvern import CustomLlmConfig, Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.update_custom_llm(
+            custom_llm_id="custom_llm_id",
+            config=CustomLlmConfig(
+                display_name="display_name",
+                provider="openai_compatible",
+                model_name="model_name",
+            ),
+        )
+        """
+        _response = self._raw_client.update_custom_llm(custom_llm_id, config=config, request_options=request_options)
+        return _response.data
+
+    def delete_custom_llm(
+        self, custom_llm_id: str, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> ClearOrganizationAuthTokenResponse:
+        """
+        Delete a custom LLM configuration for the current organization.
+
+        Parameters
+        ----------
+        custom_llm_id : str
+            The custom LLM id.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        ClearOrganizationAuthTokenResponse
+            Successful Response
+
+        Examples
+        --------
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.delete_custom_llm(
+            custom_llm_id="custom_llm_id",
+        )
+        """
+        _response = self._raw_client.delete_custom_llm(custom_llm_id, request_options=request_options)
+        return _response.data
+
     def login(
         self,
         *,
-        credential_type: SkyvernSchemasRunBlocksCredentialType,
+        credential_type: SkyvernSchemasCredentialTypeCredentialType,
+        user_agent: typing.Optional[str] = None,
         url: typing.Optional[str] = OMIT,
         webhook_url: typing.Optional[str] = OMIT,
         proxy_location: typing.Optional[ProxyLocation] = OMIT,
@@ -1710,6 +2913,7 @@ class Skyvern:
         browser_profile_id: typing.Optional[str] = OMIT,
         browser_address: typing.Optional[str] = OMIT,
         extra_http_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
+        cdp_connect_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
         max_screenshot_scrolling_times: typing.Optional[int] = OMIT,
         prompt: typing.Optional[str] = OMIT,
         credential_id: typing.Optional[str] = OMIT,
@@ -1728,8 +2932,10 @@ class Skyvern:
 
         Parameters
         ----------
-        credential_type : SkyvernSchemasRunBlocksCredentialType
+        credential_type : SkyvernSchemasCredentialTypeCredentialType
             Where to get the credential from
+
+        user_agent : typing.Optional[str]
 
         url : typing.Optional[str]
             Website URL
@@ -1757,6 +2963,9 @@ class Skyvern:
 
         extra_http_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
             Additional HTTP headers to include in requests
+
+        cdp_connect_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
+            HTTP headers attached ONLY to the CDP WebSocket handshake when connecting to a remote browser via browser_address. Never forwarded to target websites.
 
         max_screenshot_scrolling_times : typing.Optional[int]
             Maximum number of times to scroll for screenshots
@@ -1807,11 +3016,13 @@ class Skyvern:
             api_key="YOUR_API_KEY",
         )
         client.login(
+            user_agent="x-user-agent",
             credential_type="skyvern",
         )
         """
         _response = self._raw_client.login(
             credential_type=credential_type,
+            user_agent=user_agent,
             url=url,
             webhook_url=webhook_url,
             proxy_location=proxy_location,
@@ -1821,6 +3032,7 @@ class Skyvern:
             browser_profile_id=browser_profile_id,
             browser_address=browser_address,
             extra_http_headers=extra_http_headers,
+            cdp_connect_headers=cdp_connect_headers,
             max_screenshot_scrolling_times=max_screenshot_scrolling_times,
             prompt=prompt,
             credential_id=credential_id,
@@ -1840,6 +3052,7 @@ class Skyvern:
         self,
         *,
         navigation_goal: str,
+        user_agent: typing.Optional[str] = None,
         url: typing.Optional[str] = OMIT,
         webhook_url: typing.Optional[str] = OMIT,
         proxy_location: typing.Optional[ProxyLocation] = OMIT,
@@ -1849,6 +3062,7 @@ class Skyvern:
         browser_profile_id: typing.Optional[str] = OMIT,
         browser_address: typing.Optional[str] = OMIT,
         extra_http_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
+        cdp_connect_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
         max_screenshot_scrolling_times: typing.Optional[int] = OMIT,
         download_suffix: typing.Optional[str] = OMIT,
         download_timeout: typing.Optional[float] = OMIT,
@@ -1862,6 +3076,8 @@ class Skyvern:
         ----------
         navigation_goal : str
             Instructions for navigating to and downloading the file
+
+        user_agent : typing.Optional[str]
 
         url : typing.Optional[str]
             Website URL
@@ -1889,6 +3105,9 @@ class Skyvern:
 
         extra_http_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
             Additional HTTP headers to include in requests
+
+        cdp_connect_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
+            HTTP headers attached ONLY to the CDP WebSocket handshake when connecting to a remote browser via browser_address. Never forwarded to target websites.
 
         max_screenshot_scrolling_times : typing.Optional[int]
             Maximum number of times to scroll for screenshots
@@ -1918,11 +3137,13 @@ class Skyvern:
             api_key="YOUR_API_KEY",
         )
         client.download_files(
+            user_agent="x-user-agent",
             navigation_goal="navigation_goal",
         )
         """
         _response = self._raw_client.download_files(
             navigation_goal=navigation_goal,
+            user_agent=user_agent,
             url=url,
             webhook_url=webhook_url,
             proxy_location=proxy_location,
@@ -1932,6 +3153,7 @@ class Skyvern:
             browser_profile_id=browser_profile_id,
             browser_address=browser_address,
             extra_http_headers=extra_http_headers,
+            cdp_connect_headers=cdp_connect_headers,
             max_screenshot_scrolling_times=max_screenshot_scrolling_times,
             download_suffix=download_suffix,
             download_timeout=download_timeout,
@@ -2102,39 +3324,6 @@ class Skyvern:
         _response = self._raw_client.deploy_script(script_id, files=files, request_options=request_options)
         return _response.data
 
-    def clear_workflow_cache(
-        self, workflow_permanent_id: str, *, request_options: typing.Optional[RequestOptions] = None
-    ) -> ClearCacheResponse:
-        """
-        Clear all cached scripts for a specific workflow. This will trigger script regeneration on subsequent runs.
-
-        Parameters
-        ----------
-        workflow_permanent_id : str
-            The workflow permanent ID to clear cache for
-
-        request_options : typing.Optional[RequestOptions]
-            Request-specific configuration.
-
-        Returns
-        -------
-        ClearCacheResponse
-            Successful Response
-
-        Examples
-        --------
-        from skyvern import Skyvern
-
-        client = Skyvern(
-            api_key="YOUR_API_KEY",
-        )
-        client.clear_workflow_cache(
-            workflow_permanent_id="wpid_abc123",
-        )
-        """
-        _response = self._raw_client.clear_workflow_cache(workflow_permanent_id, request_options=request_options)
-        return _response.data
-
     def run_sdk_action(
         self,
         *,
@@ -2195,28 +3384,354 @@ class Skyvern:
         )
         return _response.data
 
-    def create_checkout_session_api_v1billing_checkout_post(
-        self, *, tier: PlanTier, request_options: typing.Optional[RequestOptions] = None
-    ) -> CheckoutSessionResponse:
+    def update_workflow_folder(
+        self,
+        workflow_permanent_id: str,
+        *,
+        folder_id: typing.Optional[str] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> Workflow:
         """
-        Create a Stripe Checkout Session for subscribing to a tier.
-
-        Frontend should redirect the user to the returned URL.
-        After successful checkout, Stripe will send a webhook that we handle
-        to store the subscription and initialize billing state.
-
-        Returns 400 if org already has an active subscription (use portal instead).
+        Update a workflow's folder assignment for the latest version
 
         Parameters
         ----------
-        tier : PlanTier
+        workflow_permanent_id : str
+            Workflow permanent ID
+
+        folder_id : typing.Optional[str]
+            Folder ID to assign workflow to. Set to null to remove from folder.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
 
         Returns
         -------
-        CheckoutSessionResponse
+        Workflow
+            Successfully updated workflow folder
+
+        Examples
+        --------
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.update_workflow_folder(
+            workflow_permanent_id="wpid_123",
+        )
+        """
+        _response = self._raw_client.update_workflow_folder(
+            workflow_permanent_id, folder_id=folder_id, request_options=request_options
+        )
+        return _response.data
+
+    def get_workflow_tags(
+        self, workflow_permanent_id: str, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> TagsResponse:
+        """
+        Get the current tag state for a workflow.
+
+        Parameters
+        ----------
+        workflow_permanent_id : str
+            Workflow permanent ID
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        TagsResponse
+            Successfully retrieved tags
+
+        Examples
+        --------
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.get_workflow_tags(
+            workflow_permanent_id="wpid_123",
+        )
+        """
+        _response = self._raw_client.get_workflow_tags(workflow_permanent_id, request_options=request_options)
+        return _response.data
+
+    def apply_workflow_tags(
+        self,
+        workflow_permanent_id: str,
+        *,
+        tags: typing.Optional[typing.Sequence[TagInput]] = OMIT,
+        tags_to_delete: typing.Optional[typing.Sequence[TagDeleteInput]] = OMIT,
+        colors: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> TagsResponse:
+        """
+        Atomically apply tag changes to a workflow. Sets and deletes happen in one transaction; same-key collisions resolve set-wins.
+
+        Parameters
+        ----------
+        workflow_permanent_id : str
+            Workflow permanent ID
+
+        tags : typing.Optional[typing.Sequence[TagInput]]
+            Tags to set (overwrite). List of {key?, value} objects.
+
+        tags_to_delete : typing.Optional[typing.Sequence[TagDeleteInput]]
+            Tags to soft-delete. List of {key?, value?} targets.
+
+        colors : typing.Optional[typing.Dict[str, typing.Optional[str]]]
+            Optional map of grouped tag key to palette color name for the value being set. Keys absent from this map keep their existing color or receive a random palette color.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        TagsResponse
+            Successfully applied tag changes
+
+        Examples
+        --------
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.apply_workflow_tags(
+            workflow_permanent_id="wpid_123",
+        )
+        """
+        _response = self._raw_client.apply_workflow_tags(
+            workflow_permanent_id,
+            tags=tags,
+            tags_to_delete=tags_to_delete,
+            colors=colors,
+            request_options=request_options,
+        )
+        return _response.data
+
+    def delete_workflow_tag(
+        self, workflow_permanent_id: str, key: str, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> TagsResponse:
+        """
+        Soft-delete a single tag from a workflow. Writes a DELETE event row.
+
+        Parameters
+        ----------
+        workflow_permanent_id : str
+            Workflow permanent ID
+
+        key : str
+            Tag key to delete
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        TagsResponse
+            Successfully deleted tag (or no-op if absent)
+
+        Examples
+        --------
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.delete_workflow_tag(
+            workflow_permanent_id="wpid_123",
+            key="env",
+        )
+        """
+        _response = self._raw_client.delete_workflow_tag(workflow_permanent_id, key, request_options=request_options)
+        return _response.data
+
+    def get_workflow_tag_history(
+        self,
+        workflow_permanent_id: str,
+        *,
+        limit: typing.Optional[int] = None,
+        since: typing.Optional[dt.datetime] = None,
+        key: typing.Optional[str] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> TagHistoryResponse:
+        """
+        Chronological tag-event log for a workflow (newest first). Includes SET and DELETE events.
+
+        Parameters
+        ----------
+        workflow_permanent_id : str
+            Workflow permanent ID
+
+        limit : typing.Optional[int]
+            Max events to return
+
+        since : typing.Optional[dt.datetime]
+            Only return events at or after this timestamp
+
+        key : typing.Optional[str]
+            Filter to events for a single tag key
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        TagHistoryResponse
+            Successfully retrieved tag history
+
+        Examples
+        --------
+        import datetime
+
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.get_workflow_tag_history(
+            workflow_permanent_id="wpid_123",
+            limit=1,
+            since=datetime.datetime.fromisoformat(
+                "2024-01-15 09:30:00+00:00",
+            ),
+            key="key",
+        )
+        """
+        _response = self._raw_client.get_workflow_tag_history(
+            workflow_permanent_id, limit=limit, since=since, key=key, request_options=request_options
+        )
+        return _response.data
+
+    def retry_workflow_run(
+        self,
+        workflow_run_id: str,
+        *,
+        otp_request_id: typing.Optional[str] = None,
+        max_steps_override: typing.Optional[int] = None,
+        user_agent: typing.Optional[str] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> WorkflowRunResponse:
+        """
+        Retry a workflow run using the original run parameters.
+
+        Parameters
+        ----------
+        workflow_run_id : str
+            The id of the workflow run to retry.
+
+        otp_request_id : typing.Optional[str]
+            A fresh explicit marker for a strict OTP-bound retry. Omission preserves legacy retry behavior.
+
+        max_steps_override : typing.Optional[int]
+
+        user_agent : typing.Optional[str]
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        WorkflowRunResponse
+            Successfully retried workflow run
+
+        Examples
+        --------
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.retry_workflow_run(
+            workflow_run_id="wr_123",
+            max_steps_override=1,
+            user_agent="x-user-agent",
+        )
+        """
+        _response = self._raw_client.retry_workflow_run(
+            workflow_run_id,
+            otp_request_id=otp_request_id,
+            max_steps_override=max_steps_override,
+            user_agent=user_agent,
+            request_options=request_options,
+        )
+        return _response.data
+
+    def get_workflow_runs(
+        self,
+        *,
+        page: typing.Optional[int] = None,
+        page_size: typing.Optional[int] = None,
+        status: typing.Optional[typing.Union[WorkflowRunStatus, typing.Sequence[WorkflowRunStatus]]] = None,
+        search_key: typing.Optional[str] = None,
+        error_code: typing.Optional[str] = None,
+        created_at_start: typing.Optional[dt.datetime] = None,
+        created_at_end: typing.Optional[dt.datetime] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> typing.List[WorkflowRun]:
+        """
+        List workflow runs across all workflows for the current organization.
+
+        Results are paginated and can be filtered by **status**, **search_key**, and **error_code**. All filters are combined with **AND** logic — a run must match every supplied filter to be returned.
+
+        ### search_key
+
+        A case-insensitive substring search that matches against **any** of the following fields:
+
+        | Searched field | Description |
+        |---|---|
+        | `workflow_run_id` | The unique run identifier (e.g. `wr_123…`) |
+        | Parameter **key** | The `key` of any workflow parameter definition associated with the run |
+        | Parameter **description** | The `description` of any workflow parameter definition |
+        | Run parameter **value** | The actual value supplied for any parameter when the run was created |
+        | `extra_http_headers` | Extra HTTP headers attached to the run (searched as raw JSON text) |
+
+        Soft-deleted parameter definitions are excluded from key/description matching. A run is returned if **any** of the fields above contain the search term.
+
+        ### error_code
+
+        An **exact-match** filter against the `error_code` field inside each task's `errors` JSON array. A run matches if **any** of its tasks contains an error object with a matching `error_code` value. Error codes are user-defined strings set during workflow execution (e.g. `INVALID_CREDENTIALS`, `LOGIN_FAILED`, `CAPTCHA_DETECTED`).
+
+        ### Combining filters
+
+        All query parameters use AND logic:
+        - `?status=failed` — only failed runs
+        - `?status=failed&error_code=LOGIN_FAILED` — failed runs **and** have a LOGIN_FAILED error
+        - `?status=failed&error_code=LOGIN_FAILED&search_key=prod_credential` — all three conditions must match
+
+        Parameters
+        ----------
+        page : typing.Optional[int]
+            Page number for pagination.
+
+        page_size : typing.Optional[int]
+            Number of runs to return per page.
+
+        status : typing.Optional[typing.Union[WorkflowRunStatus, typing.Sequence[WorkflowRunStatus]]]
+            Filter by one or more run statuses.
+
+        search_key : typing.Optional[str]
+            Case-insensitive substring search across: workflow run ID, parameter key, parameter description, run parameter value, and extra HTTP headers. A run is returned if any of these fields match. Soft-deleted parameter definitions are excluded from key/description matching.
+
+        error_code : typing.Optional[str]
+            Exact-match filter on the error_code field inside each task's errors JSON array. A run matches if any of its tasks contains an error with a matching error_code. Error codes are user-defined strings set during workflow execution.
+
+        created_at_start : typing.Optional[dt.datetime]
+            Only include runs created at or after this time. Pass a timezone-aware datetime: a naive one is sent with the local timezone of the machine making the call, not as UTC. Supplying it replaces the 30-day default window of a free-text search_key.
+
+        created_at_end : typing.Optional[dt.datetime]
+            Only include runs created strictly before this time. Pass a timezone-aware datetime: a naive one is sent with the local timezone of the machine making the call, not as UTC. Without created_at_start, a free-text search_key covers the 30 days before this time.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        typing.List[WorkflowRun]
             Successful Response
 
         Examples
@@ -2226,36 +3741,143 @@ class Skyvern:
         client = Skyvern(
             api_key="YOUR_API_KEY",
         )
-        client.create_checkout_session_api_v1billing_checkout_post(
-            tier="free",
+        client.get_workflow_runs(
+            page=1,
+            page_size=1,
+            search_key="search_key",
+            error_code="error_code",
         )
         """
-        _response = self._raw_client.create_checkout_session_api_v1billing_checkout_post(
-            tier=tier, request_options=request_options
+        _response = self._raw_client.get_workflow_runs(
+            page=page,
+            page_size=page_size,
+            status=status,
+            search_key=search_key,
+            error_code=error_code,
+            created_at_start=created_at_start,
+            created_at_end=created_at_end,
+            request_options=request_options,
         )
         return _response.data
 
-    def create_portal_session_api_v1billing_portal_post(
-        self, *, request_options: typing.Optional[RequestOptions] = None
-    ) -> PortalSessionResponse:
+    def get_workflow_runs_by_id(
+        self,
+        workflow_id: str,
+        *,
+        page: typing.Optional[int] = None,
+        page_size: typing.Optional[int] = None,
+        status: typing.Optional[typing.Union[WorkflowRunStatus, typing.Sequence[WorkflowRunStatus]]] = None,
+        search_key: typing.Optional[str] = None,
+        error_code: typing.Optional[str] = None,
+        created_at_start: typing.Optional[dt.datetime] = None,
+        created_at_end: typing.Optional[dt.datetime] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> typing.List[WorkflowRun]:
         """
-        Create a Stripe Customer Portal session for managing subscription.
+        List runs for a specific workflow.
 
-        Frontend should redirect the user to the returned URL.
-        The portal allows users to:
-        - Update payment methods
-        - Upgrade/downgrade plans
-        - Cancel subscription
-        - View invoices
+        Supports filtering by **status**, **search_key**, and **error_code**. All filters are combined with **AND** logic.
+
+        ### search_key
+
+        Case-insensitive substring search across: workflow run ID, parameter key, parameter description, run parameter value, and extra HTTP headers. Soft-deleted parameter definitions are excluded.
+
+        ### error_code
+
+        Exact-match filter on the `error_code` field inside each task's `errors` JSON array. A run matches if any of its tasks contains an error with a matching `error_code`.
 
         Parameters
         ----------
+        workflow_id : str
+
+        page : typing.Optional[int]
+            Page number for pagination.
+
+        page_size : typing.Optional[int]
+            Number of runs to return per page.
+
+        status : typing.Optional[typing.Union[WorkflowRunStatus, typing.Sequence[WorkflowRunStatus]]]
+            Filter by one or more run statuses.
+
+        search_key : typing.Optional[str]
+            Case-insensitive substring search across: workflow run ID, parameter key, parameter description, run parameter value, and extra HTTP headers. A run is returned if any of these fields match. Soft-deleted parameter definitions are excluded from key/description matching.
+
+        error_code : typing.Optional[str]
+            Exact-match filter on the error_code field inside each task's errors JSON array. A run matches if any of its tasks contains an error with a matching error_code. Error codes are user-defined strings set during workflow execution.
+
+        created_at_start : typing.Optional[dt.datetime]
+            Only include runs created at or after this UTC timestamp (ISO 8601).
+
+        created_at_end : typing.Optional[dt.datetime]
+            Only include runs created strictly before this UTC timestamp (ISO 8601).
+
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
 
         Returns
         -------
-        PortalSessionResponse
+        typing.List[WorkflowRun]
+            Successful Response
+
+        Examples
+        --------
+        import datetime
+
+        from skyvern import Skyvern
+
+        client = Skyvern(
+            api_key="YOUR_API_KEY",
+        )
+        client.get_workflow_runs_by_id(
+            workflow_id="workflow_id",
+            page=1,
+            page_size=1,
+            search_key="search_key",
+            error_code="error_code",
+            created_at_start=datetime.datetime.fromisoformat(
+                "2024-01-15 09:30:00+00:00",
+            ),
+            created_at_end=datetime.datetime.fromisoformat(
+                "2024-01-15 09:30:00+00:00",
+            ),
+        )
+        """
+        _response = self._raw_client.get_workflow_runs_by_id(
+            workflow_id,
+            page=page,
+            page_size=page_size,
+            status=status,
+            search_key=search_key,
+            error_code=error_code,
+            created_at_start=created_at_start,
+            created_at_end=created_at_end,
+            request_options=request_options,
+        )
+        return _response.data
+
+    def get_workflow(
+        self,
+        workflow_permanent_id: str,
+        *,
+        version: typing.Optional[int] = None,
+        template: typing.Optional[bool] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> Workflow:
+        """
+        Parameters
+        ----------
+        workflow_permanent_id : str
+
+        version : typing.Optional[int]
+
+        template : typing.Optional[bool]
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        Workflow
             Successful Response
 
         Examples
@@ -2265,23 +3887,39 @@ class Skyvern:
         client = Skyvern(
             api_key="YOUR_API_KEY",
         )
-        client.create_portal_session_api_v1billing_portal_post()
+        client.get_workflow(
+            workflow_permanent_id="workflow_permanent_id",
+            version=1,
+            template=True,
+        )
         """
-        _response = self._raw_client.create_portal_session_api_v1billing_portal_post(request_options=request_options)
+        _response = self._raw_client.get_workflow(
+            workflow_permanent_id, version=version, template=template, request_options=request_options
+        )
         return _response.data
 
-    def get_organization_billing_api_v1billing_state_get(
-        self, *, request_options: typing.Optional[RequestOptions] = None
-    ) -> typing.Optional[BillingStateResponse]:
+    def get_workflow_versions(
+        self,
+        workflow_permanent_id: str,
+        *,
+        template: typing.Optional[bool] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> typing.List[Workflow]:
         """
+        Get all versions of a workflow by its permanent ID.
+
         Parameters
         ----------
+        workflow_permanent_id : str
+
+        template : typing.Optional[bool]
+
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
 
         Returns
         -------
-        typing.Optional[BillingStateResponse]
+        typing.List[Workflow]
             Successful Response
 
         Examples
@@ -2291,47 +3929,23 @@ class Skyvern:
         client = Skyvern(
             api_key="YOUR_API_KEY",
         )
-        client.get_organization_billing_api_v1billing_state_get()
-        """
-        _response = self._raw_client.get_organization_billing_api_v1billing_state_get(request_options=request_options)
-        return _response.data
-
-    def change_tier_api_v1billing_change_tier_post(
-        self, *, tier: PlanTier, request_options: typing.Optional[RequestOptions] = None
-    ) -> ChangeTierResponse:
-        """
-        Redirect to Stripe Portal for tier changes.
-        Portal handles proration based on configured settings:
-        - Upgrades: Immediate proration charge
-        - Downgrades: Apply at end of billing period
-
-        Parameters
-        ----------
-        tier : PlanTier
-
-        request_options : typing.Optional[RequestOptions]
-            Request-specific configuration.
-
-        Returns
-        -------
-        ChangeTierResponse
-            Successful Response
-
-        Examples
-        --------
-        from skyvern import Skyvern
-
-        client = Skyvern(
-            api_key="YOUR_API_KEY",
-        )
-        client.change_tier_api_v1billing_change_tier_post(
-            tier="free",
+        client.get_workflow_versions(
+            workflow_permanent_id="workflow_permanent_id",
+            template=True,
         )
         """
-        _response = self._raw_client.change_tier_api_v1billing_change_tier_post(
-            tier=tier, request_options=request_options
+        _response = self._raw_client.get_workflow_versions(
+            workflow_permanent_id, template=template, request_options=request_options
         )
         return _response.data
+
+    @property
+    def artifacts(self):
+        if self._artifacts is None:
+            from .artifacts.client import ArtifactsClient  # noqa: E402
+
+            self._artifacts = ArtifactsClient(client_wrapper=self._client_wrapper)
+        return self._artifacts
 
     @property
     def scripts(self):
@@ -2340,6 +3954,22 @@ class Skyvern:
 
             self._scripts = ScriptsClient(client_wrapper=self._client_wrapper)
         return self._scripts
+
+    @property
+    def schedules(self):
+        if self._schedules is None:
+            from .schedules.client import SchedulesClient  # noqa: E402
+
+            self._schedules = SchedulesClient(client_wrapper=self._client_wrapper)
+        return self._schedules
+
+    @property
+    def agents(self):
+        if self._agents is None:
+            from .agents.client import AgentsClient  # noqa: E402
+
+            self._agents = AgentsClient(client_wrapper=self._client_wrapper)
+        return self._agents
 
 
 class AsyncSkyvern:
@@ -2408,7 +4038,10 @@ class AsyncSkyvern:
             timeout=_defaulted_timeout,
         )
         self._raw_client = AsyncRawSkyvern(client_wrapper=self._client_wrapper)
+        self._artifacts: typing.Optional[AsyncArtifactsClient] = None
         self._scripts: typing.Optional[AsyncScriptsClient] = None
+        self._schedules: typing.Optional[AsyncSchedulesClient] = None
+        self._agents: typing.Optional[AsyncAgentsClient] = None
 
     @property
     def with_raw_response(self) -> AsyncRawSkyvern:
@@ -2429,16 +4062,18 @@ class AsyncSkyvern:
         url: typing.Optional[str] = OMIT,
         engine: typing.Optional[RunEngine] = OMIT,
         title: typing.Optional[str] = OMIT,
-        proxy_location: typing.Optional[TaskRunRequestProxyLocation] = OMIT,
-        data_extraction_schema: typing.Optional[TaskRunRequestDataExtractionSchema] = OMIT,
+        proxy_location: typing.Optional[TaskRunRequestInputProxyLocation] = OMIT,
+        data_extraction_schema: typing.Optional[TaskRunRequestInputDataExtractionSchema] = OMIT,
         error_code_mapping: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
         max_steps: typing.Optional[int] = OMIT,
         webhook_url: typing.Optional[str] = OMIT,
         totp_identifier: typing.Optional[str] = OMIT,
         totp_url: typing.Optional[str] = OMIT,
+        otp_request_id: typing.Optional[str] = OMIT,
         browser_session_id: typing.Optional[str] = OMIT,
         model: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = OMIT,
         extra_http_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
+        cdp_connect_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
         publish_workflow: typing.Optional[bool] = OMIT,
         include_action_history_in_verification: typing.Optional[bool] = OMIT,
         max_screenshot_scrolls: typing.Optional[int] = OMIT,
@@ -2463,12 +4098,12 @@ class AsyncSkyvern:
 
         engine : typing.Optional[RunEngine]
 
-            The engine that powers the agent task. The default value is `skyvern-2.0`, the latest Skyvern agent that performs pretty well with complex and multi-step tasks. `skyvern-1.0` is good for simple tasks like filling a form, or searching for information on Google. The `openai-cua` engine uses OpenAI's CUA model. The `anthropic-cua` uses Anthropic's Claude Sonnet 3.7 model with the computer use tool.
+            The engine that powers the agent task. The default value is `skyvern-1.0`, which is good for simple tasks like filling a form, or searching for information on Google. `skyvern-2.0` remains available for existing V2 workflows and explicitly requested V2 task runs. The `openai-cua` engine uses OpenAI's CUA model. The `anthropic-cua` uses Anthropic's Claude Sonnet 3.7 model with the computer use tool.
 
         title : typing.Optional[str]
             The title for the task
 
-        proxy_location : typing.Optional[TaskRunRequestProxyLocation]
+        proxy_location : typing.Optional[TaskRunRequestInputProxyLocation]
 
             Geographic Proxy location to route the browser traffic through. This is only available in Skyvern Cloud.
 
@@ -2483,9 +4118,17 @@ class AsyncSkyvern:
             - RESIDENTIAL_DE: Germany
             - RESIDENTIAL_NZ: New Zealand
             - RESIDENTIAL_PH: Philippines
+            - RESIDENTIAL_KR: South Korea
+            - RESIDENTIAL_SA: Saudi Arabia
             - RESIDENTIAL_ZA: South Africa
             - RESIDENTIAL_AR: Argentina
             - RESIDENTIAL_AU: Australia
+            - RESIDENTIAL_BR: Brazil
+            - RESIDENTIAL_TR: Turkey
+            - RESIDENTIAL_CA: Canada
+            - RESIDENTIAL_MX: Mexico
+            - RESIDENTIAL_IT: Italy
+            - RESIDENTIAL_NL: Netherlands
             - RESIDENTIAL_ISP: ISP proxy
             - US-CA: California (deprecated, routes through RESIDENTIAL_ISP)
             - US-NY: New York (deprecated, routes through RESIDENTIAL_ISP)
@@ -2493,9 +4136,11 @@ class AsyncSkyvern:
             - US-FL: Florida (deprecated, routes through RESIDENTIAL_ISP)
             - US-WA: Washington (deprecated, routes through RESIDENTIAL_ISP)
             - NONE: No proxy
+
+            For self-hosted deployments, you can pass a custom proxy URL as a dict: {"url": "http://user:password@proxy.example.com:8080"}. This routes the browser through your own proxy server and takes precedence over any globally configured proxy pool.
              Can also be a GeoTarget object for granular city/state targeting: {"country": "US", "subdivision": "CA", "city": "San Francisco"}
 
-        data_extraction_schema : typing.Optional[TaskRunRequestDataExtractionSchema]
+        data_extraction_schema : typing.Optional[TaskRunRequestInputDataExtractionSchema]
 
             The schema for data to be extracted from the webpage. If you're looking for consistent data schema being returned by the agent, it's highly recommended to use https://json-schema.org/.
 
@@ -2530,8 +4175,11 @@ class AsyncSkyvern:
         extra_http_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
             The extra HTTP headers for the requests in browser.
 
+        cdp_connect_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
+            HTTP headers attached ONLY to the CDP WebSocket handshake when connecting to a remote browser via browser_address. Use this for browser-provider auth (e.g., x-api-key for Skyvern Cloud, Browserless, or similar). These headers are NEVER forwarded to target websites.
+
         publish_workflow : typing.Optional[bool]
-            Whether to publish this task as a reusable workflow. Only available for skyvern-2.0.
+            Deprecated. Whether to publish a `skyvern-2.0` task as a reusable workflow. For backwards compatibility, this routes the request through the legacy `skyvern-2.0` publish path. Prefer creating reusable workflows through the workflow APIs.
 
         include_action_history_in_verification : typing.Optional[bool]
             Whether to include action history when verifying that the task is complete
@@ -2543,7 +4191,7 @@ class AsyncSkyvern:
             The CDP address for the task.
 
         run_with : typing.Optional[str]
-            Whether to run the task with agent or code.
+            Whether to run the task with agent or code. Null means use the default.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -2586,9 +4234,11 @@ class AsyncSkyvern:
             webhook_url=webhook_url,
             totp_identifier=totp_identifier,
             totp_url=totp_url,
+            otp_request_id=otp_request_id,
             browser_session_id=browser_session_id,
             model=model,
             extra_http_headers=extra_http_headers,
+            cdp_connect_headers=cdp_connect_headers,
             publish_workflow=publish_workflow,
             include_action_history_in_verification=include_action_history_in_verification,
             max_screenshot_scrolls=max_screenshot_scrolls,
@@ -2601,32 +4251,36 @@ class AsyncSkyvern:
     async def run_workflow(
         self,
         *,
-        workflow_id: str,
+        agent_id: str,
         template: typing.Optional[bool] = None,
         max_steps_override: typing.Optional[int] = None,
         user_agent: typing.Optional[str] = None,
         parameters: typing.Optional[typing.Dict[str, typing.Optional[typing.Any]]] = OMIT,
         title: typing.Optional[str] = OMIT,
-        proxy_location: typing.Optional[WorkflowRunRequestProxyLocation] = OMIT,
+        proxy_location: typing.Optional[WorkflowRunRequestInputProxyLocation] = OMIT,
         webhook_url: typing.Optional[str] = OMIT,
         totp_url: typing.Optional[str] = OMIT,
         totp_identifier: typing.Optional[str] = OMIT,
         browser_session_id: typing.Optional[str] = OMIT,
+        otp_request_id: typing.Optional[str] = OMIT,
         browser_profile_id: typing.Optional[str] = OMIT,
         max_screenshot_scrolls: typing.Optional[int] = OMIT,
+        max_elapsed_time_minutes: typing.Optional[int] = OMIT,
         extra_http_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
+        cdp_connect_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
         browser_address: typing.Optional[str] = OMIT,
         ai_fallback: typing.Optional[bool] = OMIT,
         run_with: typing.Optional[str] = OMIT,
+        run_metadata: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
         request_options: typing.Optional[RequestOptions] = None,
     ) -> WorkflowRunResponse:
         """
-        Run a workflow
+        Run an agent
 
         Parameters
         ----------
-        workflow_id : str
-            ID of the workflow to run. Workflow ID starts with `wpid_`.
+        agent_id : str
+            ID of the agent to run. Starts with `wpid_`. `workflow_id` is accepted as an alias.
 
         template : typing.Optional[bool]
 
@@ -2640,7 +4294,7 @@ class AsyncSkyvern:
         title : typing.Optional[str]
             The title for this workflow run
 
-        proxy_location : typing.Optional[WorkflowRunRequestProxyLocation]
+        proxy_location : typing.Optional[WorkflowRunRequestInputProxyLocation]
 
             Geographic Proxy location to route the browser traffic through. This is only available in Skyvern Cloud.
 
@@ -2655,9 +4309,17 @@ class AsyncSkyvern:
             - RESIDENTIAL_DE: Germany
             - RESIDENTIAL_NZ: New Zealand
             - RESIDENTIAL_PH: Philippines
+            - RESIDENTIAL_KR: South Korea
+            - RESIDENTIAL_SA: Saudi Arabia
             - RESIDENTIAL_ZA: South Africa
             - RESIDENTIAL_AR: Argentina
             - RESIDENTIAL_AU: Australia
+            - RESIDENTIAL_BR: Brazil
+            - RESIDENTIAL_TR: Turkey
+            - RESIDENTIAL_CA: Canada
+            - RESIDENTIAL_MX: Mexico
+            - RESIDENTIAL_IT: Italy
+            - RESIDENTIAL_NL: Netherlands
             - RESIDENTIAL_ISP: ISP proxy
             - US-CA: California (deprecated, routes through RESIDENTIAL_ISP)
             - US-NY: New York (deprecated, routes through RESIDENTIAL_ISP)
@@ -2665,6 +4327,8 @@ class AsyncSkyvern:
             - US-FL: Florida (deprecated, routes through RESIDENTIAL_ISP)
             - US-WA: Washington (deprecated, routes through RESIDENTIAL_ISP)
             - NONE: No proxy
+
+            For self-hosted deployments, you can pass a custom proxy URL as a dict: {"url": "http://user:password@proxy.example.com:8080"}. This routes the browser through your own proxy server and takes precedence over any globally configured proxy pool.
              Can also be a GeoTarget object for granular city/state targeting: {"country": "US", "subdivision": "CA", "city": "San Francisco"}
 
         webhook_url : typing.Optional[str]
@@ -2687,8 +4351,14 @@ class AsyncSkyvern:
         max_screenshot_scrolls : typing.Optional[int]
             The maximum number of scrolls for the post action screenshot. When it's None or 0, it takes the current viewpoint screenshot.
 
+        max_elapsed_time_minutes : typing.Optional[int]
+            Timeout this workflow run after the configured elapsed runtime in minutes. When omitted, the platform default is 240 minutes. The maximum configurable value is 480 minutes.
+
         extra_http_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
             The extra HTTP headers for the requests in browser.
+
+        cdp_connect_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
+            HTTP headers attached ONLY to the CDP WebSocket handshake when connecting to a remote browser via browser_address. Use this for browser-provider auth (e.g., x-api-key for Skyvern Cloud, Browserless, or similar). These headers are NEVER forwarded to target websites.
 
         browser_address : typing.Optional[str]
             The CDP address for the workflow run.
@@ -2697,7 +4367,10 @@ class AsyncSkyvern:
             Whether to fallback to AI if the workflow run fails.
 
         run_with : typing.Optional[str]
-            Whether to run the workflow with agent or code.
+            Whether to run the workflow with agent or code. Null inherits from the workflow setting.
+
+        run_metadata : typing.Optional[typing.Dict[str, typing.Optional[str]]]
+            String key/value metadata to attach to this workflow run for analytics tag filtering.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -2705,7 +4378,7 @@ class AsyncSkyvern:
         Returns
         -------
         WorkflowRunResponse
-            Successfully run workflow
+            Successfully ran agent
 
         Examples
         --------
@@ -2723,14 +4396,14 @@ class AsyncSkyvern:
                 max_steps_override=1,
                 user_agent="x-user-agent",
                 template=True,
-                workflow_id="wpid_123",
+                agent_id="wpid_123",
             )
 
 
         asyncio.run(main())
         """
         _response = await self._raw_client.run_workflow(
-            workflow_id=workflow_id,
+            agent_id=agent_id,
             template=template,
             max_steps_override=max_steps_override,
             user_agent=user_agent,
@@ -2740,13 +4413,17 @@ class AsyncSkyvern:
             webhook_url=webhook_url,
             totp_url=totp_url,
             totp_identifier=totp_identifier,
+            otp_request_id=otp_request_id,
             browser_session_id=browser_session_id,
             browser_profile_id=browser_profile_id,
             max_screenshot_scrolls=max_screenshot_scrolls,
+            max_elapsed_time_minutes=max_elapsed_time_minutes,
             extra_http_headers=extra_http_headers,
+            cdp_connect_headers=cdp_connect_headers,
             browser_address=browser_address,
             ai_fallback=ai_fallback,
             run_with=run_with,
+            run_metadata=run_metadata,
             request_options=request_options,
         )
         return _response.data
@@ -2831,6 +4508,47 @@ class AsyncSkyvern:
         _response = await self._raw_client.cancel_run(run_id, request_options=request_options)
         return _response.data
 
+    async def bulk_cancel_runs(
+        self, *, run_ids: typing.Sequence[str], request_options: typing.Optional[RequestOptions] = None
+    ) -> BulkCancelRunsResponse:
+        """
+        Cancel multiple runs (tasks or workflows) in a single request
+
+        Parameters
+        ----------
+        run_ids : typing.Sequence[str]
+            List of run IDs to cancel
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        BulkCancelRunsResponse
+            Successful Response
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.bulk_cancel_runs(
+                run_ids=["run_ids"],
+            )
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.bulk_cancel_runs(run_ids=run_ids, request_options=request_options)
+        return _response.data
+
     async def get_workflows(
         self,
         *,
@@ -2843,6 +4561,7 @@ class AsyncSkyvern:
         title: typing.Optional[str] = None,
         folder_id: typing.Optional[str] = None,
         status: typing.Optional[typing.Union[WorkflowStatus, typing.Sequence[WorkflowStatus]]] = None,
+        tags: typing.Optional[typing.Union[str, typing.Sequence[str]]] = None,
         template: typing.Optional[bool] = None,
         request_options: typing.Optional[RequestOptions] = None,
     ) -> typing.List[Workflow]:
@@ -2878,6 +4597,9 @@ class AsyncSkyvern:
             Filter workflows by folder ID
 
         status : typing.Optional[typing.Union[WorkflowStatus, typing.Sequence[WorkflowStatus]]]
+
+        tags : typing.Optional[typing.Union[str, typing.Sequence[str]]]
+            Filter by tags. Each term is a label (`production`), a group (`env:*`), or a group:label (`env:prod`). Repeat the param or comma-separate (`?tags=env:prod,env:staging`). AND across distinct terms, OR within a group's labels (`?tags=customer:acme,env:prod,env:staging` -> customer=acme AND env in (prod, staging)). A label term matches the value across any/no group. Matches current tag values only. Not supported with `template=true`.
 
         template : typing.Optional[bool]
 
@@ -2926,6 +4648,7 @@ class AsyncSkyvern:
             title=title,
             folder_id=folder_id,
             status=status,
+            tags=tags,
             template=template,
             request_options=request_options,
         )
@@ -2940,7 +4663,7 @@ class AsyncSkyvern:
         request_options: typing.Optional[RequestOptions] = None,
     ) -> Workflow:
         """
-        Create a new workflow
+        Create a new agent
 
         Parameters
         ----------
@@ -2959,7 +4682,7 @@ class AsyncSkyvern:
         Returns
         -------
         Workflow
-            Successfully created workflow
+            Successfully created agent
 
         Examples
         --------
@@ -2997,12 +4720,12 @@ class AsyncSkyvern:
         request_options: typing.Optional[RequestOptions] = None,
     ) -> Workflow:
         """
-        Update a workflow
+        Update an agent
 
         Parameters
         ----------
         workflow_id : str
-            The ID of the workflow to update. Workflow ID starts with `wpid_`.
+            The ID of the agent to update. Starts with `wpid_`.
 
         json_definition : typing.Optional[WorkflowCreateYamlRequest]
             Workflow definition in JSON format
@@ -3016,7 +4739,7 @@ class AsyncSkyvern:
         Returns
         -------
         Workflow
-            Successfully updated workflow
+            Successfully updated agent
 
         Examples
         --------
@@ -3049,12 +4772,12 @@ class AsyncSkyvern:
         self, workflow_id: str, *, request_options: typing.Optional[RequestOptions] = None
     ) -> typing.Optional[typing.Any]:
         """
-        Delete a workflow
+        Delete an agent
 
         Parameters
         ----------
         workflow_id : str
-            The ID of the workflow to delete. Workflow ID starts with `wpid_`.
+            The ID of the agent to delete. Starts with `wpid_`.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -3062,7 +4785,7 @@ class AsyncSkyvern:
         Returns
         -------
         typing.Optional[typing.Any]
-            Successfully deleted workflow
+            Successfully deleted agent
 
         Examples
         --------
@@ -3086,23 +4809,35 @@ class AsyncSkyvern:
         _response = await self._raw_client.delete_workflow(workflow_id, request_options=request_options)
         return _response.data
 
-    async def get_artifact(
-        self, artifact_id: str, *, request_options: typing.Optional[RequestOptions] = None
-    ) -> Artifact:
+    async def get_folders(
+        self,
+        *,
+        page: typing.Optional[int] = None,
+        page_size: typing.Optional[int] = None,
+        search: typing.Optional[str] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> typing.List[Folder]:
         """
-        Get an artifact
+        Get all folders for the organization
 
         Parameters
         ----------
-        artifact_id : str
+        page : typing.Optional[int]
+            Page number
+
+        page_size : typing.Optional[int]
+            Number of folders per page
+
+        search : typing.Optional[str]
+            Search folders by title or description
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
 
         Returns
         -------
-        Artifact
-            Successfully retrieved artifact
+        typing.List[Folder]
+            Successfully retrieved folders
 
         Examples
         --------
@@ -3116,14 +4851,908 @@ class AsyncSkyvern:
 
 
         async def main() -> None:
-            await client.get_artifact(
-                artifact_id="artifact_id",
+            await client.get_folders(
+                page=1,
+                page_size=1,
+                search="search",
             )
 
 
         asyncio.run(main())
         """
-        _response = await self._raw_client.get_artifact(artifact_id, request_options=request_options)
+        _response = await self._raw_client.get_folders(
+            page=page, page_size=page_size, search=search, request_options=request_options
+        )
+        return _response.data
+
+    async def create_folder(
+        self,
+        *,
+        title: str,
+        description: typing.Optional[str] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> Folder:
+        """
+        Create a new folder to organize workflows
+
+        Parameters
+        ----------
+        title : str
+            Folder title
+
+        description : typing.Optional[str]
+            Folder description
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        Folder
+            Successfully created folder
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.create_folder(
+                title="title",
+            )
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.create_folder(
+            title=title, description=description, request_options=request_options
+        )
+        return _response.data
+
+    async def get_folder(self, folder_id: str, *, request_options: typing.Optional[RequestOptions] = None) -> Folder:
+        """
+        Get a specific folder by ID
+
+        Parameters
+        ----------
+        folder_id : str
+            Folder ID
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        Folder
+            Successfully retrieved folder
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.get_folder(
+                folder_id="fld_123",
+            )
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.get_folder(folder_id, request_options=request_options)
+        return _response.data
+
+    async def update_folder(
+        self,
+        folder_id: str,
+        *,
+        title: typing.Optional[str] = OMIT,
+        description: typing.Optional[str] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> Folder:
+        """
+        Update a folder's title or description
+
+        Parameters
+        ----------
+        folder_id : str
+            Folder ID
+
+        title : typing.Optional[str]
+            Folder title
+
+        description : typing.Optional[str]
+            Folder description
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        Folder
+            Successfully updated folder
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.update_folder(
+                folder_id="fld_123",
+            )
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.update_folder(
+            folder_id, title=title, description=description, request_options=request_options
+        )
+        return _response.data
+
+    async def delete_folder(
+        self,
+        folder_id: str,
+        *,
+        delete_workflows: typing.Optional[bool] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> typing.Dict[str, typing.Optional[typing.Any]]:
+        """
+        Delete a folder. Optionally delete all workflows in the folder.
+
+        Parameters
+        ----------
+        folder_id : str
+            Folder ID
+
+        delete_workflows : typing.Optional[bool]
+            If true, also delete all workflows in this folder
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        typing.Dict[str, typing.Optional[typing.Any]]
+            Successfully deleted folder
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.delete_folder(
+                folder_id="fld_123",
+                delete_workflows=True,
+            )
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.delete_folder(
+            folder_id, delete_workflows=delete_workflows, request_options=request_options
+        )
+        return _response.data
+
+    async def get_run_tags(
+        self, workflow_run_id: str, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> RunTagsResponse:
+        """
+        Get the current tag state for a workflow run.
+
+        Parameters
+        ----------
+        workflow_run_id : str
+            Workflow run ID
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        RunTagsResponse
+            Successfully retrieved tags
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.get_run_tags(
+                workflow_run_id="wr_123",
+            )
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.get_run_tags(workflow_run_id, request_options=request_options)
+        return _response.data
+
+    async def apply_run_tags(
+        self,
+        workflow_run_id: str,
+        *,
+        tags: typing.Optional[typing.Sequence[TagInput]] = OMIT,
+        tags_to_delete: typing.Optional[typing.Sequence[TagDeleteInput]] = OMIT,
+        colors: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> RunTagsResponse:
+        """
+        Atomically apply tag changes to a workflow run. Sets and deletes happen in one transaction; same-key collisions resolve set-wins.
+
+        Parameters
+        ----------
+        workflow_run_id : str
+            Workflow run ID
+
+        tags : typing.Optional[typing.Sequence[TagInput]]
+            Tags to set (overwrite). List of {key?, value} objects.
+
+        tags_to_delete : typing.Optional[typing.Sequence[TagDeleteInput]]
+            Tags to soft-delete. List of {key?, value?} targets.
+
+        colors : typing.Optional[typing.Dict[str, typing.Optional[str]]]
+            Optional map of grouped tag key to palette color name for the value being set. Keys absent from this map keep their existing color or receive a random palette color.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        RunTagsResponse
+            Successfully applied tag changes
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.apply_run_tags(
+                workflow_run_id="wr_123",
+            )
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.apply_run_tags(
+            workflow_run_id, tags=tags, tags_to_delete=tags_to_delete, colors=colors, request_options=request_options
+        )
+        return _response.data
+
+    async def delete_run_tag(
+        self, workflow_run_id: str, key: str, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> RunTagsResponse:
+        """
+        Soft-delete a single grouped tag from a workflow run. Writes a DELETE event row.
+
+        Parameters
+        ----------
+        workflow_run_id : str
+            Workflow run ID
+
+        key : str
+            Tag key to delete
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        RunTagsResponse
+            Successfully deleted tag (or no-op if absent)
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.delete_run_tag(
+                workflow_run_id="wr_123",
+                key="env",
+            )
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.delete_run_tag(workflow_run_id, key, request_options=request_options)
+        return _response.data
+
+    async def get_run_tag_history(
+        self,
+        workflow_run_id: str,
+        *,
+        limit: typing.Optional[int] = None,
+        since: typing.Optional[dt.datetime] = None,
+        key: typing.Optional[str] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> RunTagHistoryResponse:
+        """
+        Chronological tag-event log for a workflow run (newest first). Includes SET and DELETE events.
+
+        Parameters
+        ----------
+        workflow_run_id : str
+            Workflow run ID
+
+        limit : typing.Optional[int]
+            Max events to return
+
+        since : typing.Optional[dt.datetime]
+            Only return events at or after this timestamp
+
+        key : typing.Optional[str]
+            Filter to events for a single tag key
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        RunTagHistoryResponse
+            Successfully retrieved tag history
+
+        Examples
+        --------
+        import asyncio
+        import datetime
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.get_run_tag_history(
+                workflow_run_id="wr_123",
+                limit=1,
+                since=datetime.datetime.fromisoformat(
+                    "2024-01-15 09:30:00+00:00",
+                ),
+                key="key",
+            )
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.get_run_tag_history(
+            workflow_run_id, limit=limit, since=since, key=key, request_options=request_options
+        )
+        return _response.data
+
+    async def list_tag_keys(self, *, request_options: typing.Optional[RequestOptions] = None) -> typing.List[TagKey]:
+        """
+        List all tag keys registered for the organization with their descriptions.
+
+        Parameters
+        ----------
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        typing.List[TagKey]
+            Successfully retrieved tag keys
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.list_tag_keys()
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.list_tag_keys(request_options=request_options)
+        return _response.data
+
+    async def delete_tag_key(
+        self, key: str, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> TagKeyDeleteResponse:
+        """
+        Delete a tag key from the organization registry and remove that tag from every workflow that currently has it (cascade). Returns how many workflows the tag was removed from.
+
+        Parameters
+        ----------
+        key : str
+            Tag key to delete
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        TagKeyDeleteResponse
+            Successfully deleted tag key
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.delete_tag_key(
+                key="env",
+            )
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.delete_tag_key(key, request_options=request_options)
+        return _response.data
+
+    async def update_tag_key(
+        self,
+        key: str,
+        *,
+        description: typing.Optional[str] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> TagKey:
+        """
+        Update the description for a tag key.
+
+        Parameters
+        ----------
+        key : str
+            Tag key to update
+
+        description : typing.Optional[str]
+            Free-form description (max 500 chars). Pass null to clear.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        TagKey
+            Successfully updated tag key
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.update_tag_key(
+                key="key",
+            )
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.update_tag_key(key, description=description, request_options=request_options)
+        return _response.data
+
+    async def list_tag_values(
+        self, *, key: typing.Optional[str] = None, request_options: typing.Optional[RequestOptions] = None
+    ) -> typing.List[TagValue]:
+        """
+        List the palette color and current workflow usage count for each grouped tag (key, value) for the organization. The frontend joins these onto tags by (key, value); workflow_count is the number of non-deleted workflows carrying the label and powers the per-label usage and delete blast-radius warnings.
+
+        Parameters
+        ----------
+        key : typing.Optional[str]
+            Filter to values for a single tag key
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        typing.List[TagValue]
+            Successfully retrieved tag values
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.list_tag_values(
+                key="key",
+            )
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.list_tag_values(key=key, request_options=request_options)
+        return _response.data
+
+    async def delete_tag_value(
+        self, key: str, *, value: str, request_options: typing.Optional[RequestOptions] = None
+    ) -> TagValueDeleteResponse:
+        """
+        Soft-delete a grouped tag (key, value) and remove that label from every workflow carrying it (cascade). The value rides in the body so values containing '/' stay addressable. Returns how many workflows the label was removed from.
+
+        Parameters
+        ----------
+        key : str
+            Tag key (group)
+
+        value : str
+            Tag value (label) under the key to soft-delete.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        TagValueDeleteResponse
+            Successfully deleted tag value
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.delete_tag_value(
+                key="env",
+                value="value",
+            )
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.delete_tag_value(key, value=value, request_options=request_options)
+        return _response.data
+
+    async def update_tag_value(
+        self, key: str, *, value: str, color: str, request_options: typing.Optional[RequestOptions] = None
+    ) -> TagValue:
+        """
+        Recolor a grouped tag (key, value). The value is supplied in the body so values containing '/' stay addressable. The new color must be a palette name.
+
+        Parameters
+        ----------
+        key : str
+            Tag key (group)
+
+        value : str
+            Tag value (label) under the key to recolor.
+
+        color : str
+            Palette color name to assign to this (key, value).
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        TagValue
+            Successfully recolored tag value
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.update_tag_value(
+                key="env",
+                value="value",
+                color="color",
+            )
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.update_tag_value(
+            key, value=value, color=color, request_options=request_options
+        )
+        return _response.data
+
+    async def rename_tag_value(
+        self, key: str, *, value: str, new_value: str, request_options: typing.Optional[RequestOptions] = None
+    ) -> TagValueRenameResponse:
+        """
+        Rename a grouped tag (key, value) to (key, new_value). The cascade re-tags every workflow carrying the old label; the new label inherits the old color. Both values ride in the body so values containing '/' stay addressable. Rejects with 409 when the new value already exists for the key.
+
+        Parameters
+        ----------
+        key : str
+            Tag key (group)
+
+        value : str
+            Current tag value (label) under the key to rename.
+
+        new_value : str
+            New tag value (label) to rename it to.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        TagValueRenameResponse
+            Successfully renamed tag value
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.rename_tag_value(
+                key="env",
+                value="value",
+                new_value="new_value",
+            )
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.rename_tag_value(
+            key, value=value, new_value=new_value, request_options=request_options
+        )
+        return _response.data
+
+    async def batch_get_workflow_tags(
+        self,
+        *,
+        workflow_permanent_ids: typing.Optional[str] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> WorkflowTagsBatchResponse:
+        """
+        Batch fetch current tags for many workflows. Avoids N+1 on the workflows-list page.
+
+        Parameters
+        ----------
+        workflow_permanent_ids : typing.Optional[str]
+            Comma-separated workflow permanent IDs
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        WorkflowTagsBatchResponse
+            Successfully retrieved tags
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.batch_get_workflow_tags(
+                workflow_permanent_ids="workflow_permanent_ids",
+            )
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.batch_get_workflow_tags(
+            workflow_permanent_ids=workflow_permanent_ids, request_options=request_options
+        )
+        return _response.data
+
+    async def batch_get_workflow_tags_post(
+        self,
+        *,
+        workflow_permanent_ids: typing.Optional[typing.Sequence[str]] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> WorkflowTagsBatchResponse:
+        """
+        Batch fetch current tags for many workflows (POST variant for id lists exceeding URL length).
+
+        Parameters
+        ----------
+        workflow_permanent_ids : typing.Optional[typing.Sequence[str]]
+            Workflow permanent IDs to fetch tags for.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        WorkflowTagsBatchResponse
+            Successfully retrieved tags
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.batch_get_workflow_tags_post()
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.batch_get_workflow_tags_post(
+            workflow_permanent_ids=workflow_permanent_ids, request_options=request_options
+        )
+        return _response.data
+
+    async def batch_get_run_tags(
+        self, *, workflow_run_ids: typing.Optional[str] = None, request_options: typing.Optional[RequestOptions] = None
+    ) -> RunTagsBatchResponse:
+        """
+        Batch fetch current tags for many workflow runs. Avoids N+1 on run-list pages.
+
+        Parameters
+        ----------
+        workflow_run_ids : typing.Optional[str]
+            Comma-separated workflow run IDs
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        RunTagsBatchResponse
+            Successfully retrieved tags
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.batch_get_run_tags(
+                workflow_run_ids="workflow_run_ids",
+            )
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.batch_get_run_tags(
+            workflow_run_ids=workflow_run_ids, request_options=request_options
+        )
+        return _response.data
+
+    async def batch_get_run_tags_post(
+        self,
+        *,
+        workflow_run_ids: typing.Optional[typing.Sequence[str]] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> RunTagsBatchResponse:
+        """
+        Batch fetch current tags for many workflow runs (POST variant for id lists exceeding URL length).
+
+        Parameters
+        ----------
+        workflow_run_ids : typing.Optional[typing.Sequence[str]]
+            Workflow run IDs to fetch tags for.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        RunTagsBatchResponse
+            Successfully retrieved tags
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.batch_get_run_tags_post()
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.batch_get_run_tags_post(
+            workflow_run_ids=workflow_run_ids, request_options=request_options
+        )
         return _response.data
 
     async def get_run_artifacts(
@@ -3181,7 +5810,7 @@ class AsyncSkyvern:
         *,
         request: typing.Optional[RetryRunWebhookRequest] = None,
         request_options: typing.Optional[RequestOptions] = None,
-    ) -> typing.Optional[typing.Any]:
+    ) -> RunWebhookReplayResponse:
         """
         Retry sending the webhook for a run
 
@@ -3197,7 +5826,7 @@ class AsyncSkyvern:
 
         Returns
         -------
-        typing.Optional[typing.Any]
+        RunWebhookReplayResponse
             Successful Response
 
         Examples
@@ -3264,69 +5893,70 @@ class AsyncSkyvern:
         _response = await self._raw_client.get_run_timeline(run_id, request_options=request_options)
         return _response.data
 
-    async def get_workflow_runs(
+    async def get_version(self, *, request_options: typing.Optional[RequestOptions] = None) -> typing.Dict[str, str]:
+        """
+        Returns the current Skyvern server version (git SHA for official builds).
+
+        Parameters
+        ----------
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        typing.Dict[str, str]
+            Current server version
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.get_version()
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.get_version(request_options=request_options)
+        return _response.data
+
+    async def get_runs_v2(
         self,
         *,
         page: typing.Optional[int] = None,
         page_size: typing.Optional[int] = None,
-        status: typing.Optional[typing.Union[WorkflowRunStatus, typing.Sequence[WorkflowRunStatus]]] = None,
+        status: typing.Optional[typing.Union[RunStatus, typing.Sequence[RunStatus]]] = None,
         search_key: typing.Optional[str] = None,
-        error_code: typing.Optional[str] = None,
+        run_type: typing.Optional[typing.Union[RunType, typing.Sequence[RunType]]] = None,
         request_options: typing.Optional[RequestOptions] = None,
-    ) -> typing.List[WorkflowRun]:
+    ) -> typing.List[TaskRunListItem]:
         """
-        List workflow runs across all workflows for the current organization.
-
-        Results are paginated and can be filtered by **status**, **search_key**, and **error_code**. All filters are combined with **AND** logic — a run must match every supplied filter to be returned.
-
-        ### search_key
-
-        A case-insensitive substring search that matches against **any** of the following fields:
-
-        | Searched field | Description |
-        |---|---|
-        | `workflow_run_id` | The unique run identifier (e.g. `wr_123…`) |
-        | Parameter **key** | The `key` of any workflow parameter definition associated with the run |
-        | Parameter **description** | The `description` of any workflow parameter definition |
-        | Run parameter **value** | The actual value supplied for any parameter when the run was created |
-        | `extra_http_headers` | Extra HTTP headers attached to the run (searched as raw JSON text) |
-
-        Soft-deleted parameter definitions are excluded from key/description matching. A run is returned if **any** of the fields above contain the search term.
-
-        ### error_code
-
-        An **exact-match** filter against the `error_code` field inside each task's `errors` JSON array. A run matches if **any** of its tasks contains an error object with a matching `error_code` value. Error codes are user-defined strings set during workflow execution (e.g. `INVALID_CREDENTIALS`, `LOGIN_FAILED`, `CAPTCHA_DETECTED`).
-
-        ### Combining filters
-
-        All query parameters use AND logic:
-        - `?status=failed` — only failed runs
-        - `?status=failed&error_code=LOGIN_FAILED` — failed runs **and** have a LOGIN_FAILED error
-        - `?status=failed&error_code=LOGIN_FAILED&search_key=prod_credential` — all three conditions must match
-
         Parameters
         ----------
         page : typing.Optional[int]
-            Page number for pagination.
 
         page_size : typing.Optional[int]
-            Number of runs to return per page.
 
-        status : typing.Optional[typing.Union[WorkflowRunStatus, typing.Sequence[WorkflowRunStatus]]]
-            Filter by one or more run statuses.
+        status : typing.Optional[typing.Union[RunStatus, typing.Sequence[RunStatus]]]
 
         search_key : typing.Optional[str]
-            Case-insensitive substring search across: workflow run ID, parameter key, parameter description, run parameter value, and extra HTTP headers. A run is returned if any of these fields match. Soft-deleted parameter definitions are excluded from key/description matching.
+            Case-insensitive substring search (min 3 chars for trigram index).
 
-        error_code : typing.Optional[str]
-            Exact-match filter on the error_code field inside each task's errors JSON array. A run matches if any of its tasks contains an error with a matching error_code. Error codes are user-defined strings set during workflow execution.
+        run_type : typing.Optional[typing.Union[RunType, typing.Sequence[RunType]]]
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
 
         Returns
         -------
-        typing.List[WorkflowRun]
+        typing.List[TaskRunListItem]
             Successful Response
 
         Examples
@@ -3341,134 +5971,32 @@ class AsyncSkyvern:
 
 
         async def main() -> None:
-            await client.get_workflow_runs(
+            await client.get_runs_v2(
                 page=1,
                 page_size=1,
                 search_key="search_key",
-                error_code="error_code",
             )
 
 
         asyncio.run(main())
         """
-        _response = await self._raw_client.get_workflow_runs(
+        _response = await self._raw_client.get_runs_v2(
             page=page,
             page_size=page_size,
             status=status,
             search_key=search_key,
-            error_code=error_code,
+            run_type=run_type,
             request_options=request_options,
         )
         return _response.data
 
-    async def get_workflow(
-        self,
-        workflow_permanent_id: str,
-        *,
-        version: typing.Optional[int] = None,
-        template: typing.Optional[bool] = None,
-        request_options: typing.Optional[RequestOptions] = None,
-    ) -> Workflow:
-        """
-        Parameters
-        ----------
-        workflow_permanent_id : str
-
-        version : typing.Optional[int]
-
-        template : typing.Optional[bool]
-
-        request_options : typing.Optional[RequestOptions]
-            Request-specific configuration.
-
-        Returns
-        -------
-        Workflow
-            Successful Response
-
-        Examples
-        --------
-        import asyncio
-
-        from skyvern import AsyncSkyvern
-
-        client = AsyncSkyvern(
-            api_key="YOUR_API_KEY",
-        )
-
-
-        async def main() -> None:
-            await client.get_workflow(
-                workflow_permanent_id="workflow_permanent_id",
-                version=1,
-                template=True,
-            )
-
-
-        asyncio.run(main())
-        """
-        _response = await self._raw_client.get_workflow(
-            workflow_permanent_id, version=version, template=template, request_options=request_options
-        )
-        return _response.data
-
-    async def get_workflow_versions(
-        self,
-        workflow_permanent_id: str,
-        *,
-        template: typing.Optional[bool] = None,
-        request_options: typing.Optional[RequestOptions] = None,
-    ) -> typing.List[Workflow]:
-        """
-        Get all versions of a workflow by its permanent ID.
-
-        Parameters
-        ----------
-        workflow_permanent_id : str
-
-        template : typing.Optional[bool]
-
-        request_options : typing.Optional[RequestOptions]
-            Request-specific configuration.
-
-        Returns
-        -------
-        typing.List[Workflow]
-            Successful Response
-
-        Examples
-        --------
-        import asyncio
-
-        from skyvern import AsyncSkyvern
-
-        client = AsyncSkyvern(
-            api_key="YOUR_API_KEY",
-        )
-
-
-        async def main() -> None:
-            await client.get_workflow_versions(
-                workflow_permanent_id="workflow_permanent_id",
-                template=True,
-            )
-
-
-        asyncio.run(main())
-        """
-        _response = await self._raw_client.get_workflow_versions(
-            workflow_permanent_id, template=template, request_options=request_options
-        )
-        return _response.data
-
     async def upload_file(
-        self, *, file: core.File, request_options: typing.Optional[RequestOptions] = None
+        self, *, file: str, request_options: typing.Optional[RequestOptions] = None
     ) -> UploadFileResponse:
         """
         Parameters
         ----------
-        file : core.File
-            See core.File for more documentation
+        file : str
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -3490,7 +6018,9 @@ class AsyncSkyvern:
 
 
         async def main() -> None:
-            await client.upload_file()
+            await client.upload_file(
+                file="file",
+            )
 
 
         asyncio.run(main())
@@ -3499,15 +6029,32 @@ class AsyncSkyvern:
         return _response.data
 
     async def list_browser_profiles(
-        self, *, include_deleted: typing.Optional[bool] = None, request_options: typing.Optional[RequestOptions] = None
+        self,
+        *,
+        page: typing.Optional[int] = None,
+        page_size: typing.Optional[int] = None,
+        include_deleted: typing.Optional[bool] = None,
+        search_key: typing.Optional[str] = None,
+        managed: typing.Optional[bool] = None,
+        request_options: typing.Optional[RequestOptions] = None,
     ) -> typing.List[BrowserProfile]:
         """
         Get all browser profiles for the organization
 
         Parameters
         ----------
+        page : typing.Optional[int]
+
+        page_size : typing.Optional[int]
+
         include_deleted : typing.Optional[bool]
             Include deleted browser profiles
+
+        search_key : typing.Optional[str]
+            Case-insensitive substring search across: browser profile name and description. A profile is returned if either field matches.
+
+        managed : typing.Optional[bool]
+            Omit to return all profiles; false returns only user-created profiles; true returns only auto-managed profiles.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -3530,14 +6077,23 @@ class AsyncSkyvern:
 
         async def main() -> None:
             await client.list_browser_profiles(
+                page=1,
+                page_size=1,
                 include_deleted=True,
+                search_key="search_key",
+                managed=True,
             )
 
 
         asyncio.run(main())
         """
         _response = await self._raw_client.list_browser_profiles(
-            include_deleted=include_deleted, request_options=request_options
+            page=page,
+            page_size=page_size,
+            include_deleted=include_deleted,
+            search_key=search_key,
+            managed=managed,
+            request_options=request_options,
         )
         return _response.data
 
@@ -3548,10 +6104,12 @@ class AsyncSkyvern:
         description: typing.Optional[str] = OMIT,
         browser_session_id: typing.Optional[str] = OMIT,
         workflow_run_id: typing.Optional[str] = OMIT,
+        proxy_location: typing.Optional[CreateBrowserProfileRequestProxyLocation] = OMIT,
+        proxy_session_id: typing.Optional[str] = OMIT,
         request_options: typing.Optional[RequestOptions] = None,
     ) -> BrowserProfile:
         """
-        Create a browser profile from a persistent browser session or workflow run.
+        Create a blank browser profile, or create one from a persistent browser session or workflow run.
 
         Parameters
         ----------
@@ -3562,10 +6120,16 @@ class AsyncSkyvern:
             Optional profile description
 
         browser_session_id : typing.Optional[str]
-            Persistent browser session to convert into a profile
+            Persistent browser session to convert into a profile. Omit for a blank profile.
 
         workflow_run_id : typing.Optional[str]
-            Workflow run whose persisted session should be captured
+            Workflow run whose persisted session should be captured. Omit for a blank profile.
+
+        proxy_location : typing.Optional[CreateBrowserProfileRequestProxyLocation]
+            Optional proxy location for this profile's pinned proxy identity.
+
+        proxy_session_id : typing.Optional[str]
+            Explicit sticky-session id for this profile's pinned proxy identity.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -3599,6 +6163,8 @@ class AsyncSkyvern:
             description=description,
             browser_session_id=browser_session_id,
             workflow_run_id=workflow_run_id,
+            proxy_location=proxy_location,
+            proxy_session_id=proxy_session_id,
             request_options=request_options,
         )
         return _response.data
@@ -3684,6 +6250,78 @@ class AsyncSkyvern:
         _response = await self._raw_client.delete_browser_profile(profile_id, request_options=request_options)
         return _response.data
 
+    async def update_browser_profile(
+        self,
+        profile_id: str,
+        *,
+        name: typing.Optional[str] = OMIT,
+        description: typing.Optional[str] = OMIT,
+        proxy_location: typing.Optional[UpdateBrowserProfileRequestProxyLocation] = OMIT,
+        proxy_session_id: typing.Optional[str] = OMIT,
+        rotate_proxy_session_id: typing.Optional[bool] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> BrowserProfile:
+        """
+        Update a browser profile's name and/or description
+
+        Parameters
+        ----------
+        profile_id : str
+            The ID of the browser profile to update. browser_profile_id starts with `bp_`
+
+        name : typing.Optional[str]
+            New name for the browser profile
+
+        description : typing.Optional[str]
+            New description for the browser profile
+
+        proxy_location : typing.Optional[UpdateBrowserProfileRequestProxyLocation]
+            Optional proxy location for this profile's pinned proxy identity.
+
+        proxy_session_id : typing.Optional[str]
+            Opaque Skyvern-managed proxy sticky-session id.
+
+        rotate_proxy_session_id : typing.Optional[bool]
+            Rotate the Skyvern-managed proxy sticky-session id for this profile.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        BrowserProfile
+            Successfully updated browser profile
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.update_browser_profile(
+                profile_id="bp_123456",
+            )
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.update_browser_profile(
+            profile_id,
+            name=name,
+            description=description,
+            proxy_location=proxy_location,
+            proxy_session_id=proxy_session_id,
+            rotate_proxy_session_id=rotate_proxy_session_id,
+            request_options=request_options,
+        )
+        return _response.data
+
     async def get_browser_sessions(
         self, *, request_options: typing.Optional[RequestOptions] = None
     ) -> typing.List[BrowserSessionResponse]:
@@ -3723,10 +6361,14 @@ class AsyncSkyvern:
     async def create_browser_session(
         self,
         *,
+        url: typing.Optional[str] = OMIT,
         timeout: typing.Optional[int] = OMIT,
-        proxy_location: typing.Optional[ProxyLocation] = OMIT,
+        proxy_location: typing.Optional[CreateBrowserSessionRequestProxyLocation] = OMIT,
+        proxy_session_id: typing.Optional[str] = OMIT,
         extensions: typing.Optional[typing.Sequence[Extensions]] = OMIT,
         browser_type: typing.Optional[PersistentBrowserType] = OMIT,
+        browser_profile_id: typing.Optional[str] = OMIT,
+        generate_browser_profile: typing.Optional[bool] = OMIT,
         request_options: typing.Optional[RequestOptions] = None,
     ) -> BrowserSessionResponse:
         """
@@ -3734,10 +6376,13 @@ class AsyncSkyvern:
 
         Parameters
         ----------
-        timeout : typing.Optional[int]
-            Timeout in minutes for the session. Timeout is applied after the session is started. Must be between 5 and 1440. Defaults to 60.
+        url : typing.Optional[str]
+            Optional URL to open when the standalone browser session starts.
 
-        proxy_location : typing.Optional[ProxyLocation]
+        timeout : typing.Optional[int]
+            Timeout in minutes for the session. Timeout is applied after the session is started. Must be between 5 and 240. Defaults to 60.
+
+        proxy_location : typing.Optional[CreateBrowserSessionRequestProxyLocation]
 
             Geographic Proxy location to route the browser traffic through. This is only available in Skyvern Cloud.
 
@@ -3752,9 +6397,17 @@ class AsyncSkyvern:
             - RESIDENTIAL_DE: Germany
             - RESIDENTIAL_NZ: New Zealand
             - RESIDENTIAL_PH: Philippines
+            - RESIDENTIAL_KR: South Korea
+            - RESIDENTIAL_SA: Saudi Arabia
             - RESIDENTIAL_ZA: South Africa
             - RESIDENTIAL_AR: Argentina
             - RESIDENTIAL_AU: Australia
+            - RESIDENTIAL_BR: Brazil
+            - RESIDENTIAL_TR: Turkey
+            - RESIDENTIAL_CA: Canada
+            - RESIDENTIAL_MX: Mexico
+            - RESIDENTIAL_IT: Italy
+            - RESIDENTIAL_NL: Netherlands
             - RESIDENTIAL_ISP: ISP proxy
             - US-CA: California (deprecated, routes through RESIDENTIAL_ISP)
             - US-NY: New York (deprecated, routes through RESIDENTIAL_ISP)
@@ -3763,11 +6416,23 @@ class AsyncSkyvern:
             - US-WA: Washington (deprecated, routes through RESIDENTIAL_ISP)
             - NONE: No proxy
 
+            For self-hosted deployments, you can pass a custom proxy URL as a dict: {"url": "http://user:password@proxy.example.com:8080"}. This routes the browser through your own proxy server and takes precedence over any globally configured proxy pool.
+             Can also be a GeoTarget object for granular city/state targeting: {"country": "US", "subdivision": "CA", "city": "San Francisco"}, or a custom proxy URL dict for self-hosted deployments: {"url": "http://user:password@proxy.example.com:8080"}
+
+        proxy_session_id : typing.Optional[str]
+            Opaque Skyvern-managed proxy sticky-session id for pinned Residential ISP sessions.
+
         extensions : typing.Optional[typing.Sequence[Extensions]]
             A list of extensions to install in the browser session.
 
         browser_type : typing.Optional[PersistentBrowserType]
             The type of browser to use for the session.
+
+        browser_profile_id : typing.Optional[str]
+            ID of a browser profile to load into this session (restores cookies, localStorage, etc.). browser_profile_id starts with `bp_`.
+
+        generate_browser_profile : typing.Optional[bool]
+            When true, the session's browser profile (cookies, localStorage, etc.) is saved to storage when the session ends so it can be turned into a reusable browser profile. Defaults to false to avoid storing profiles for sessions that never need them. Sessions started with a browser_profile_id always persist their profile regardless of this flag.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -3795,10 +6460,14 @@ class AsyncSkyvern:
         asyncio.run(main())
         """
         _response = await self._raw_client.create_browser_session(
+            url=url,
             timeout=timeout,
             proxy_location=proxy_location,
+            proxy_session_id=proxy_session_id,
             extensions=extensions,
             browser_type=browser_type,
+            browser_profile_id=browser_profile_id,
+            generate_browser_profile=generate_browser_profile,
             request_options=request_options,
         )
         return _response.data
@@ -3844,6 +6513,57 @@ class AsyncSkyvern:
         _response = await self._raw_client.close_browser_session(browser_session_id, request_options=request_options)
         return _response.data
 
+    async def extend_browser_session(
+        self,
+        browser_session_id: str,
+        *,
+        additional_minutes: int,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> BrowserSessionResponse:
+        """
+        Extend a live browser session by a number of minutes. Sessions are created with a timeout of at most 240 minutes and can be extended, one or more times, up to a total lifetime of 360 minutes (6 hours). The minutes are added to the session's current deadline. A request for more than the remaining headroom is granted the remainder, and the response carries a warning. The response's `timeout` is the session's new total budget in minutes, counted from when the session started.
+
+        Parameters
+        ----------
+        browser_session_id : str
+            The ID of the browser session. browser_session_id starts with `pbs_`
+
+        additional_minutes : int
+            Minutes to add to the session's current deadline. A session can be extended, one or more times, up to a total lifetime of 360 minutes (6 hours) counted from when it started; a request for more than the remaining headroom is granted the remainder and the response carries a warning.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        BrowserSessionResponse
+            Successfully extended browser session
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.extend_browser_session(
+                browser_session_id="pbs_123456",
+                additional_minutes=1,
+            )
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.extend_browser_session(
+            browser_session_id, additional_minutes=additional_minutes, request_options=request_options
+        )
+        return _response.data
+
     async def get_browser_session(
         self, browser_session_id: str, *, request_options: typing.Optional[RequestOptions] = None
     ) -> BrowserSessionResponse:
@@ -3885,6 +6605,57 @@ class AsyncSkyvern:
         _response = await self._raw_client.get_browser_session(browser_session_id, request_options=request_options)
         return _response.data
 
+    async def update_browser_session(
+        self,
+        browser_session_id: str,
+        *,
+        generate_browser_profile: bool,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> BrowserSessionResponse:
+        """
+        Update a live browser session. Currently supports toggling generate_browser_profile, which is read when the session ends to decide whether to save its browser profile. A session hosted by an external browser provider fixes it at creation and returns 409.
+
+        Parameters
+        ----------
+        browser_session_id : str
+            The ID of the browser session. browser_session_id starts with `pbs_`
+
+        generate_browser_profile : bool
+            Enable or disable saving this session's browser profile when it ends. Can be toggled while the session is still alive, except on a session hosted by an external browser provider, where it is fixed when the session is created (409); the value is read at session teardown.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        BrowserSessionResponse
+            Successfully updated browser session
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.update_browser_session(
+                browser_session_id="pbs_123456",
+                generate_browser_profile=True,
+            )
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.update_browser_session(
+            browser_session_id, generate_browser_profile=generate_browser_profile, request_options=request_options
+        )
+        return _response.data
+
     async def send_totp_code(
         self,
         *,
@@ -3893,6 +6664,7 @@ class AsyncSkyvern:
         task_id: typing.Optional[str] = OMIT,
         workflow_id: typing.Optional[str] = OMIT,
         workflow_run_id: typing.Optional[str] = OMIT,
+        otp_request_id: typing.Optional[str] = OMIT,
         source: typing.Optional[str] = OMIT,
         expired_at: typing.Optional[dt.datetime] = OMIT,
         type: typing.Optional[OtpType] = OMIT,
@@ -3918,6 +6690,9 @@ class AsyncSkyvern:
         workflow_run_id : typing.Optional[str]
             The workflow run id that the TOTP code is for. It can be the workflow run id of the workflow run that the TOTP code is for.
 
+        otp_request_id : typing.Optional[str]
+            Explicit request marker for strict run-bound OTP delivery. When present, the guarded delivery endpoint is used.
+
         source : typing.Optional[str]
             An optional field. The source of the TOTP code. e.g. email, sms, etc.
 
@@ -3925,7 +6700,7 @@ class AsyncSkyvern:
             The timestamp when the TOTP code expires
 
         type : typing.Optional[OtpType]
-            Optional. If provided, forces extraction of this specific OTP type (totp or magic_link). Use this when the content contains multiple OTP types and you want to specify which one to extract.
+            Deprecated compatibility field. Skyvern auto-detects the OTP type from content, so this value does not constrain extraction.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -3961,6 +6736,7 @@ class AsyncSkyvern:
             task_id=task_id,
             workflow_id=workflow_id,
             workflow_run_id=workflow_run_id,
+            otp_request_id=otp_request_id,
             source=source,
             expired_at=expired_at,
             type=type,
@@ -3973,6 +6749,9 @@ class AsyncSkyvern:
         *,
         page: typing.Optional[int] = None,
         page_size: typing.Optional[int] = None,
+        vault_type: typing.Optional[CredentialVaultType] = None,
+        credential_type: typing.Optional[SkyvernForgeSdkSchemasCredentialsCredentialType] = None,
+        search: typing.Optional[str] = None,
         request_options: typing.Optional[RequestOptions] = None,
     ) -> typing.List[CredentialResponse]:
         """
@@ -3985,6 +6764,15 @@ class AsyncSkyvern:
 
         page_size : typing.Optional[int]
             Number of items per page
+
+        vault_type : typing.Optional[CredentialVaultType]
+            Filter credentials by vault type (e.g. 'skyvern', 'custom', 'bitwarden', 'azure_vault')
+
+        credential_type : typing.Optional[SkyvernForgeSdkSchemasCredentialsCredentialType]
+            Filter credentials by type (e.g. 'password', 'credit_card', 'secret')
+
+        search : typing.Optional[str]
+            Case-insensitive search across credential name, username, secret label, and card details
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -4009,13 +6797,21 @@ class AsyncSkyvern:
             await client.get_credentials(
                 page=1,
                 page_size=10,
+                vault_type="skyvern",
+                credential_type="password",
+                search="search",
             )
 
 
         asyncio.run(main())
         """
         _response = await self._raw_client.get_credentials(
-            page=page, page_size=page_size, request_options=request_options
+            page=page,
+            page_size=page_size,
+            vault_type=vault_type,
+            credential_type=credential_type,
+            search=search,
+            request_options=request_options,
         )
         return _response.data
 
@@ -4025,6 +6821,11 @@ class AsyncSkyvern:
         name: str,
         credential_type: SkyvernForgeSdkSchemasCredentialsCredentialType,
         credential: CreateCredentialRequestCredential,
+        vault_type: typing.Optional[CredentialVaultType] = OMIT,
+        proxy_location: typing.Optional[CreateCredentialRequestProxyLocation] = OMIT,
+        proxy_session_id: typing.Optional[str] = OMIT,
+        rotate_proxy_session_id: typing.Optional[bool] = OMIT,
+        tested_url: typing.Optional[str] = OMIT,
         request_options: typing.Optional[RequestOptions] = None,
     ) -> CredentialResponse:
         """
@@ -4040,6 +6841,21 @@ class AsyncSkyvern:
 
         credential : CreateCredentialRequestCredential
             The credential data to store
+
+        vault_type : typing.Optional[CredentialVaultType]
+            Which vault to store this credential in. If omitted, uses the instance default. Use this to mix Skyvern-hosted and custom credentials within the same organization.
+
+        proxy_location : typing.Optional[CreateCredentialRequestProxyLocation]
+            Optional proxy location for this credential's pinned proxy identity.
+
+        proxy_session_id : typing.Optional[str]
+            Optional advanced reuse key for this credential's pinned proxy identity.
+
+        rotate_proxy_session_id : typing.Optional[bool]
+            Rotate the Skyvern-managed proxy sticky-session id when updating this credential.
+
+        tested_url : typing.Optional[str]
+            Login page URL used during the credential test
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -4062,12 +6878,11 @@ class AsyncSkyvern:
 
         async def main() -> None:
             await client.create_credential(
-                name="My Credential",
+                name="Amazon Login",
                 credential_type="password",
                 credential=NonEmptyPasswordCredential(
                     password="securepassword123",
                     username="user@example.com",
-                    totp="JBSWY3DPEHPK3PXP",
                 ),
             )
 
@@ -4075,7 +6890,15 @@ class AsyncSkyvern:
         asyncio.run(main())
         """
         _response = await self._raw_client.create_credential(
-            name=name, credential_type=credential_type, credential=credential, request_options=request_options
+            name=name,
+            credential_type=credential_type,
+            credential=credential,
+            vault_type=vault_type,
+            proxy_location=proxy_location,
+            proxy_session_id=proxy_session_id,
+            rotate_proxy_session_id=rotate_proxy_session_id,
+            tested_url=tested_url,
+            request_options=request_options,
         )
         return _response.data
 
@@ -4086,6 +6909,11 @@ class AsyncSkyvern:
         name: str,
         credential_type: SkyvernForgeSdkSchemasCredentialsCredentialType,
         credential: CreateCredentialRequestCredential,
+        vault_type: typing.Optional[CredentialVaultType] = OMIT,
+        proxy_location: typing.Optional[CreateCredentialRequestProxyLocation] = OMIT,
+        proxy_session_id: typing.Optional[str] = OMIT,
+        rotate_proxy_session_id: typing.Optional[bool] = OMIT,
+        tested_url: typing.Optional[str] = OMIT,
         request_options: typing.Optional[RequestOptions] = None,
     ) -> CredentialResponse:
         """
@@ -4104,6 +6932,21 @@ class AsyncSkyvern:
 
         credential : CreateCredentialRequestCredential
             The credential data to store
+
+        vault_type : typing.Optional[CredentialVaultType]
+            Which vault to store this credential in. If omitted, uses the instance default. Use this to mix Skyvern-hosted and custom credentials within the same organization.
+
+        proxy_location : typing.Optional[CreateCredentialRequestProxyLocation]
+            Optional proxy location for this credential's pinned proxy identity.
+
+        proxy_session_id : typing.Optional[str]
+            Optional advanced reuse key for this credential's pinned proxy identity.
+
+        rotate_proxy_session_id : typing.Optional[bool]
+            Rotate the Skyvern-managed proxy sticky-session id when updating this credential.
+
+        tested_url : typing.Optional[str]
+            Login page URL used during the credential test
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
@@ -4127,10 +6970,10 @@ class AsyncSkyvern:
         async def main() -> None:
             await client.update_credential(
                 credential_id="cred_1234567890",
-                name="My Credential",
+                name="Amazon Login",
                 credential_type="password",
                 credential=NonEmptyPasswordCredential(
-                    password="newpassword123",
+                    password="securepassword123",
                     username="user@example.com",
                 ),
             )
@@ -4143,6 +6986,11 @@ class AsyncSkyvern:
             name=name,
             credential_type=credential_type,
             credential=credential,
+            vault_type=vault_type,
+            proxy_location=proxy_location,
+            proxy_session_id=proxy_session_id,
+            rotate_proxy_session_id=rotate_proxy_session_id,
+            tested_url=tested_url,
             request_options=request_options,
         )
         return _response.data
@@ -4228,10 +7076,182 @@ class AsyncSkyvern:
         _response = await self._raw_client.get_credential(credential_id, request_options=request_options)
         return _response.data
 
+    async def list_custom_llms(
+        self, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> CustomLlmListResponse:
+        """
+        List the custom LLM configurations available to the current organization.
+
+        Parameters
+        ----------
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        CustomLlmListResponse
+            Successful Response
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.list_custom_llms()
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.list_custom_llms(request_options=request_options)
+        return _response.data
+
+    async def create_custom_llm(
+        self, *, config: CustomLlmConfig, request_options: typing.Optional[RequestOptions] = None
+    ) -> CustomLlmResponse:
+        """
+        Create a custom LLM configuration for the current organization.
+
+        Parameters
+        ----------
+        config : CustomLlmConfig
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        CustomLlmResponse
+            Successful Response
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern, CustomLlmConfig
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.create_custom_llm(
+                config=CustomLlmConfig(
+                    display_name="display_name",
+                    provider="openai_compatible",
+                    model_name="model_name",
+                ),
+            )
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.create_custom_llm(config=config, request_options=request_options)
+        return _response.data
+
+    async def update_custom_llm(
+        self, custom_llm_id: str, *, config: CustomLlmConfig, request_options: typing.Optional[RequestOptions] = None
+    ) -> CustomLlmResponse:
+        """
+        Update a custom LLM configuration for the current organization.
+
+        Parameters
+        ----------
+        custom_llm_id : str
+            The custom LLM id.
+
+        config : CustomLlmConfig
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        CustomLlmResponse
+            Successful Response
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern, CustomLlmConfig
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.update_custom_llm(
+                custom_llm_id="custom_llm_id",
+                config=CustomLlmConfig(
+                    display_name="display_name",
+                    provider="openai_compatible",
+                    model_name="model_name",
+                ),
+            )
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.update_custom_llm(
+            custom_llm_id, config=config, request_options=request_options
+        )
+        return _response.data
+
+    async def delete_custom_llm(
+        self, custom_llm_id: str, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> ClearOrganizationAuthTokenResponse:
+        """
+        Delete a custom LLM configuration for the current organization.
+
+        Parameters
+        ----------
+        custom_llm_id : str
+            The custom LLM id.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        ClearOrganizationAuthTokenResponse
+            Successful Response
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.delete_custom_llm(
+                custom_llm_id="custom_llm_id",
+            )
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.delete_custom_llm(custom_llm_id, request_options=request_options)
+        return _response.data
+
     async def login(
         self,
         *,
-        credential_type: SkyvernSchemasRunBlocksCredentialType,
+        credential_type: SkyvernSchemasCredentialTypeCredentialType,
+        user_agent: typing.Optional[str] = None,
         url: typing.Optional[str] = OMIT,
         webhook_url: typing.Optional[str] = OMIT,
         proxy_location: typing.Optional[ProxyLocation] = OMIT,
@@ -4241,6 +7261,7 @@ class AsyncSkyvern:
         browser_profile_id: typing.Optional[str] = OMIT,
         browser_address: typing.Optional[str] = OMIT,
         extra_http_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
+        cdp_connect_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
         max_screenshot_scrolling_times: typing.Optional[int] = OMIT,
         prompt: typing.Optional[str] = OMIT,
         credential_id: typing.Optional[str] = OMIT,
@@ -4259,8 +7280,10 @@ class AsyncSkyvern:
 
         Parameters
         ----------
-        credential_type : SkyvernSchemasRunBlocksCredentialType
+        credential_type : SkyvernSchemasCredentialTypeCredentialType
             Where to get the credential from
+
+        user_agent : typing.Optional[str]
 
         url : typing.Optional[str]
             Website URL
@@ -4288,6 +7311,9 @@ class AsyncSkyvern:
 
         extra_http_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
             Additional HTTP headers to include in requests
+
+        cdp_connect_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
+            HTTP headers attached ONLY to the CDP WebSocket handshake when connecting to a remote browser via browser_address. Never forwarded to target websites.
 
         max_screenshot_scrolling_times : typing.Optional[int]
             Maximum number of times to scroll for screenshots
@@ -4343,6 +7369,7 @@ class AsyncSkyvern:
 
         async def main() -> None:
             await client.login(
+                user_agent="x-user-agent",
                 credential_type="skyvern",
             )
 
@@ -4351,6 +7378,7 @@ class AsyncSkyvern:
         """
         _response = await self._raw_client.login(
             credential_type=credential_type,
+            user_agent=user_agent,
             url=url,
             webhook_url=webhook_url,
             proxy_location=proxy_location,
@@ -4360,6 +7388,7 @@ class AsyncSkyvern:
             browser_profile_id=browser_profile_id,
             browser_address=browser_address,
             extra_http_headers=extra_http_headers,
+            cdp_connect_headers=cdp_connect_headers,
             max_screenshot_scrolling_times=max_screenshot_scrolling_times,
             prompt=prompt,
             credential_id=credential_id,
@@ -4379,6 +7408,7 @@ class AsyncSkyvern:
         self,
         *,
         navigation_goal: str,
+        user_agent: typing.Optional[str] = None,
         url: typing.Optional[str] = OMIT,
         webhook_url: typing.Optional[str] = OMIT,
         proxy_location: typing.Optional[ProxyLocation] = OMIT,
@@ -4388,6 +7418,7 @@ class AsyncSkyvern:
         browser_profile_id: typing.Optional[str] = OMIT,
         browser_address: typing.Optional[str] = OMIT,
         extra_http_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
+        cdp_connect_headers: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
         max_screenshot_scrolling_times: typing.Optional[int] = OMIT,
         download_suffix: typing.Optional[str] = OMIT,
         download_timeout: typing.Optional[float] = OMIT,
@@ -4401,6 +7432,8 @@ class AsyncSkyvern:
         ----------
         navigation_goal : str
             Instructions for navigating to and downloading the file
+
+        user_agent : typing.Optional[str]
 
         url : typing.Optional[str]
             Website URL
@@ -4428,6 +7461,9 @@ class AsyncSkyvern:
 
         extra_http_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
             Additional HTTP headers to include in requests
+
+        cdp_connect_headers : typing.Optional[typing.Dict[str, typing.Optional[str]]]
+            HTTP headers attached ONLY to the CDP WebSocket handshake when connecting to a remote browser via browser_address. Never forwarded to target websites.
 
         max_screenshot_scrolling_times : typing.Optional[int]
             Maximum number of times to scroll for screenshots
@@ -4462,6 +7498,7 @@ class AsyncSkyvern:
 
         async def main() -> None:
             await client.download_files(
+                user_agent="x-user-agent",
                 navigation_goal="navigation_goal",
             )
 
@@ -4470,6 +7507,7 @@ class AsyncSkyvern:
         """
         _response = await self._raw_client.download_files(
             navigation_goal=navigation_goal,
+            user_agent=user_agent,
             url=url,
             webhook_url=webhook_url,
             proxy_location=proxy_location,
@@ -4479,6 +7517,7 @@ class AsyncSkyvern:
             browser_profile_id=browser_profile_id,
             browser_address=browser_address,
             extra_http_headers=extra_http_headers,
+            cdp_connect_headers=cdp_connect_headers,
             max_screenshot_scrolling_times=max_screenshot_scrolling_times,
             download_suffix=download_suffix,
             download_timeout=download_timeout,
@@ -4681,47 +7720,6 @@ class AsyncSkyvern:
         _response = await self._raw_client.deploy_script(script_id, files=files, request_options=request_options)
         return _response.data
 
-    async def clear_workflow_cache(
-        self, workflow_permanent_id: str, *, request_options: typing.Optional[RequestOptions] = None
-    ) -> ClearCacheResponse:
-        """
-        Clear all cached scripts for a specific workflow. This will trigger script regeneration on subsequent runs.
-
-        Parameters
-        ----------
-        workflow_permanent_id : str
-            The workflow permanent ID to clear cache for
-
-        request_options : typing.Optional[RequestOptions]
-            Request-specific configuration.
-
-        Returns
-        -------
-        ClearCacheResponse
-            Successful Response
-
-        Examples
-        --------
-        import asyncio
-
-        from skyvern import AsyncSkyvern
-
-        client = AsyncSkyvern(
-            api_key="YOUR_API_KEY",
-        )
-
-
-        async def main() -> None:
-            await client.clear_workflow_cache(
-                workflow_permanent_id="wpid_abc123",
-            )
-
-
-        asyncio.run(main())
-        """
-        _response = await self._raw_client.clear_workflow_cache(workflow_permanent_id, request_options=request_options)
-        return _response.data
-
     async def run_sdk_action(
         self,
         *,
@@ -4790,29 +7788,31 @@ class AsyncSkyvern:
         )
         return _response.data
 
-    async def create_checkout_session_api_v1billing_checkout_post(
-        self, *, tier: PlanTier, request_options: typing.Optional[RequestOptions] = None
-    ) -> CheckoutSessionResponse:
+    async def update_workflow_folder(
+        self,
+        workflow_permanent_id: str,
+        *,
+        folder_id: typing.Optional[str] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> Workflow:
         """
-        Create a Stripe Checkout Session for subscribing to a tier.
-
-        Frontend should redirect the user to the returned URL.
-        After successful checkout, Stripe will send a webhook that we handle
-        to store the subscription and initialize billing state.
-
-        Returns 400 if org already has an active subscription (use portal instead).
+        Update a workflow's folder assignment for the latest version
 
         Parameters
         ----------
-        tier : PlanTier
+        workflow_permanent_id : str
+            Workflow permanent ID
+
+        folder_id : typing.Optional[str]
+            Folder ID to assign workflow to. Set to null to remove from folder.
 
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
 
         Returns
         -------
-        CheckoutSessionResponse
-            Successful Response
+        Workflow
+            Successfully updated workflow folder
 
         Examples
         --------
@@ -4826,40 +7826,36 @@ class AsyncSkyvern:
 
 
         async def main() -> None:
-            await client.create_checkout_session_api_v1billing_checkout_post(
-                tier="free",
+            await client.update_workflow_folder(
+                workflow_permanent_id="wpid_123",
             )
 
 
         asyncio.run(main())
         """
-        _response = await self._raw_client.create_checkout_session_api_v1billing_checkout_post(
-            tier=tier, request_options=request_options
+        _response = await self._raw_client.update_workflow_folder(
+            workflow_permanent_id, folder_id=folder_id, request_options=request_options
         )
         return _response.data
 
-    async def create_portal_session_api_v1billing_portal_post(
-        self, *, request_options: typing.Optional[RequestOptions] = None
-    ) -> PortalSessionResponse:
+    async def get_workflow_tags(
+        self, workflow_permanent_id: str, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> TagsResponse:
         """
-        Create a Stripe Customer Portal session for managing subscription.
-
-        Frontend should redirect the user to the returned URL.
-        The portal allows users to:
-        - Update payment methods
-        - Upgrade/downgrade plans
-        - Cancel subscription
-        - View invoices
+        Get the current tag state for a workflow.
 
         Parameters
         ----------
+        workflow_permanent_id : str
+            Workflow permanent ID
+
         request_options : typing.Optional[RequestOptions]
             Request-specific configuration.
 
         Returns
         -------
-        PortalSessionResponse
-            Successful Response
+        TagsResponse
+            Successfully retrieved tags
 
         Examples
         --------
@@ -4873,96 +7869,567 @@ class AsyncSkyvern:
 
 
         async def main() -> None:
-            await client.create_portal_session_api_v1billing_portal_post()
-
-
-        asyncio.run(main())
-        """
-        _response = await self._raw_client.create_portal_session_api_v1billing_portal_post(
-            request_options=request_options
-        )
-        return _response.data
-
-    async def get_organization_billing_api_v1billing_state_get(
-        self, *, request_options: typing.Optional[RequestOptions] = None
-    ) -> typing.Optional[BillingStateResponse]:
-        """
-        Parameters
-        ----------
-        request_options : typing.Optional[RequestOptions]
-            Request-specific configuration.
-
-        Returns
-        -------
-        typing.Optional[BillingStateResponse]
-            Successful Response
-
-        Examples
-        --------
-        import asyncio
-
-        from skyvern import AsyncSkyvern
-
-        client = AsyncSkyvern(
-            api_key="YOUR_API_KEY",
-        )
-
-
-        async def main() -> None:
-            await client.get_organization_billing_api_v1billing_state_get()
-
-
-        asyncio.run(main())
-        """
-        _response = await self._raw_client.get_organization_billing_api_v1billing_state_get(
-            request_options=request_options
-        )
-        return _response.data
-
-    async def change_tier_api_v1billing_change_tier_post(
-        self, *, tier: PlanTier, request_options: typing.Optional[RequestOptions] = None
-    ) -> ChangeTierResponse:
-        """
-        Redirect to Stripe Portal for tier changes.
-        Portal handles proration based on configured settings:
-        - Upgrades: Immediate proration charge
-        - Downgrades: Apply at end of billing period
-
-        Parameters
-        ----------
-        tier : PlanTier
-
-        request_options : typing.Optional[RequestOptions]
-            Request-specific configuration.
-
-        Returns
-        -------
-        ChangeTierResponse
-            Successful Response
-
-        Examples
-        --------
-        import asyncio
-
-        from skyvern import AsyncSkyvern
-
-        client = AsyncSkyvern(
-            api_key="YOUR_API_KEY",
-        )
-
-
-        async def main() -> None:
-            await client.change_tier_api_v1billing_change_tier_post(
-                tier="free",
+            await client.get_workflow_tags(
+                workflow_permanent_id="wpid_123",
             )
 
 
         asyncio.run(main())
         """
-        _response = await self._raw_client.change_tier_api_v1billing_change_tier_post(
-            tier=tier, request_options=request_options
+        _response = await self._raw_client.get_workflow_tags(workflow_permanent_id, request_options=request_options)
+        return _response.data
+
+    async def apply_workflow_tags(
+        self,
+        workflow_permanent_id: str,
+        *,
+        tags: typing.Optional[typing.Sequence[TagInput]] = OMIT,
+        tags_to_delete: typing.Optional[typing.Sequence[TagDeleteInput]] = OMIT,
+        colors: typing.Optional[typing.Dict[str, typing.Optional[str]]] = OMIT,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> TagsResponse:
+        """
+        Atomically apply tag changes to a workflow. Sets and deletes happen in one transaction; same-key collisions resolve set-wins.
+
+        Parameters
+        ----------
+        workflow_permanent_id : str
+            Workflow permanent ID
+
+        tags : typing.Optional[typing.Sequence[TagInput]]
+            Tags to set (overwrite). List of {key?, value} objects.
+
+        tags_to_delete : typing.Optional[typing.Sequence[TagDeleteInput]]
+            Tags to soft-delete. List of {key?, value?} targets.
+
+        colors : typing.Optional[typing.Dict[str, typing.Optional[str]]]
+            Optional map of grouped tag key to palette color name for the value being set. Keys absent from this map keep their existing color or receive a random palette color.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        TagsResponse
+            Successfully applied tag changes
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.apply_workflow_tags(
+                workflow_permanent_id="wpid_123",
+            )
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.apply_workflow_tags(
+            workflow_permanent_id,
+            tags=tags,
+            tags_to_delete=tags_to_delete,
+            colors=colors,
+            request_options=request_options,
         )
         return _response.data
+
+    async def delete_workflow_tag(
+        self, workflow_permanent_id: str, key: str, *, request_options: typing.Optional[RequestOptions] = None
+    ) -> TagsResponse:
+        """
+        Soft-delete a single tag from a workflow. Writes a DELETE event row.
+
+        Parameters
+        ----------
+        workflow_permanent_id : str
+            Workflow permanent ID
+
+        key : str
+            Tag key to delete
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        TagsResponse
+            Successfully deleted tag (or no-op if absent)
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.delete_workflow_tag(
+                workflow_permanent_id="wpid_123",
+                key="env",
+            )
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.delete_workflow_tag(
+            workflow_permanent_id, key, request_options=request_options
+        )
+        return _response.data
+
+    async def get_workflow_tag_history(
+        self,
+        workflow_permanent_id: str,
+        *,
+        limit: typing.Optional[int] = None,
+        since: typing.Optional[dt.datetime] = None,
+        key: typing.Optional[str] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> TagHistoryResponse:
+        """
+        Chronological tag-event log for a workflow (newest first). Includes SET and DELETE events.
+
+        Parameters
+        ----------
+        workflow_permanent_id : str
+            Workflow permanent ID
+
+        limit : typing.Optional[int]
+            Max events to return
+
+        since : typing.Optional[dt.datetime]
+            Only return events at or after this timestamp
+
+        key : typing.Optional[str]
+            Filter to events for a single tag key
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        TagHistoryResponse
+            Successfully retrieved tag history
+
+        Examples
+        --------
+        import asyncio
+        import datetime
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.get_workflow_tag_history(
+                workflow_permanent_id="wpid_123",
+                limit=1,
+                since=datetime.datetime.fromisoformat(
+                    "2024-01-15 09:30:00+00:00",
+                ),
+                key="key",
+            )
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.get_workflow_tag_history(
+            workflow_permanent_id, limit=limit, since=since, key=key, request_options=request_options
+        )
+        return _response.data
+
+    async def retry_workflow_run(
+        self,
+        workflow_run_id: str,
+        *,
+        otp_request_id: typing.Optional[str] = None,
+        max_steps_override: typing.Optional[int] = None,
+        user_agent: typing.Optional[str] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> WorkflowRunResponse:
+        """
+        Retry a workflow run using the original run parameters.
+
+        Parameters
+        ----------
+        workflow_run_id : str
+            The id of the workflow run to retry.
+
+        otp_request_id : typing.Optional[str]
+            A fresh explicit marker for a strict OTP-bound retry. Omission preserves legacy retry behavior.
+
+        max_steps_override : typing.Optional[int]
+
+        user_agent : typing.Optional[str]
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        WorkflowRunResponse
+            Successfully retried workflow run
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.retry_workflow_run(
+                workflow_run_id="wr_123",
+                max_steps_override=1,
+                user_agent="x-user-agent",
+            )
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.retry_workflow_run(
+            workflow_run_id,
+            otp_request_id=otp_request_id,
+            max_steps_override=max_steps_override,
+            user_agent=user_agent,
+            request_options=request_options,
+        )
+        return _response.data
+
+    async def get_workflow_runs(
+        self,
+        *,
+        page: typing.Optional[int] = None,
+        page_size: typing.Optional[int] = None,
+        status: typing.Optional[typing.Union[WorkflowRunStatus, typing.Sequence[WorkflowRunStatus]]] = None,
+        search_key: typing.Optional[str] = None,
+        error_code: typing.Optional[str] = None,
+        created_at_start: typing.Optional[dt.datetime] = None,
+        created_at_end: typing.Optional[dt.datetime] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> typing.List[WorkflowRun]:
+        """
+        List workflow runs across all workflows for the current organization.
+
+        Results are paginated and can be filtered by **status**, **search_key**, and **error_code**. All filters are combined with **AND** logic — a run must match every supplied filter to be returned.
+
+        ### search_key
+
+        A case-insensitive substring search that matches against **any** of the following fields:
+
+        | Searched field | Description |
+        |---|---|
+        | `workflow_run_id` | The unique run identifier (e.g. `wr_123…`) |
+        | Parameter **key** | The `key` of any workflow parameter definition associated with the run |
+        | Parameter **description** | The `description` of any workflow parameter definition |
+        | Run parameter **value** | The actual value supplied for any parameter when the run was created |
+        | `extra_http_headers` | Extra HTTP headers attached to the run (searched as raw JSON text) |
+
+        Soft-deleted parameter definitions are excluded from key/description matching. A run is returned if **any** of the fields above contain the search term.
+
+        ### error_code
+
+        An **exact-match** filter against the `error_code` field inside each task's `errors` JSON array. A run matches if **any** of its tasks contains an error object with a matching `error_code` value. Error codes are user-defined strings set during workflow execution (e.g. `INVALID_CREDENTIALS`, `LOGIN_FAILED`, `CAPTCHA_DETECTED`).
+
+        ### Combining filters
+
+        All query parameters use AND logic:
+        - `?status=failed` — only failed runs
+        - `?status=failed&error_code=LOGIN_FAILED` — failed runs **and** have a LOGIN_FAILED error
+        - `?status=failed&error_code=LOGIN_FAILED&search_key=prod_credential` — all three conditions must match
+
+        Parameters
+        ----------
+        page : typing.Optional[int]
+            Page number for pagination.
+
+        page_size : typing.Optional[int]
+            Number of runs to return per page.
+
+        status : typing.Optional[typing.Union[WorkflowRunStatus, typing.Sequence[WorkflowRunStatus]]]
+            Filter by one or more run statuses.
+
+        search_key : typing.Optional[str]
+            Case-insensitive substring search across: workflow run ID, parameter key, parameter description, run parameter value, and extra HTTP headers. A run is returned if any of these fields match. Soft-deleted parameter definitions are excluded from key/description matching.
+
+        error_code : typing.Optional[str]
+            Exact-match filter on the error_code field inside each task's errors JSON array. A run matches if any of its tasks contains an error with a matching error_code. Error codes are user-defined strings set during workflow execution.
+
+        created_at_start : typing.Optional[dt.datetime]
+            Only include runs created at or after this time. Pass a timezone-aware datetime: a naive one is sent with the local timezone of the machine making the call, not as UTC. Supplying it replaces the 30-day default window of a free-text search_key.
+
+        created_at_end : typing.Optional[dt.datetime]
+            Only include runs created strictly before this time. Pass a timezone-aware datetime: a naive one is sent with the local timezone of the machine making the call, not as UTC. Without created_at_start, a free-text search_key covers the 30 days before this time.
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        typing.List[WorkflowRun]
+            Successful Response
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.get_workflow_runs(
+                page=1,
+                page_size=1,
+                search_key="search_key",
+                error_code="error_code",
+            )
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.get_workflow_runs(
+            page=page,
+            page_size=page_size,
+            status=status,
+            search_key=search_key,
+            error_code=error_code,
+            created_at_start=created_at_start,
+            created_at_end=created_at_end,
+            request_options=request_options,
+        )
+        return _response.data
+
+    async def get_workflow_runs_by_id(
+        self,
+        workflow_id: str,
+        *,
+        page: typing.Optional[int] = None,
+        page_size: typing.Optional[int] = None,
+        status: typing.Optional[typing.Union[WorkflowRunStatus, typing.Sequence[WorkflowRunStatus]]] = None,
+        search_key: typing.Optional[str] = None,
+        error_code: typing.Optional[str] = None,
+        created_at_start: typing.Optional[dt.datetime] = None,
+        created_at_end: typing.Optional[dt.datetime] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> typing.List[WorkflowRun]:
+        """
+        List runs for a specific workflow.
+
+        Supports filtering by **status**, **search_key**, and **error_code**. All filters are combined with **AND** logic.
+
+        ### search_key
+
+        Case-insensitive substring search across: workflow run ID, parameter key, parameter description, run parameter value, and extra HTTP headers. Soft-deleted parameter definitions are excluded.
+
+        ### error_code
+
+        Exact-match filter on the `error_code` field inside each task's `errors` JSON array. A run matches if any of its tasks contains an error with a matching `error_code`.
+
+        Parameters
+        ----------
+        workflow_id : str
+
+        page : typing.Optional[int]
+            Page number for pagination.
+
+        page_size : typing.Optional[int]
+            Number of runs to return per page.
+
+        status : typing.Optional[typing.Union[WorkflowRunStatus, typing.Sequence[WorkflowRunStatus]]]
+            Filter by one or more run statuses.
+
+        search_key : typing.Optional[str]
+            Case-insensitive substring search across: workflow run ID, parameter key, parameter description, run parameter value, and extra HTTP headers. A run is returned if any of these fields match. Soft-deleted parameter definitions are excluded from key/description matching.
+
+        error_code : typing.Optional[str]
+            Exact-match filter on the error_code field inside each task's errors JSON array. A run matches if any of its tasks contains an error with a matching error_code. Error codes are user-defined strings set during workflow execution.
+
+        created_at_start : typing.Optional[dt.datetime]
+            Only include runs created at or after this UTC timestamp (ISO 8601).
+
+        created_at_end : typing.Optional[dt.datetime]
+            Only include runs created strictly before this UTC timestamp (ISO 8601).
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        typing.List[WorkflowRun]
+            Successful Response
+
+        Examples
+        --------
+        import asyncio
+        import datetime
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.get_workflow_runs_by_id(
+                workflow_id="workflow_id",
+                page=1,
+                page_size=1,
+                search_key="search_key",
+                error_code="error_code",
+                created_at_start=datetime.datetime.fromisoformat(
+                    "2024-01-15 09:30:00+00:00",
+                ),
+                created_at_end=datetime.datetime.fromisoformat(
+                    "2024-01-15 09:30:00+00:00",
+                ),
+            )
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.get_workflow_runs_by_id(
+            workflow_id,
+            page=page,
+            page_size=page_size,
+            status=status,
+            search_key=search_key,
+            error_code=error_code,
+            created_at_start=created_at_start,
+            created_at_end=created_at_end,
+            request_options=request_options,
+        )
+        return _response.data
+
+    async def get_workflow(
+        self,
+        workflow_permanent_id: str,
+        *,
+        version: typing.Optional[int] = None,
+        template: typing.Optional[bool] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> Workflow:
+        """
+        Parameters
+        ----------
+        workflow_permanent_id : str
+
+        version : typing.Optional[int]
+
+        template : typing.Optional[bool]
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        Workflow
+            Successful Response
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.get_workflow(
+                workflow_permanent_id="workflow_permanent_id",
+                version=1,
+                template=True,
+            )
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.get_workflow(
+            workflow_permanent_id, version=version, template=template, request_options=request_options
+        )
+        return _response.data
+
+    async def get_workflow_versions(
+        self,
+        workflow_permanent_id: str,
+        *,
+        template: typing.Optional[bool] = None,
+        request_options: typing.Optional[RequestOptions] = None,
+    ) -> typing.List[Workflow]:
+        """
+        Get all versions of a workflow by its permanent ID.
+
+        Parameters
+        ----------
+        workflow_permanent_id : str
+
+        template : typing.Optional[bool]
+
+        request_options : typing.Optional[RequestOptions]
+            Request-specific configuration.
+
+        Returns
+        -------
+        typing.List[Workflow]
+            Successful Response
+
+        Examples
+        --------
+        import asyncio
+
+        from skyvern import AsyncSkyvern
+
+        client = AsyncSkyvern(
+            api_key="YOUR_API_KEY",
+        )
+
+
+        async def main() -> None:
+            await client.get_workflow_versions(
+                workflow_permanent_id="workflow_permanent_id",
+                template=True,
+            )
+
+
+        asyncio.run(main())
+        """
+        _response = await self._raw_client.get_workflow_versions(
+            workflow_permanent_id, template=template, request_options=request_options
+        )
+        return _response.data
+
+    @property
+    def artifacts(self):
+        if self._artifacts is None:
+            from .artifacts.client import AsyncArtifactsClient  # noqa: E402
+
+            self._artifacts = AsyncArtifactsClient(client_wrapper=self._client_wrapper)
+        return self._artifacts
 
     @property
     def scripts(self):
@@ -4971,6 +8438,22 @@ class AsyncSkyvern:
 
             self._scripts = AsyncScriptsClient(client_wrapper=self._client_wrapper)
         return self._scripts
+
+    @property
+    def schedules(self):
+        if self._schedules is None:
+            from .schedules.client import AsyncSchedulesClient  # noqa: E402
+
+            self._schedules = AsyncSchedulesClient(client_wrapper=self._client_wrapper)
+        return self._schedules
+
+    @property
+    def agents(self):
+        if self._agents is None:
+            from .agents.client import AsyncAgentsClient  # noqa: E402
+
+            self._agents = AsyncAgentsClient(client_wrapper=self._client_wrapper)
+        return self._agents
 
 
 def _get_base_url(*, base_url: typing.Optional[str] = None, environment: SkyvernEnvironment) -> str:

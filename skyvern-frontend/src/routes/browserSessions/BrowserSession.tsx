@@ -1,9 +1,18 @@
-import { ReloadIcon, StopIcon } from "@radix-ui/react-icons";
-import { useState } from "react";
-import { Outlet, useLocation, useParams } from "react-router-dom";
+import { Cross2Icon, ReloadIcon } from "@radix-ui/react-icons";
+import { useEffect, useState } from "react";
+import {
+  NavLink,
+  Outlet,
+  useLocation,
+  useParams,
+  useSearchParams,
+} from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 
+import { cn } from "@/util/utils";
+
 import { getClient } from "@/api/AxiosClient";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -16,30 +25,112 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { BrowserStream } from "@/components/BrowserStream";
-import { LogoMinimized } from "@/components/LogoMinimized";
-import { SwitchBarNavigation } from "@/components/SwitchBarNavigation";
+import { BrowserIcon } from "@/components/icons/BrowserIcon";
 import { Toaster } from "@/components/ui/toaster";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { useCredentialGetter } from "@/hooks/useCredentialGetter";
 import { useCloseBrowserSessionMutation } from "@/routes/browserSessions/hooks/useCloseBrowserSessionMutation";
-import { CopyText } from "@/routes/workflows/editor/Workspace";
+import { SaveSessionAsBrowserProfileDialog } from "@/routes/browserProfiles/SaveSessionAsBrowserProfileDialog";
+import { useBackgroundBrowserProfileCreate } from "@/routes/browserProfiles/hooks/useBackgroundBrowserProfileCreate";
+import { useBrowserProfileCreateStore } from "@/store/useBrowserProfileCreateStore";
+import { CopyButton } from "@/components/CopyButton";
 import { type BrowserSession as BrowserSessionType } from "@/routes/workflows/types/browserSessionTypes";
+import {
+  resolveStreamTransport,
+  useBrowserStreamingMode,
+} from "@/hooks/useRuntimeConfig";
+import {
+  EXTERNAL_BROWSER_DIAGNOSTIC,
+  StreamModeBadge,
+  StreamStatusPanel,
+  type StreamMode,
+} from "@/routes/streaming/StreamDiagnostics";
 
+import { getBrowserSessionRefetchIntervalMs } from "./browserSessionQueryUtils";
 import { BrowserSessionDownloads } from "./BrowserSessionDownloads";
+import { BrowserSessionOccupiedBy } from "./BrowserSessionOccupiedBy";
 import { BrowserSessionVideo } from "./BrowserSessionVideo";
+import { BrowserSessionStream } from "./BrowserSessionStream";
+import { BrowserSessionTimeline } from "./BrowserSessionTimeline";
+import { BrowserSessionWorkflowRuns } from "./BrowserSessionWorkflowRuns";
+import {
+  canViewBrowserSessionLive,
+  getBrowserSessionTabFromPathname,
+  getBrowserSessionTabOptions,
+  getSessionControlsState,
+} from "./BrowserSession.utils";
 
-type TabName = "stream" | "recordings" | "downloads";
+// PersistentBrowserSessionStatus values (skyvern/forge/sdk/schemas/persistent_browser_sessions.py)
+const BROWSER_SESSION_STATUS_BADGE_VARIANT: Record<
+  string,
+  "success" | "warning" | "destructive" | "secondary"
+> = {
+  completed: "success",
+  failed: "destructive",
+  timeout: "destructive",
+  running: "warning",
+  retry: "warning",
+  created: "secondary",
+};
+
+function BrowserTabStrip({
+  options,
+}: {
+  options: { label: string; to: string }[];
+}) {
+  const [searchParams] = useSearchParams();
+  return (
+    // Scrolls rather than clips: on a short pane the window narrows to the preview,
+    // and the five tabs plus the docked controls stop fitting around ~540px.
+    <div className="flex min-w-0 items-end gap-0.5 overflow-x-auto">
+      {options.map((option) => (
+        <NavLink
+          key={option.to}
+          to={`${option.to}?${searchParams.toString()}`}
+          replace
+          className={({ isActive }) =>
+            cn(
+              "flex-shrink-0 rounded-t-md px-3 py-1.5 text-sm",
+              "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-slate-500",
+              isActive
+                ? // Same surface as the toolbar directly beneath, so the active tab
+                  // reads as fused to the window rather than sitting on top of it.
+                  "bg-slate-800 text-foreground"
+                : "text-slate-400 hover:bg-slate-800/50 hover:text-foreground",
+            )
+          }
+        >
+          {option.label}
+        </NavLink>
+      ))}
+    </div>
+  );
+}
 
 function BrowserSession() {
   const { browserSessionId } = useParams();
   const location = useLocation();
-  const activeTab: TabName = location.pathname.endsWith("/recordings")
-    ? "recordings"
-    : location.pathname.endsWith("/downloads")
-      ? "downloads"
-      : "stream";
+  const activeTab = getBrowserSessionTabFromPathname(location.pathname);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
+  const [isSaveProfileDialogOpen, setIsSaveProfileDialogOpen] = useState(false);
+  const [vncFailed, setVncFailed] = useState(false);
+  const [previewWidth, setPreviewWidth] = useState<number | null>(null);
+  const { browserStreamingMode } = useBrowserStreamingMode();
+
+  useEffect(() => {
+    setVncFailed(false);
+  }, [browserSessionId]);
 
   const credentialGetter = useCredentialGetter();
+  const { startBackgroundCreate } = useBackgroundBrowserProfileCreate();
+  const activeProfileCreate = useBrowserProfileCreateStore(
+    (state) => state.active,
+  );
 
   const query = useQuery({
     queryKey: ["browserSession", browserSessionId],
@@ -51,13 +142,43 @@ function BrowserSession() {
       return response.data;
     },
     refetchInterval: (query) =>
-      query.state.data?.status === "running" ? 5000 : false,
+      getBrowserSessionRefetchIntervalMs(query.state.data),
   });
 
   const browserSession = query.data;
+  const canConnect = Boolean(browserSession?.browser_address);
+  const isExternal = browserSession?.source === "external";
+  const canViewLive = canViewBrowserSessionLive(browserSession);
+  const tabOptions = getBrowserSessionTabOptions(canViewLive);
+  // Only the Stream tab has a preview to size the window against; the other tabs
+  // hold tables and want the whole pane.
+  const windowWidth =
+    activeTab === "stream" && canViewLive ? previewWidth : null;
+  // A registered external browser has no stream; without this the global mode would mount one the server refuses.
+  const { showControls, isSavingProfile, showCloseSession } =
+    getSessionControlsState({
+      browserSessionId,
+      status: browserSession?.status,
+      savingProfileSessionId: activeProfileCreate?.browserSessionId,
+    });
+  const isCdpMode =
+    canConnect &&
+    !isExternal &&
+    resolveStreamTransport(
+      browserStreamingMode,
+      browserSession?.stream_transport,
+    ) === "cdp";
+  const streamMode: StreamMode = isCdpMode
+    ? "cdp"
+    : browserSession?.vnc_streaming_supported && !isExternal
+      ? vncFailed
+        ? "fallback"
+        : "vnc"
+      : "unavailable";
 
   const closeBrowserSessionMutation = useCloseBrowserSessionMutation({
     browserSessionId,
+    external: isExternal,
     onSuccess: () => {
       setIsDialogOpen(false);
     },
@@ -66,9 +187,9 @@ function BrowserSession() {
   if (query.isLoading) {
     return (
       <div className="h-screen w-full gap-4 p-6">
-        <div className="flex h-full w-full items-center justify-center">
-          {/* we need nice artwork here */}
-          Loading...
+        <div className="flex h-full w-full items-center justify-center gap-2 text-muted-foreground">
+          <ReloadIcon className="h-4 w-4 animate-spin" />
+          Loading browser session...
         </div>
       </div>
     );
@@ -87,33 +208,42 @@ function BrowserSession() {
 
   return (
     <div className="h-screen w-full gap-4 p-6">
-      <div className="flex h-full w-full flex-col items-start justify-start gap-2">
-        <div className="flex w-full flex-shrink-0 flex-row items-center justify-between rounded-lg border p-4">
+      {/* One window: the tab strip is its title bar, the stream's own toolbar sits
+          directly beneath, and both track the preview's width on the Stream tab. */}
+      <div
+        className={cn(
+          "mx-auto flex h-full min-w-0 max-w-full flex-col items-stretch justify-start",
+          // Switching off Stream snaps the window from the preview's width to the
+          // full pane; easing it reads as the window opening out rather than a jump.
+          "transition-[width] duration-200 ease-out motion-reduce:transition-none",
+        )}
+        style={windowWidth ? { width: windowWidth } : undefined}
+      >
+        <div className="flex w-full flex-shrink-0 flex-row items-center justify-between p-4">
           <div className="flex w-full flex-row items-center justify-start gap-2">
-            <LogoMinimized />
             <div className="text-xl">Browser Session</div>
+            {activeTab === "stream" && canViewLive && (
+              <StreamModeBadge mode={streamMode} />
+            )}
             {browserSession && (
               <div className="ml-auto flex flex-col items-end justify-end overflow-hidden">
                 <div className="flex items-center justify-end gap-2">
-                  <span
-                    className={`rounded px-2 py-0.5 text-xs font-medium ${
-                      browserSession.status === "running"
-                        ? "bg-green-500/20 text-green-500"
-                        : browserSession.status === "completed"
-                          ? "bg-blue-500/20 text-blue-500"
-                          : browserSession.status === "failed"
-                            ? "bg-red-500/20 text-red-500"
-                            : "bg-gray-500/20 text-gray-500"
-                    }`}
+                  <Badge
+                    variant={
+                      BROWSER_SESSION_STATUS_BADGE_VARIANT[
+                        browserSession.status
+                      ] ?? "secondary"
+                    }
                   >
                     {browserSession.status}
-                  </span>
+                  </Badge>
                   <div className="max-w-[20rem] truncate font-mono text-xs opacity-75">
                     {browserSession.browser_session_id}
                   </div>
-                  <CopyText
+                  <CopyButton
                     className="opacity-75 hover:opacity-100"
-                    text={browserSession.browser_session_id}
+                    value={browserSession.browser_session_id}
+                    ariaLabel="Copy session ID"
                   />
                 </div>
                 {browserSession.browser_address && (
@@ -121,67 +251,124 @@ function BrowserSession() {
                     <div className="max-w-[20rem] truncate font-mono text-xs opacity-75">
                       {browserSession.browser_address}
                     </div>
-                    <CopyText
+                    <CopyButton
                       className="opacity-75 hover:opacity-100"
-                      text={browserSession.browser_address}
+                      value={browserSession.browser_address}
+                      ariaLabel="Copy browser address"
                     />
                   </div>
+                )}
+                {browserSession.runnable_id && (
+                  <BrowserSessionOccupiedBy
+                    runnableId={browserSession.runnable_id}
+                  />
                 )}
               </div>
             )}
           </div>
         </div>
 
-        {/* Tab Navigation */}
-        <div className="flex w-full items-center justify-start gap-2">
-          <SwitchBarNavigation
-            options={[
-              { label: "Stream", to: "stream" },
-              { label: "Recordings", to: "recordings" },
-              { label: "Downloads", to: "downloads" },
-            ]}
-          />
+        {/* Title bar: section tabs left, session controls docked right. Controls come
+            after every tab in the DOM so keyboard order stays tabs-then-actions. */}
+        <div className="flex w-full flex-shrink-0 items-center gap-2 rounded-t-lg border border-b-0 bg-slate-900 px-2 pt-1">
+          <BrowserTabStrip options={tabOptions} />
 
-          {browserSessionId && browserSession?.status === "running" && (
-            <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
-              <DialogTrigger asChild>
-                <Button className="ml-auto" variant="secondary">
-                  <StopIcon className="mr-2 h-4 w-4" />
-                  Stop
+          {showControls && (
+            <div className="ml-auto flex flex-shrink-0 items-center gap-1 pb-1">
+              {!isExternal && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className={cn(
+                    "h-7 px-2 text-xs text-slate-300",
+                    isSavingProfile
+                      ? "cursor-not-allowed"
+                      : "hover:text-foreground",
+                  )}
+                  onClick={() => {
+                    if (isSavingProfile) {
+                      return;
+                    }
+                    setIsSaveProfileDialogOpen(true);
+                  }}
+                  // `disabled` would pull in the button base's
+                  // disabled:pointer-events-none (killing the title tooltip) and
+                  // disabled:opacity-50 (dimming the only in-progress feedback to
+                  // 3.9:1, under the 4.5:1 AA floor).
+                  aria-disabled={isSavingProfile}
+                  title={
+                    isSavingProfile ? "Saving profile — please wait" : undefined
+                  }
+                >
+                  {isSavingProfile ? (
+                    <ReloadIcon className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <BrowserIcon className="mr-1.5 h-3.5 w-3.5" />
+                  )}
+                  {isSavingProfile ? "Saving…" : "Save Profile"}
                 </Button>
-              </DialogTrigger>
-              <DialogContent>
-                <DialogHeader>
-                  <DialogTitle>Are you sure?</DialogTitle>
-                  <DialogDescription>
-                    Are you sure you want to stop (shut down) this browser
-                    session?
-                  </DialogDescription>
-                </DialogHeader>
-                <DialogFooter>
-                  <DialogClose asChild>
-                    <Button variant="secondary">Back</Button>
-                  </DialogClose>
-                  <Button
-                    variant="destructive"
-                    onClick={() => {
-                      closeBrowserSessionMutation.mutate();
-                    }}
-                    disabled={closeBrowserSessionMutation.isPending}
-                  >
-                    {closeBrowserSessionMutation.isPending && (
-                      <ReloadIcon className="mr-2 h-4 w-4 animate-spin" />
-                    )}
-                    Stop Browser Session
-                  </Button>
-                </DialogFooter>
-              </DialogContent>
-            </Dialog>
+              )}
+              {showCloseSession && (
+                <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
+                  <TooltipProvider>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <DialogTrigger asChild>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label={
+                              isExternal
+                                ? "Disconnect from browser"
+                                : "Close browser session"
+                            }
+                            className="h-7 w-7 text-slate-300 hover:bg-red-500/15 hover:text-red-300"
+                          >
+                            <Cross2Icon className="h-3.5 w-3.5" />
+                          </Button>
+                        </DialogTrigger>
+                      </TooltipTrigger>
+                      <TooltipContent>
+                        {isExternal ? "Disconnect" : "Close"}
+                      </TooltipContent>
+                    </Tooltip>
+                  </TooltipProvider>
+                  <DialogContent>
+                    <DialogHeader>
+                      <DialogTitle>Are you sure?</DialogTitle>
+                      <DialogDescription>
+                        {isExternal
+                          ? "Skyvern will disconnect from this browser. The browser itself keeps running."
+                          : "Are you sure you want to stop (shut down) this browser session?"}
+                      </DialogDescription>
+                    </DialogHeader>
+                    <DialogFooter>
+                      <DialogClose asChild>
+                        <Button variant="secondary">Back</Button>
+                      </DialogClose>
+                      <Button
+                        variant="destructive"
+                        onClick={() => {
+                          closeBrowserSessionMutation.mutate();
+                        }}
+                        disabled={closeBrowserSessionMutation.isPending}
+                      >
+                        {closeBrowserSessionMutation.isPending && (
+                          <ReloadIcon className="mr-2 h-4 w-4 animate-spin" />
+                        )}
+                        {isExternal ? "Disconnect" : "Stop Browser Session"}
+                      </Button>
+                    </DialogFooter>
+                  </DialogContent>
+                </Dialog>
+              )}
+            </div>
           )}
         </div>
 
-        {/* Tab Content */}
-        <div className="relative min-h-0 w-full flex-1 rounded-lg border p-4">
+        {/* No top border: the active tab shares the toolbar's surface, so a seam here
+            would cut the tab off from the window it belongs to. */}
+        <div className="relative min-h-0 w-full flex-1 overflow-hidden rounded-b-lg border border-t-0">
           <div
             className="absolute left-0 top-0 z-10 flex h-full w-full items-center justify-center"
             style={{
@@ -189,12 +376,36 @@ function BrowserSession() {
               pointerEvents: activeTab === "stream" ? "auto" : "none",
             }}
           >
-            <BrowserStream
-              browserSessionId={browserSessionId}
-              interactive={false}
-              showControlButtons={true}
-              isVisible={activeTab === "stream"}
-            />
+            {browserSession.browser_address_redacted &&
+              activeTab === "stream" && (
+                <div className="p-4 text-sm text-muted-foreground">
+                  Live view is unavailable with your current permissions.
+                </div>
+              )}
+            {canViewLive && isExternal && (
+              <StreamStatusPanel diagnostic={EXTERNAL_BROWSER_DIAGNOSTIC} />
+            )}
+            {canConnect && (isCdpMode || vncFailed) && browserSessionId && (
+              <BrowserSessionStream
+                browserSessionId={browserSessionId}
+                interactive={true}
+                showControlButtons={true}
+                enableUrlInput={true}
+                forceCdp={vncFailed}
+                onFrameWidthChange={setPreviewWidth}
+                showConsole={true}
+              />
+            )}
+            {canViewLive && streamMode === "vnc" && (
+              <BrowserStream
+                browserSessionId={browserSessionId}
+                browserSession={browserSession}
+                interactive={false}
+                showControlButtons={true}
+                isVisible={activeTab === "stream"}
+                onClose={() => setVncFailed(true)}
+              />
+            )}
           </div>
           <div
             className="absolute left-0 top-0 h-full w-full"
@@ -203,7 +414,10 @@ function BrowserSession() {
               pointerEvents: activeTab === "recordings" ? "auto" : "none",
             }}
           >
-            <BrowserSessionVideo />
+            <BrowserSessionVideo
+              browserSession={browserSession}
+              refreshBrowserSession={async () => (await query.refetch()).data}
+            />
           </div>
           <div
             className="absolute left-0 top-0 h-full w-full"
@@ -214,10 +428,37 @@ function BrowserSession() {
           >
             <BrowserSessionDownloads />
           </div>
+          <div
+            className="absolute left-0 top-0 h-full w-full"
+            style={{
+              visibility: activeTab === "timeline" ? "visible" : "hidden",
+              pointerEvents: activeTab === "timeline" ? "auto" : "none",
+            }}
+          >
+            <BrowserSessionTimeline />
+          </div>
+          <div
+            className="absolute left-0 top-0 h-full w-full overflow-auto p-1"
+            style={{
+              visibility: activeTab === "runs" ? "visible" : "hidden",
+              pointerEvents: activeTab === "runs" ? "auto" : "none",
+            }}
+          >
+            <BrowserSessionWorkflowRuns />
+          </div>
         </div>
       </div>
       <Outlet />
       <Toaster />
+      {browserSessionId && (
+        <SaveSessionAsBrowserProfileDialog
+          browserSessionId={browserSessionId}
+          isSessionRunning={browserSession?.status === "running"}
+          onStartBackgroundCreate={startBackgroundCreate}
+          open={isSaveProfileDialogOpen}
+          onOpenChange={setIsSaveProfileDialogOpen}
+        />
+      )}
     </div>
   );
 }

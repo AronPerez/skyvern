@@ -3,13 +3,19 @@ import typing
 from typing import Any, Literal, overload
 
 import structlog
-from playwright.async_api import Page
 
-from skyvern.client import GetRunResponse, SkyvernEnvironment, WorkflowRunResponse
-from skyvern.client.core import RequestOptions
-from skyvern.library.constants import DEFAULT_AGENT_HEARTBEAT_INTERVAL, DEFAULT_AGENT_TIMEOUT
-from skyvern.schemas.run_blocks import CredentialType
-from skyvern.schemas.runs import RunEngine, RunStatus, TaskRunResponse
+from skyvern.exceptions import require_local_extra_modules
+
+require_local_extra_modules("skyvern.library.skyvern_browser_page_agent")
+
+from playwright.async_api import Page  # noqa: E402
+
+from skyvern.client import GetRunResponse, SkyvernEnvironment, WorkflowRunResponse  # noqa: E402
+from skyvern.client.core import RequestOptions  # noqa: E402
+from skyvern.library.constants import DEFAULT_AGENT_HEARTBEAT_INTERVAL, DEFAULT_AGENT_TIMEOUT  # noqa: E402
+from skyvern.schemas.credential_type import CredentialType  # noqa: E402
+from skyvern.schemas.run_enums import RunEngine, RunStatus  # noqa: E402
+from skyvern.schemas.runs import TaskRunResponse  # noqa: E402
 
 if typing.TYPE_CHECKING:
     from skyvern.library.skyvern_browser import SkyvernBrowser
@@ -36,7 +42,7 @@ class SkyvernBrowserPageAgent:
     async def run_task(
         self,
         prompt: str,
-        engine: RunEngine = RunEngine.skyvern_v2,
+        engine: RunEngine = RunEngine.skyvern_v1,
         model: dict[str, Any] | None = None,
         url: str | None = None,
         webhook_url: str | None = None,
@@ -53,7 +59,7 @@ class SkyvernBrowserPageAgent:
 
         Args:
             prompt: Natural language description of the task to perform.
-            engine: The execution engine to use. Defaults to skyvern_v2.
+            engine: The execution engine to use. Defaults to skyvern_v1.
             model: LLM model configuration options.
             url: URL to navigate to. If not provided, uses the current page URL.
             webhook_url: URL to receive webhook notifications about task progress.
@@ -102,7 +108,7 @@ class SkyvernBrowserPageAgent:
     async def login(
         self,
         *,
-        credential_type: Literal[CredentialType.skyvern] = CredentialType.skyvern,
+        credential_type: Literal[CredentialType.skyvern, "skyvern"] = CredentialType.skyvern,  # type: ignore[valid-type]
         credential_id: str,
         url: str | None = None,
         prompt: str | None = None,
@@ -117,7 +123,7 @@ class SkyvernBrowserPageAgent:
     async def login(
         self,
         *,
-        credential_type: Literal[CredentialType.bitwarden],
+        credential_type: Literal[CredentialType.bitwarden, "bitwarden"],  # type: ignore[valid-type]
         bitwarden_item_id: str,
         bitwarden_collection_id: str | None = None,
         url: str | None = None,
@@ -133,7 +139,7 @@ class SkyvernBrowserPageAgent:
     async def login(
         self,
         *,
-        credential_type: Literal[CredentialType.onepassword],
+        credential_type: Literal[CredentialType.onepassword, "1password"],  # type: ignore[valid-type]
         onepassword_vault_id: str,
         onepassword_item_id: str,
         url: str | None = None,
@@ -149,7 +155,7 @@ class SkyvernBrowserPageAgent:
     async def login(
         self,
         *,
-        credential_type: Literal[CredentialType.azure_vault],
+        credential_type: Literal[CredentialType.azure_vault, "azure_vault"],  # type: ignore[valid-type]
         azure_vault_name: str,
         azure_vault_username_key: str,
         azure_vault_password_key: str,
@@ -166,7 +172,7 @@ class SkyvernBrowserPageAgent:
     async def login(
         self,
         *,
-        credential_type: CredentialType = CredentialType.skyvern,
+        credential_type: CredentialType | str = CredentialType.skyvern,
         url: str | None = None,
         credential_id: str | None = None,
         bitwarden_collection_id: str | None = None,
@@ -244,6 +250,8 @@ class SkyvernBrowserPageAgent:
             WorkflowRunResponse containing the login workflow execution results.
         """
 
+        credential_type = CredentialType(credential_type)
+
         LOG.info("Starting AI login workflow", credential_type=credential_type)
 
         workflow_run = await self._browser.skyvern.login(
@@ -297,7 +305,8 @@ class SkyvernBrowserPageAgent:
         Args:
             prompt: Instructions for navigating to and downloading the file.
             url: URL to navigate to for file download. If not provided, uses the current page URL.
-            download_suffix: Suffix or complete filename for the downloaded file.
+            download_suffix: Complete filename for the downloaded file. Supports
+                {{ original_filename }} to keep the name the site gave the file.
             download_timeout: Timeout in seconds for the download operation.
             max_steps_per_run: Maximum number of steps to execute.
             webhook_url: URL to receive webhook notifications about download progress.
@@ -341,6 +350,8 @@ class SkyvernBrowserPageAgent:
         webhook_url: str | None = None,
         totp_url: str | None = None,
         totp_identifier: str | None = None,
+        max_elapsed_time_minutes: int | None = None,
+        run_metadata: dict[str, str] | None = None,
         timeout: float = DEFAULT_AGENT_TIMEOUT,
     ) -> WorkflowRunResponse:
         """Run a workflow in the context of this page and wait for it to finish.
@@ -353,6 +364,8 @@ class SkyvernBrowserPageAgent:
             webhook_url: URL to receive webhook notifications about workflow progress.
             totp_url: URL to fetch TOTP codes from.
             totp_identifier: Identifier for TOTP authentication.
+            max_elapsed_time_minutes: Timeout this workflow run after the configured elapsed runtime in minutes.
+            run_metadata: String key/value metadata to attach to this workflow run.
             timeout: Maximum time in seconds to wait for workflow completion.
 
         Returns:
@@ -369,6 +382,8 @@ class SkyvernBrowserPageAgent:
             webhook_url=webhook_url,
             totp_url=totp_url,
             totp_identifier=totp_identifier,
+            max_elapsed_time_minutes=max_elapsed_time_minutes,
+            run_metadata=run_metadata,
             browser_session_id=self._browser.browser_session_id,
             browser_address=self._browser.browser_address,
             request_options=RequestOptions(additional_headers={"X-User-Agent": "skyvern-sdk"}),
@@ -386,7 +401,7 @@ class SkyvernBrowserPageAgent:
         async with asyncio.timeout(timeout):
             while True:
                 task_run = await self._browser.skyvern.get_run(run_id)
-                if RunStatus(task_run.status).is_final():
+                if RunStatus(task_run.status).is_final() and not getattr(task_run, "retry_pending", False):
                     break
                 await asyncio.sleep(DEFAULT_AGENT_HEARTBEAT_INTERVAL)
         return task_run

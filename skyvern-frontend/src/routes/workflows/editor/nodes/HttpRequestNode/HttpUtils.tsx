@@ -31,7 +31,7 @@ export function MethodBadge({
       case "DELETE":
         return "bg-red-100 text-red-800 border-red-300 dark:bg-red-900/20 dark:text-red-400 dark:border-red-800";
       case "PATCH":
-        return "bg-purple-100 text-purple-800 border-purple-300 dark:bg-purple-900/20 dark:text-purple-400 dark:border-purple-800";
+        return "bg-orange-100 text-orange-800 border-orange-300 dark:bg-orange-900/20 dark:text-orange-400 dark:border-orange-800";
       case "HEAD":
         return "bg-gray-100 text-gray-800 border-gray-300 dark:bg-gray-900/20 dark:text-gray-400 dark:border-gray-800";
       case "OPTIONS":
@@ -64,18 +64,18 @@ export function UrlValidator({ url }: { url: string }) {
   return (
     <div
       className={cn(
-        "flex items-center gap-1 text-xs",
+        "flex min-w-0 items-start gap-1 text-xs",
         validation.valid
           ? "text-green-600 dark:text-green-400"
           : "text-red-600 dark:text-red-400",
       )}
     >
       {validation.valid ? (
-        <CheckCircledIcon className="h-3 w-3" />
+        <CheckCircledIcon className="h-3 w-3 shrink-0" />
       ) : (
-        <ExclamationTriangleIcon className="h-3 w-3" />
+        <ExclamationTriangleIcon className="h-3 w-3 shrink-0" />
       )}
-      <span>{validation.message}</span>
+      <span className="min-w-0 break-words">{validation.message}</span>
     </div>
   );
 }
@@ -89,18 +89,18 @@ export function JsonValidator({ value }: { value: string }) {
   return (
     <div
       className={cn(
-        "flex items-center gap-1 text-xs",
+        "flex min-w-0 items-start gap-1 text-xs",
         validation.valid
           ? "text-green-600 dark:text-green-400"
           : "text-red-600 dark:text-red-400",
       )}
     >
       {validation.valid ? (
-        <CheckCircledIcon className="h-3 w-3" />
+        <CheckCircledIcon className="h-3 w-3 shrink-0" />
       ) : (
-        <ExclamationTriangleIcon className="h-3 w-3" />
+        <ExclamationTriangleIcon className="h-3 w-3 shrink-0" />
       )}
-      <span>{validation.message}</span>
+      <span className="min-w-0 break-words">{validation.message}</span>
     </div>
   );
 }
@@ -213,14 +213,14 @@ export function RequestPreview({
 
   return (
     <div className="rounded-md border bg-slate-50 p-3 dark:bg-slate-900/50">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <MethodBadge method={method} />
-          <span className="font-mono text-sm text-slate-600 dark:text-slate-400">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <MethodBadge method={method} className="shrink-0" />
+          <span className="truncate font-mono text-sm text-slate-600 dark:text-slate-400">
             {url || "No URL specified"}
           </span>
           {hasFiles && (
-            <Badge variant="outline" className="text-xs">
+            <Badge variant="outline" className="shrink-0 text-xs">
               Files
             </Badge>
           )}
@@ -229,7 +229,7 @@ export function RequestPreview({
           variant="ghost"
           size="sm"
           onClick={() => setExpanded(!expanded)}
-          className="h-6 text-xs"
+          className="h-6 shrink-0 text-xs"
         >
           {expanded ? "Hide" : "Show"} Details
         </Button>
@@ -237,6 +237,14 @@ export function RequestPreview({
 
       {expanded && (
         <div className="mt-3 space-y-2">
+          {/* URL */}
+          <div>
+            <div className="mb-1 text-xs font-medium">URL:</div>
+            <pre className="overflow-x-auto whitespace-pre-wrap break-all rounded bg-slate-100 p-2 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-400">
+              {url}
+            </pre>
+          </div>
+
           {/* Headers */}
           <div>
             <div className="mb-1 text-xs font-medium">Headers:</div>

@@ -9,11 +9,14 @@ export interface ActionBlockYaml {
     next_block_label?: string;
     continue_on_failure?: boolean;
     model?: Record<string, unknown>;
+    ignore_workflow_system_prompt?: boolean;
     next_loop_on_failure?: boolean;
     url?: string;
     title?: string;
     engine?: Skyvern.RunEngine;
     navigation_goal?: string;
+    selector?: string;
+    ai_fallback?: Skyvern.AiFallbackMode;
     error_code_mapping?: Record<string, string | undefined>;
     max_retries?: number;
     parameter_keys?: string[];

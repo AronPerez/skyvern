@@ -1,10 +1,14 @@
+import { Cross2Icon } from "@radix-ui/react-icons";
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { CreatorDirectoryBoundary } from "@/components/CreatorDirectoryBoundary";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea, ScrollAreaViewport } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
+import { WorkflowCreatorLabel } from "@/routes/workflows/components/WorkflowCreatorLabel";
+import { useCreatorColumnEnabled } from "@/store/WorkflowCreatorContext";
 import { basicLocalTimeFormat } from "@/util/timeFormat";
 import {
   useWorkflowVersionsQuery,
@@ -13,6 +17,7 @@ import {
 
 type Props = {
   workflowPermanentId: string;
+  onClose?: () => void;
   onCompare?: (
     version1: WorkflowVersion,
     version2: WorkflowVersion,
@@ -20,10 +25,15 @@ type Props = {
   ) => void;
 };
 
-function WorkflowHistoryPanel({ workflowPermanentId, onCompare }: Props) {
+function WorkflowHistoryPanelContent({
+  workflowPermanentId,
+  onClose,
+  onCompare,
+}: Props) {
   const { data: versions, isLoading } = useWorkflowVersionsQuery({
     workflowPermanentId,
   });
+  const showEditor = useCreatorColumnEnabled();
   const [selectedVersions, setSelectedVersions] = useState<Set<number>>(
     new Set(),
   );
@@ -65,7 +75,7 @@ function WorkflowHistoryPanel({ workflowPermanentId, onCompare }: Props) {
     setSelectedVersions(newSelected);
   };
 
-  const handleCompare = (mode: "visual" | "json" = "visual") => {
+  const handleCompare = () => {
     if (selectedVersions.size === 2 && versions) {
       // Sort ascending so older version (lower number) is first, newer is second
       // This matches standard diff convention: old on left, new on right
@@ -80,7 +90,7 @@ function WorkflowHistoryPanel({ workflowPermanentId, onCompare }: Props) {
       );
 
       if (version1 && version2) {
-        onCompare?.(version1, version2, mode);
+        onCompare?.(version1, version2);
       }
     }
   };
@@ -94,9 +104,23 @@ function WorkflowHistoryPanel({ workflowPermanentId, onCompare }: Props) {
       {/* Header */}
       <div className="flex-shrink-0 p-4 pb-3">
         <div className="flex items-center justify-between">
-          <h2 className="text-lg font-semibold">Workflow History</h2>
-          <div className="text-sm text-muted-foreground">
-            {selectedVersions.size}/2 selected
+          <h2 className="text-lg font-semibold">Agent History</h2>
+          <div className="flex items-center gap-2">
+            <div className="text-sm text-muted-foreground">
+              {selectedVersions.size}/2 selected
+            </div>
+            {onClose && (
+              <Button
+                size="icon"
+                variant="outline"
+                aria-label="Close"
+                title="Close"
+                className="h-7 w-7 border-border bg-transparent shadow-none"
+                onClick={onClose}
+              >
+                <Cross2Icon className="size-4" />
+              </Button>
+            )}
           </div>
         </div>
         <p className="mt-1 text-sm text-muted-foreground">
@@ -107,23 +131,13 @@ function WorkflowHistoryPanel({ workflowPermanentId, onCompare }: Props) {
 
       {/* Compare Buttons */}
       <div className="flex-shrink-0 px-4 pb-3">
-        <div className="flex gap-2">
-          <Button
-            variant="secondary"
-            className="flex-1"
-            onClick={() => handleCompare("json")}
-            disabled={!canCompare || isLoading}
-          >
-            JSON Diff
-          </Button>
-          <Button
-            className="flex-1"
-            onClick={() => handleCompare("visual")}
-            disabled={!canCompare || isLoading}
-          >
-            Visual Compare
-          </Button>
-        </div>
+        <Button
+          className="w-full"
+          onClick={handleCompare}
+          disabled={!canCompare || isLoading}
+        >
+          Visual Compare
+        </Button>
       </div>
 
       <Separator />
@@ -172,7 +186,7 @@ function WorkflowHistoryPanel({ workflowPermanentId, onCompare }: Props) {
                         onChange={() => {}} // Handled by parent click
                       />
 
-                      <div className="flex-1">
+                      <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
                           <span className="font-medium">
                             Version {workflow.version}
@@ -184,6 +198,16 @@ function WorkflowHistoryPanel({ workflowPermanentId, onCompare }: Props) {
                         <div className="text-sm text-muted-foreground">
                           Modified: {basicLocalTimeFormat(workflow.modified_at)}
                         </div>
+                        {showEditor && (
+                          <div className="flex items-center gap-1 text-sm text-muted-foreground">
+                            <span className="shrink-0">Modified by:</span>
+                            <div className="min-w-0 flex-1">
+                              <WorkflowCreatorLabel
+                                createdBy={workflow.edited_by}
+                              />
+                            </div>
+                          </div>
+                        )}
                       </div>
                     </div>
                   );
@@ -194,6 +218,16 @@ function WorkflowHistoryPanel({ workflowPermanentId, onCompare }: Props) {
         </ScrollAreaViewport>
       </ScrollArea>
     </div>
+  );
+}
+
+// The editor route is not inside a CreatorDirectoryBoundary, so the panel mounts its own; without
+// one, resolveMemberName has no directory and every version reads as unattributed.
+function WorkflowHistoryPanel(props: Props) {
+  return (
+    <CreatorDirectoryBoundary>
+      <WorkflowHistoryPanelContent {...props} />
+    </CreatorDirectoryBoundary>
   );
 }
 

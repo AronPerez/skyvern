@@ -15,6 +15,7 @@ export interface WorkflowRunBlock {
     output?: WorkflowRunBlock.Output;
     continue_on_failure?: boolean;
     failure_reason?: string;
+    error_codes?: string[];
     engine?: Skyvern.RunEngine;
     task_id?: string;
     url?: string;
@@ -28,6 +29,7 @@ export interface WorkflowRunBlock {
     created_at: string;
     modified_at: string;
     include_action_history_in_verification?: boolean;
+    include_extracted_text?: boolean;
     duration?: number;
     loop_values?: unknown[];
     current_value?: string;
@@ -36,6 +38,7 @@ export interface WorkflowRunBlock {
     attachments?: string[];
     subject?: string;
     body?: string;
+    prompt?: string;
     instructions?: string;
     positive_descriptor?: string;
     negative_descriptor?: string;
@@ -43,6 +46,8 @@ export interface WorkflowRunBlock {
     executed_branch_expression?: string;
     executed_branch_result?: boolean;
     executed_branch_next_block?: string;
+    script_run?: Skyvern.ScriptRunResponse;
+    downloaded_file_count?: number;
 }
 
 export namespace WorkflowRunBlock {

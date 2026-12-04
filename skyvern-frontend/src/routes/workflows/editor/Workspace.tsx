@@ -1,43 +1,104 @@
+import { useIntegrationCatalogQuery } from "@/hooks/useIntegrationCatalogQuery";
+import type { IntegrationCatalogEntryWithActions } from "./nodes/IntegrationActionNode/types";
+import { useFeatureFlag } from "@/hooks/useFeatureFlag";
+import { WORKFLOW_INTEGRATION_UPDATES_ENABLED_FLAG } from "@/util/featureFlags";
+import { useActiveOrgId } from "@/store/ActiveOrgContext";
+import {
+  TEMPLATE_VIA,
+  buildTemplateGuidanceMessage,
+  withoutTemplateViaParam,
+} from "../templateGuidance";
+import { removeBlock } from "./doc/docGraphEdits";
+import {
+  bindEmberReviewClose,
+  captureEditorState,
+  restoreEditorState,
+  type EditorStateSnapshot,
+} from "./editorStateSnapshot";
+import {
+  isLockedByOther,
+  registerEditorOwner,
+  unregisterEditorOwner,
+  reconcileYamlDraftAfterGraphChange,
+  useWorkflowYamlEditorStore,
+  isYamlCommitRevisionCurrent,
+  persistYamlCommitIfCurrent,
+  isWorkflowYamlDirty,
+  beginYamlCommit,
+  createYamlCommitOwner,
+  finishYamlCommit,
+  isYamlCommitOwnerCurrent,
+  refuseMutationDuringYamlCommit,
+  selectSaveLockReason,
+  type YamlCommitOwner,
+} from "@/store/WorkflowYamlEditorStore";
+import { apiWorkflowToSettings } from "@/routes/workflows/editor/apiWorkflowToSettings";
 import { AxiosError } from "axios";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
-  MutableRefObject,
+  type ReactNode,
 } from "react";
 import { nanoid } from "nanoid";
-import { stringify as convertToYAML } from "yaml";
+import { parse as parseYAML, stringify as convertToYAML } from "yaml";
 import {
-  CheckIcon,
   ChevronRightIcon,
   ChevronLeftIcon,
-  CopyIcon,
   GlobeIcon,
-  PlayIcon,
   ReloadIcon,
 } from "@radix-ui/react-icons";
-import { useParams, useSearchParams } from "react-router-dom";
 import {
-  useEdgesState,
-  useNodesState,
-  useReactFlow,
-  Edge,
-} from "@xyflow/react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+  useLocation,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from "react-router-dom";
+import { useWorkflowPermanentId } from "@/routes/workflows/WorkflowPermanentIdContext";
+import { takeSopHandoffFile } from "@/routes/workflows/sopHandoff";
+import { useReactFlow, Edge } from "@xyflow/react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { usePostHog } from "posthog-js/react";
 
 import { getClient } from "@/api/AxiosClient";
+import { isPaymentRequiredError } from "@/api/paymentRequired";
 import { DebugSessionApiResponse } from "@/api/types";
 import { useCredentialGetter } from "@/hooks/useCredentialGetter";
+import { isEditableTarget } from "./editableTarget";
+import { useEmberProposalStore } from "@/store/EmberProposalStore";
 import { useMountEffect } from "@/hooks/useMountEffect";
-import { useDebugSessionQuery } from "../hooks/useDebugSessionQuery";
-import { useBlockScriptsQuery } from "@/routes/workflows/hooks/useBlockScriptsQuery";
-import { WorkflowRunStream } from "@/routes/workflows/workflowRun/WorkflowRunStream";
-import { useCacheKeyValuesQuery } from "../hooks/useCacheKeyValuesQuery";
-import { useBlockScriptStore } from "@/store/BlockScriptStore";
-import { useRecordingStore } from "@/store/useRecordingStore";
-import { useSidebarStore } from "@/store/SidebarStore";
+import { useBrowserSessionRateLimit } from "../hooks/useBrowserSessionRateLimit";
+import { useActiveRunSessionQuery } from "../hooks/useActiveRunSessionQuery";
+import {
+  shouldPollDebugSessionInvalidation,
+  adoptDebugSession,
+  useDebugSessionQuery,
+} from "../hooks/useDebugSessionQuery";
+import { useIsGlobalWorkflow } from "../hooks/useIsGlobalWorkflow";
+import { resolveWorkspaceBrowserSessionBindings } from "./browserSessionBindings";
+import { BrowserSessionStream } from "@/routes/browserSessions/BrowserSessionStream";
+import { useStreamTransport } from "@/hooks/useRuntimeConfig";
+import {
+  StreamModeBadge,
+  StreamStatusPanel,
+} from "@/routes/streaming/StreamDiagnostics";
+import { type BrowserSession as BrowserSessionData } from "@/routes/workflows/types/browserSessionTypes";
+import {
+  DEBUG_SESSION_EXPIRY_STATUS_REFETCH_MS,
+  DEBUG_SESSION_EXPIRY_WARNING_THRESHOLD_MS,
+  formatBrowserSessionRemainingTime,
+  getBrowserSessionRemainingMs,
+} from "../hooks/debugSessionLease";
+import { useBlockSidebarWidthStore } from "@/store/BlockSidebarWidthStore";
+import { useWorkflowSettingsStore } from "@/store/WorkflowSettingsStore";
+import { useStudioPaneDefaults } from "../studio/StudioPaneDefaultsContext";
+import { useEmberActionStore } from "@/store/useEmberActionStore";
+import { useSidebarSaveStateStore } from "@/store/SidebarSaveStateStore";
+import { useWorkflowHistoryAccessStore } from "@/store/WorkflowHistoryAccessStore";
+import { useBrowserLoadingFlag } from "../hooks/useBrowserLoadingFlag";
 
 import { AnimatedWave } from "@/components/AnimatedWave";
 import { Button } from "@/components/ui/button";
@@ -55,71 +116,238 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from "@/components/ui/dialog";
 import { toast } from "@/components/ui/use-toast";
-import { DeleteConfirmationDialog } from "@/components/DeleteConfirmationDialog";
+import { PaneErrorBoundary } from "@/components/PaneErrorBoundary";
+import { useLogging } from "@/hooks/useLogging";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { AffectedBlocksNotice } from "./AffectedBlocksNotice";
 import { BrowserStream } from "@/components/BrowserStream";
-import { statusIsFinalized } from "@/routes/tasks/types.ts";
-import { CodeEditor } from "@/routes/workflows/components/CodeEditor";
+import { runIsExecuting } from "@/routes/workflows/workflowRun/runRetryState";
 import { DebuggerRun } from "@/routes/workflows/debugger/DebuggerRun";
 import { DebuggerRunMinimal } from "@/routes/workflows/debugger/DebuggerRunMinimal";
+import { RecentActivityRunSelector } from "@/routes/workflows/debugger/recentActivity/RecentActivityRunSelector";
 import { useWorkflowRunQuery } from "@/routes/workflows/hooks/useWorkflowRunQuery";
 import {
   BranchContext,
   useWorkflowPanelStore,
 } from "@/store/WorkflowPanelStore";
 import {
+  reflectYamlDraftDirtiness,
   useWorkflowHasChangesStore,
+  usePendingWorkflowSaveRecovery,
   useWorkflowSave,
+  type WorkflowSaveData,
 } from "@/store/WorkflowHasChangesStore";
 import { useWorkflowParametersStore } from "@/store/WorkflowParametersStore";
-import { getCode, getOrderedBlockLabels } from "@/routes/workflows/utils";
-import { DebuggerBlockRuns } from "@/routes/workflows/debugger/DebuggerBlockRuns";
-import { copyText } from "@/util/copyText";
+import { useWorkflowSnapshotStore } from "@/store/WorkflowSnapshotStore";
+import {
+  applySettingsPatch,
+  resolveFinallyBlockLabel,
+  buildWorkflowYamlDocument,
+} from "./workflowYamlDocument";
+import {
+  applyYamlCommitMetadata,
+  useWorkflowTitleStore,
+} from "@/store/WorkflowTitleStore";
+import { isMacPlatform } from "@/util/platform";
+import {
+  blankMaskedHeaderValues,
+  isMaskedHeaders,
+  parseHeaderJson,
+} from "@/util/secretHeaders";
+import { getJsonParseErrorDetail } from "@/util/jsonParseError";
 import { cn } from "@/util/utils";
-
 import { FlowRenderer, type FlowRendererProps } from "./FlowRenderer";
+import {
+  getInitialSelectedBlockId,
+  useSelectedBlockUrlSync,
+} from "./hooks/useSelectedBlockUrlSync";
+import {
+  confirmCodeCacheDeletion,
+  useSaveWorkflow,
+} from "./hooks/useSaveWorkflow";
+import {
+  useWorkspaceDeferredEditCleanup,
+  useWorkspaceMountInitialization,
+} from "./hooks/useWorkspaceMountInitialization";
+import { useWorkflowHistory } from "./hooks/useWorkflowHistory";
 import { AppNode, isWorkflowBlockNode, WorkflowBlockNode } from "./nodes";
-import { ConditionalNodeData } from "./nodes/ConditionalNode/types";
-import { WorkflowNodeLibraryPanel } from "./panels/WorkflowNodeLibraryPanel";
+import { blockTypeFromNode } from "./nodes/blockTypeFromNode";
+import {
+  ConditionalNodeData,
+  isConditionalNode,
+} from "./nodes/ConditionalNode/types";
 import { WorkflowParametersPanel } from "./panels/WorkflowParametersPanel";
-import { WorkflowCacheKeyValuesPanel } from "./panels/WorkflowCacheKeyValuesPanel";
 import { WorkflowComparisonPanel } from "./panels/WorkflowComparisonPanel";
 import {
-  getWorkflowErrors,
   getElements,
+  convert,
+  useWorkflowGraphState,
+  blockDeleteTarget,
   getAffectedBlocks,
-  getOutputParameterKey,
-} from "./workflowEditorUtils";
-import { WorkflowHeader } from "./WorkflowHeader";
-import { WorkflowHistoryPanel } from "./panels/WorkflowHistoryPanel";
-import { WorkflowVersion } from "../hooks/useWorkflowVersionsQuery";
-import { WorkflowSettings } from "../types/workflowTypes";
-import { ProxyLocation } from "@/api/types";
-import {
   nodeAdderNode,
   createNode,
   defaultEdge,
   generateNodeLabel,
+  getUniqueLabelForExistingNode,
   layout,
   startNode,
+  getWorkflowBlocks,
+  keepUneditedBlockFields,
+  getWorkflowErrors,
+  upgradeWorkflowDefinitionToVersionTwo,
+  withGoalUndoRecordsFrom,
+  workflowEffectiveDefaultEngine,
 } from "./workflowEditorUtils";
-import { constructCacheKeyValue, getInitialParameters } from "./utils";
-import { WorkflowCopilotChat } from "../copilot/WorkflowCopilotChat";
-import { WorkflowCopilotButton } from "../copilot/WorkflowCopilotButton";
-import type { CopilotReviewStatus } from "./panels/WorkflowComparisonPanel";
-import type { WorkflowYAMLConversionResponse } from "../copilot/workflowCopilotTypes";
+import { replayPersistedCollapseVisibility } from "./collapse/applyDescendantCollapseVisibility";
+import { useNodeCollapseStore } from "./collapse/useNodeCollapseStore";
+import { useSyncRunValidationStore } from "./runValidation/useSyncRunValidationStore";
+import {
+  RUN_BLOCKING_SURFACE_TOP,
+  RUN_BLOCKING_SURFACE_TOP_VAR,
+  RunBlockingSurface,
+  WORKFLOW_EDITOR_HEADER_HEIGHT,
+  WORKFLOW_EDITOR_HEADER_HEIGHT_VAR,
+  WORKFLOW_EDITOR_HEADER_TOP,
+  WORKFLOW_EDITOR_HEADER_TOP_VAR,
+} from "./runValidation/RunBlockingSurface";
+import {
+  BLOCK_SIDEBAR_WIDTH_VAR,
+  HEADER_RIGHT_INSET_CLOSED,
+  HEADER_RIGHT_INSET_OPEN,
+  isBlockSidebarOpen,
+} from "./blockSidebar";
+import { useWorkflowEditorMode } from "./hooks/useWorkflowEditorMode";
+import { useWorkflowHeaderCollapseStore } from "./useWorkflowHeaderCollapseStore";
+import { WorkflowHeader } from "./WorkflowHeader";
+import { WorkflowHistoryPanel } from "./panels/WorkflowHistoryPanel";
+import { WorkflowSchedulePanel } from "./panels/schedulePanel/WorkflowSchedulePanel";
+import { WorkflowVersion } from "../hooks/useWorkflowVersionsQuery";
+import { WorkflowDefinition, WorkflowSettings } from "../types/workflowTypes";
+import { useAgentsPathMatch } from "../useAgentsPathMatch";
+import { shouldKeepExistingEdgeForInsertion } from "./workflowInsertion";
+
+import { getInitialParameters } from "./utils";
+import { EmberChat, type WorkflowUpdateOptions } from "../ember/EmberChat";
+import { useStudioRunId } from "../studio/useStudioRunId";
+import { SYSTEM_RUN_FOCUS_PARAM } from "../studio/panes";
+import { emberRunId } from "./emberRunId";
+import {
+  shouldOpenEmberPaneForHandoff,
+  useDiscoverEmberPromptRecovery,
+  withoutDiscoverViaParam,
+} from "../discoverEmberHandoff";
+import {
+  initialEditorAutoOpenState,
+  shouldAutoOpenEditor,
+} from "./editorAutoOpen";
+import { useStudioShellContext } from "../studio/StudioShellContext";
+import { useRecordingLauncherStore } from "@/store/useRecordingLauncherStore";
+import type { EmberAttachedFile } from "@/routes/workflows/ember/emberTypes";
+import {
+  demonstrationInsertionFromNodes,
+  resolveAppendInsertionPoint,
+  resolveWorkspaceAuthoringActionAvailability,
+  sopAttachmentDraft,
+  stageSopFile,
+} from "./workspaceAuthoringActions";
+import { DemonstrateFromBlockStatus } from "./DemonstrateFromBlockStatus";
+import { paneWidthsKey } from "../studio/paneLayout";
+import { useStudioPanes } from "../studio/useStudioPanes";
+import { EmberButton } from "../ember/EmberButton";
+import { resolveEmberLiveBrowserReady } from "../ember/browserReadiness";
+
+import type {
+  EmberProductAction,
+  WorkflowYAMLConversionResponse,
+} from "../ember/emberTypes";
+import {
+  WorkflowYamlEditor,
+  WorkflowSaveConflictNotice,
+  WorkflowSavePendingNotice,
+} from "./WorkflowYamlEditor";
+import { YamlModeToggle } from "./YamlModeToggle";
+import { useWorkflowYamlEditorLifecycle } from "./hooks/useWorkflowYamlEditorLifecycle";
+import {
+  canvasWorkflowVersionFromSaveData,
+  convertWorkflowReviewBaseline,
+  type MetadataPatch,
+  workflowVersionFromSaveData,
+  yamlCommitInputs,
+} from "./workflowVersionFromSaveData";
 import "./workspace-styles.css";
+
+// The chat pane's crash-report `pane` value in PostHog and Datadog, kept so those series stay continuous.
+const EMBER_PANE_CRASH_LABEL = "copilot";
+
+function readEmberAttachedFiles(
+  value: unknown,
+): Array<EmberAttachedFile> | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const files = value.filter(
+    (item): item is EmberAttachedFile =>
+      typeof item === "object" &&
+      item !== null &&
+      typeof (item as EmberAttachedFile).file_id === "string" &&
+      typeof (item as EmberAttachedFile).filename === "string",
+  );
+  return files.length > 0 ? files : undefined;
+}
+
+function readEmberProductAction(value: unknown): EmberProductAction | null {
+  if (!value || typeof value !== "object") {
+    return null;
+  }
+  const candidate = value as {
+    kind?: unknown;
+    workflowRunId?: unknown;
+    nonce?: unknown;
+  };
+  if (typeof candidate.nonce !== "string") {
+    return null;
+  }
+  if (
+    candidate.kind === "diagnose_run" &&
+    typeof candidate.workflowRunId === "string"
+  ) {
+    return {
+      kind: "diagnose_run",
+      workflowRunId: candidate.workflowRunId,
+      nonce: candidate.nonce,
+    };
+  }
+  return null;
+}
+
+function getAxiosErrorDetail(error: unknown): string | undefined {
+  if (!(error instanceof AxiosError)) {
+    return undefined;
+  }
+
+  const data = error.response?.data;
+  if (!data || typeof data !== "object" || !("detail" in data)) {
+    return undefined;
+  }
+
+  const detail = data.detail;
+  return typeof detail === "string" ? detail : undefined;
+}
 
 const Constants = {
   NewBrowserCooldown: 30000,
 } as const;
 
+// How long to poll before recording one rate-limit attempt (60s)
+const POLL_ATTEMPT_THRESHOLD_MS = 60_000;
+
 type Props = Pick<FlowRendererProps, "initialTitle" | "workflow"> & {
   initialNodes: Array<AppNode>;
   initialEdges: Array<Edge>;
   showBrowser?: boolean;
+  // When embedded in the Spine+Stage StudioShell, the shell provides the top
+  // bar, so Workspace suppresses its own floating WorkflowHeader.
+  embedded?: boolean;
 };
 
 export type AddNodeProps = {
@@ -129,93 +357,77 @@ export type AddNodeProps = {
   parent?: string;
   connectingEdgeType: string;
   branch?: BranchContext;
+  // Used when free; otherwise a generated name.
+  label?: string;
+  select?: boolean;
+  // A step that leaves the graph in the same pass that adds this one.
+  replacing?: string;
+  integrationAction?: { integrationId: string; actionId: string };
+  // Fields merged into the new block's data, such as an app action's preset provider.
+  data?: Record<string, unknown>;
 };
 
-interface Dom {
-  splitLeft: MutableRefObject<HTMLInputElement | null>;
-}
-
-function bash(text: string, alternateText?: string) {
-  return (
-    <div className="flex items-center justify-start gap-1">
-      <CopyText className="min-w-[2.25rem]" text={alternateText ?? text} />
-      <code className="text-xs text-[lightblue]">{text}</code>
-    </div>
+// eslint-disable-next-line react-refresh/only-export-components -- Exercise the production apply callback without mounting the entire workspace.
+export function useWorkspaceEmberUpdate({
+  applyWorkflowUpdate,
+  embedded = false,
+  initialBlockCount = 0,
+}: {
+  applyWorkflowUpdate: (
+    workflow: WorkflowVersion,
+    options: WorkflowUpdateOptions & { userDriven: boolean },
+  ) => boolean | void;
+  embedded?: boolean;
+  initialBlockCount?: number;
+}) {
+  const logging = useLogging();
+  const { reopenEditor } = useStudioPaneDefaults();
+  // The studio shell remounts Workspace per workflow, so this arms only for an
+  // agent that had no blocks when it opened.
+  const editorAutoOpenStateRef = useRef(
+    initialEditorAutoOpenState(initialBlockCount),
   );
-}
-
-function CopyAndExplainCode({ code }: { code: string }) {
-  const [isOpen, setIsOpen] = useState(false);
-  const numCodeLines = code.split("\n").length;
-
-  return (
-    <div className="flex items-center justify-end">
-      <Dialog open={isOpen} onOpenChange={setIsOpen}>
-        <DialogTrigger asChild>
-          <Button variant="tertiary" size="sm">
-            <div className="flex items-center justify-center gap-2">
-              <div>Run Locally</div>
-              <PlayIcon />
-            </div>
-          </Button>
-        </DialogTrigger>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Run This Code</DialogTitle>
-            <DialogDescription>
-              Set up skyvern in your environment and run the code on your own.
-            </DialogDescription>
-          </DialogHeader>
-          <div>
-            <div>1. Install skyvern: {bash("pip install skyvern")}</div>
-            <div>2. Set up skyvern: {bash("skyvern quickstart")}</div>
-            <div>
-              3. Copy-paste the code and save it in a file, for example{" "}
-              <code>main.py</code>{" "}
-              {bash(`copy code [${numCodeLines} line(s)]`, code)}
-            </div>
-            <div>
-              4. Run the code:{" "}
-              {bash(
-                'skyvern run code --params \'{"param1": "val1", "param2": "val2"}\' main.py',
-              )}
-            </div>
-          </div>
-
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setIsOpen(false)}>
-              Ok
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-      <CopyText text={code} />
-    </div>
-  );
-}
-
-function CopyText({ className, text }: { className?: string; text: string }) {
-  const [wasCopied, setWasCopied] = useState(false);
-
-  async function handleCopy(code: string) {
-    await copyText(code);
-    setWasCopied(true);
-    setTimeout(() => setWasCopied(false), 2000);
-  }
-
-  return (
-    <Button
-      className={className}
-      size="icon"
-      variant="link"
-      onClick={(e) => {
-        e.stopPropagation();
-        handleCopy(text);
-      }}
-    >
-      {wasCopied ? <CheckIcon /> : <CopyIcon />}
-    </Button>
-  );
+  // A run the user opened owns the stage; Ember's own run focus does not.
+  const [searchParams] = useSearchParams();
+  const studioRunId = useStudioRunId();
+  const inspectingUserRunRef = useRef(false);
+  inspectingUserRunRef.current =
+    Boolean(studioRunId) && !searchParams.has(SYSTEM_RUN_FOCUS_PARAM);
+  return (workflowData: WorkflowVersion, options?: WorkflowUpdateOptions) => {
+    try {
+      // All Ember-driven applies are user edits (mid-turn draft, accept,
+      // snap-back); only version-restore/load call applyWorkflowUpdate
+      // without this and stay a clean baseline.
+      if (
+        applyWorkflowUpdate(workflowData, { ...options, userDriven: true }) ===
+        false
+      )
+        throw new Error("The editor refused the Ember update");
+      const { fire, nextState } = shouldAutoOpenEditor(
+        editorAutoOpenStateRef.current,
+        {
+          embedded,
+          applied: options?.applied,
+          midTurnDraft: options?.midTurnDraft,
+          blockCount: workflowData.workflow_definition.blocks.length,
+        },
+      );
+      editorAutoOpenStateRef.current = nextState;
+      if (fire && !inspectingUserRunRef.current) reopenEditor();
+    } catch (error) {
+      console.error("Failed to parse and apply agent", error, workflowData);
+      logging.error("Ember agent apply failed", {
+        workflow_permanent_id: workflowData.workflow_permanent_id,
+        error,
+      });
+      toast({
+        title: "Update failed",
+        description: "Failed to apply agent update. Please try again.",
+        variant: "destructive",
+      });
+      throw error;
+    }
+  };
 }
 
 function Workspace({
@@ -223,46 +435,376 @@ function Workspace({
   initialEdges,
   initialTitle,
   showBrowser = false,
-  workflow,
+  embedded = false,
+  workflow: loadedWorkflow,
 }: Props) {
-  const { blockLabel, workflowPermanentId } = useParams();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const cacheKeyValueParam = searchParams.get("cache-key-value");
-  const [timelineMode, setTimelineMode] = useState("wide");
-  const [cacheKeyValueFilter, setCacheKeyValueFilter] = useState<string | null>(
-    null,
+  const integrationUpdatesEnabled =
+    useFeatureFlag(WORKFLOW_INTEGRATION_UPDATES_ENABLED_FLAG) === true;
+  const [acceptedWorkflow, setAcceptedWorkflow] =
+    useState<WorkflowVersion | null>(null);
+  const [parameterBaselines, setParameterBaselines] = useState<
+    Record<string, WorkflowVersion["workflow_definition"]["parameters"]>
+  >({});
+  const workflow =
+    acceptedWorkflow?.workflow_permanent_id ===
+      loadedWorkflow.workflow_permanent_id &&
+    acceptedWorkflow.version > loadedWorkflow.version
+      ? acceptedWorkflow
+      : loadedWorkflow;
+  const logging = useLogging();
+  const emailProviderBlocks =
+    useFeatureFlag(WORKFLOW_INTEGRATION_UPDATES_ENABLED_FLAG) === true;
+  const { data: emailCatalog } =
+    useIntegrationCatalogQuery<IntegrationCatalogEntryWithActions>();
+  const { blockLabel } = useParams();
+  const workflowPermanentId = useWorkflowPermanentId();
+  const { emberPortalEl: studioEmberPortalEl } = useStudioShellContext();
+  const { panes: studioPanes, openPane: openStudioPane } = useStudioPanes();
+  const { paneWidths: studioPaneWidths, entryId: studioEntryId } =
+    useStudioPaneDefaults();
+  const studioEmberOpen = studioPanes.includes("ember");
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const locationState = location.state as {
+    emberMessage?: unknown;
+    emberAttachedFiles?: unknown;
+    emberAction?: unknown;
+  } | null;
+  const routeInitialEmberAttachments = useMemo(
+    () => readEmberAttachedFiles(locationState?.emberAttachedFiles),
+    [locationState?.emberAttachedFiles],
   );
-  const [page, setPage] = useState(1);
+  const routeInitialEmberMessage =
+    typeof locationState?.emberMessage === "string"
+      ? locationState.emberMessage
+      : null;
+  // Identity has to survive re-renders: this gates a timer that re-arms whenever it changes.
+  const emberActionState = locationState?.emberAction;
+  const initialEmberAction = useMemo(
+    () => readEmberProductAction(emberActionState),
+    [emberActionState],
+  );
+  const { storedInitialEmberMessage, clearStoredInitialEmberMessage } =
+    useDiscoverEmberPromptRecovery({
+      shouldRead: searchParams.get("via") === "discover",
+      workflowPermanentId,
+    });
+  const initialEmberMessage = useMemo(
+    () => routeInitialEmberMessage ?? storedInitialEmberMessage,
+    [routeInitialEmberMessage, storedInitialEmberMessage],
+  );
+  const templateGuidance = useMemo(
+    () =>
+      embedded && searchParams.get("via") === TEMPLATE_VIA
+        ? buildTemplateGuidanceMessage(workflow)
+        : undefined,
+    [embedded, searchParams, workflow],
+  );
+  const handleTemplateGuidanceShown = useCallback(() => {
+    navigate(location.pathname + withoutTemplateViaParam(location.search), {
+      replace: true,
+      state: location.state,
+    });
+  }, [location.pathname, location.search, location.state, navigate]);
+  const handleInitialEmberMessageConsumed = useCallback(() => {
+    if (!initialEmberMessage && !initialEmberAction) return;
+    clearStoredInitialEmberMessage();
+    navigate(location.pathname + withoutDiscoverViaParam(location.search), {
+      replace: true,
+      state: null,
+    });
+  }, [
+    initialEmberMessage,
+    initialEmberAction,
+    clearStoredInitialEmberMessage,
+    location.pathname,
+    location.search,
+    navigate,
+  ]);
+  // A handoff (Discover or the onboarding CTA) lands with the prompt seeded but
+  // only the default editor+browser panes open; open the Ember pane once on
+  // mount so the handed-off prompt is visible (the non-embedded editor opens
+  // Ember via isEmberOpen's initializer below instead). Thread the handoff
+  // route state through the pane-open navigation: the CTA seeds the prompt via
+  // location.state alone (Discover also has a sessionStorage fallback), so a
+  // state-wiping open would drop it before the Ember consumes it.
+  useMountEffect(() => {
+    if (
+      shouldOpenEmberPaneForHandoff({
+        embedded,
+        hasInitialEmberMessage:
+          Boolean(initialEmberMessage) || Boolean(templateGuidance),
+        emberPaneOpen: studioEmberOpen,
+      })
+    ) {
+      openStudioPane("ember", { state: location.state });
+    }
+  });
+  const headlessTurnDrainEnabled = ["1", "true"].includes(
+    (
+      searchParams.get("emberHeadlessTurnDrain") ??
+      searchParams.get("copilotHeadlessTurnDrain") ??
+      ""
+    ).toLowerCase(),
+  );
+  const [timelineMode, setTimelineMode] = useState("wide");
   const [nudge, setNudge] = useState(false);
   const { workflowPanelState, setWorkflowPanelState, closeWorkflowPanel } =
     useWorkflowPanelStore();
-  const [nodes, setNodes, onNodesChange] = useNodesState(initialNodes);
-  const [edges, setEdges, onEdgesChange] = useEdgesState(initialEdges);
-  const { getNodes, getEdges } = useReactFlow();
+  const headerCollapsed = useWorkflowHeaderCollapseStore((s) => s.collapsed);
+  const editorMode = useWorkflowEditorMode();
+  const selectedBlockId = useWorkflowPanelStore((s) => s.selectedBlockId);
+  const isNodeLibraryOpen =
+    workflowPanelState.active && workflowPanelState.content === "nodeLibrary";
+  const blockSidebarOpen = isBlockSidebarOpen(
+    editorMode,
+    selectedBlockId,
+    isNodeLibraryOpen,
+  );
+  const isEditRoute = useAgentsPathMatch("/:workflowPermanentId/edit") !== null;
+  // While collapsed, the pill is offscreen but its WorkflowHeaderCollapseTab
+  // (chevron) sits at the bottom edge, centered on the pill. If we let the
+  // pill's right inset track blockSidebarOpen while collapsed, the tab snaps
+  // sideways every time the user clicks a block. Freeze the inset on the
+  // last expanded value so clicks-while-collapsed don't shift the chevron.
+  const frozenSidebarOpenRef = useRef(blockSidebarOpen);
+  useEffect(() => {
+    if (!headerCollapsed) {
+      frozenSidebarOpenRef.current = blockSidebarOpen;
+    }
+  }, [blockSidebarOpen, headerCollapsed]);
+  const headerEffectiveSidebarOpen =
+    editorMode === "edit"
+      ? headerCollapsed
+        ? frozenSidebarOpenRef.current
+        : blockSidebarOpen
+      : false;
+  const renderedBlockSidebarWidth = useBlockSidebarWidthStore(
+    (s) => s.renderedWidth,
+  );
+  const handleOnSave = useSaveWorkflow();
   const saveWorkflow = useWorkflowSave({ status: "published" });
+  const saveLockReason = useWorkflowYamlEditorStore(selectSaveLockReason);
+  const yamlCommitOwnerRef = useRef<YamlCommitOwner | null>(null);
+  const mountedWorkflowRef = useRef(workflow);
+  useLayoutEffect(() => {
+    useWorkflowHasChangesStore
+      .getState()
+      .recordBaseVersion(mountedWorkflowRef.current);
+  }, []);
+  useWorkspaceDeferredEditCleanup(workflow.workflow_permanent_id);
+  useLayoutEffect(() => {
+    const owner = createYamlCommitOwner(workflow.workflow_permanent_id);
+    yamlCommitOwnerRef.current = owner;
+    registerEditorOwner(owner);
+    useWorkflowTitleStore
+      .getState()
+      .startEmberMetadata(owner.workflowPermanentId);
+    return () => {
+      unregisterEditorOwner(owner);
+      const titleStore = useWorkflowTitleStore.getState();
+      titleStore.clearEmberMetadata(owner.workflowPermanentId);
+      titleStore.resetTitleSession(owner.workflowPermanentId);
+      titleStore.resetDescriptionSession(owner.workflowPermanentId);
+      useWorkflowParametersStore
+        .getState()
+        .resetParametersSession(owner.workflowPermanentId);
+      if (yamlCommitOwnerRef.current === owner)
+        yamlCommitOwnerRef.current = null;
+    };
+  }, [workflowPermanentId, workflow.workflow_permanent_id]);
+  // Global/read-only workflows can't be edited in place (the header offers
+  // "Make a Copy"), so the YAML editor must not open or commit for them.
+  const isGlobalWorkflow = useIsGlobalWorkflow();
+  const postHog = usePostHog();
+  const captureProductEvent = useCallback(
+    (event: string, properties: Record<string, unknown>) =>
+      postHog.capture(event, properties),
+    [postHog],
+  );
+  const { getNodes, getEdges } = useReactFlow();
+  const activeOrgId = useActiveOrgId();
+  const {
+    nodes,
+    edges,
+    setNodes,
+    setEdges,
+    onNodesChange,
+    onEdgesChange,
+    updateNodes,
+    updateEdges,
+    highlightBlock,
+  } = useWorkflowGraphState(initialNodes, initialEdges);
+  useSyncRunValidationStore(nodes);
+  const {
+    undo: applyUndo,
+    redo: applyRedo,
+    captureImmediately: captureWorkflowEditImmediately,
+    captureNextAsUserEdit: captureNextWorkflowEditAsUserEdit,
+    canUndo: canUndoWorkflowEdit,
+    canRedo: canRedoWorkflowEdit,
+    historyApplyTrigger,
+  } = useWorkflowHistory({
+    nodes,
+    edges,
+    setNodes,
+    setEdges,
+    organizationId: workflow.organization_id,
+    workflowPermanentId: workflow.workflow_permanent_id,
+  });
+  const [restoreApplyTrigger, setRestoreApplyTrigger] = useState(0);
+  const captureLiveEditorState = (): EditorStateSnapshot => {
+    const titles = useWorkflowTitleStore.getState();
+    const changes = useWorkflowHasChangesStore.getState();
+    return captureEditorState({
+      workflowPermanentId: workflow.workflow_permanent_id,
+      nodes,
+      edges,
+      parameters: useWorkflowParametersStore.getState().parameters,
+      parameterBaseline:
+        parameterBaselines[workflow.workflow_permanent_id] ??
+        workflow.workflow_definition.parameters,
+      title: titles.title,
+      titleHasBeenGenerated: titles.titleHasBeenGenerated,
+      description: titles.description,
+      hasChanges: changes.hasChanges,
+      saveGeneration: changes.saveGeneration,
+    });
+  };
+  const restoreLiveEditorState = (snapshot: EditorStateSnapshot) => {
+    const result = restoreEditorState(snapshot, {
+      workflowPermanentId: workflow.workflow_permanent_id,
+      setNodes: (nodes) => setNodes(nodes, false),
+      setEdges: (edges) => setEdges(edges, false),
+      parametersStore: useWorkflowParametersStore.getState(),
+      titleStore: useWorkflowTitleStore.getState(),
+      changesStore: useWorkflowHasChangesStore.getState(),
+      collapseStore: useNodeCollapseStore.getState(),
+      restoreOwnership: (workflowPermanentId) => {
+        useWorkflowParametersStore.setState({
+          parametersWorkflowPermanentId: workflowPermanentId,
+        });
+        useWorkflowTitleStore.setState({
+          titleWorkflowPermanentId: workflowPermanentId,
+          descriptionWorkflowPermanentId: workflowPermanentId,
+        });
+      },
+      scheduleLayout: () => setRestoreApplyTrigger((value) => value + 1),
+      isLockedByOther,
+    });
+    if (result === "restored" && snapshot.parameterBaseline)
+      setParameterBaselines((current) => ({
+        ...current,
+        [snapshot.workflowPermanentId]: structuredClone(
+          snapshot.parameterBaseline!,
+        ),
+      }));
+    return result;
+  };
+  const undoWorkflowEdit = useCallback(() => {
+    if (refuseMutationDuringYamlCommit()) return;
+    applyUndo();
+  }, [applyUndo]);
+  const redoWorkflowEdit = useCallback(() => {
+    if (refuseMutationDuringYamlCommit()) return;
+    applyRedo();
+  }, [applyRedo]);
+
+  // Wrappers below invoke the latest closures via this ref so consumers
+  // that read between render commit and effect flush see fresh ones.
+  // useLayoutEffect (rather than mutating during render) keeps the write
+  // out of the purity contract while still landing before paint, so any
+  // post-commit reader sees the up-to-date callbacks.
+  const historyCallbacksRef = useRef({
+    undo: undoWorkflowEdit,
+    redo: redoWorkflowEdit,
+    captureImmediately: captureWorkflowEditImmediately,
+  });
+  useLayoutEffect(() => {
+    historyCallbacksRef.current = {
+      undo: undoWorkflowEdit,
+      redo: redoWorkflowEdit,
+      captureImmediately: captureWorkflowEditImmediately,
+    };
+  }, [undoWorkflowEdit, redoWorkflowEdit, captureWorkflowEditImmediately]);
+
+  useEffect(() => {
+    useWorkflowHistoryAccessStore.getState().setHistoryAccess({
+      canUndo: canUndoWorkflowEdit,
+      canRedo: canRedoWorkflowEdit,
+      undo: () => historyCallbacksRef.current.undo(),
+      redo: () => historyCallbacksRef.current.redo(),
+      captureImmediately: () =>
+        historyCallbacksRef.current.captureImmediately(),
+    });
+    // Reset on unmount so the WorkflowHeader (or any other consumer that
+    // outlives this Workspace) doesn't fire stale undo/redo callbacks
+    // against a workflow we've already navigated away from.
+    return () => {
+      useWorkflowHistoryAccessStore.getState().reset();
+    };
+  }, [canUndoWorkflowEdit, canRedoWorkflowEdit]);
+
   const { data: workflowRun } = useWorkflowRunQuery();
-  const isFinalized = workflowRun ? statusIsFinalized(workflowRun) : false;
+  const studioRunId = useStudioRunId();
 
   const [openCycleBrowserDialogue, setOpenCycleBrowserDialogue] =
     useState(false);
-  const [isCopilotOpen, setIsCopilotOpen] = useState(
-    () => !initialNodes.some(isWorkflowBlockNode),
+  const [isEmberOpen, setIsEmberOpen] = useState(
+    () => !!initialEmberMessage || !initialNodes.some(isWorkflowBlockNode),
   );
-  const [copilotMessageCount, setCopilotMessageCount] = useState(0);
-  const copilotButtonRef = useRef<HTMLButtonElement>(null);
-  const [activeDebugSession, setActiveDebugSession] =
-    useState<DebugSessionApiResponse | null>(null);
+  // Open the Ember panel when a code block requests a goal-driven (re)build,
+  // so the user can watch the scout and the generated block apply.
+  const emberPendingBuild = useEmberActionStore((state) => state.pendingBuild);
+  useEffect(() => {
+    if (emberPendingBuild) {
+      setIsEmberOpen(true);
+    }
+  }, [emberPendingBuild]);
+  useEffect(() => {
+    if (initialEmberAction) {
+      setIsEmberOpen(true);
+    }
+  }, [initialEmberAction]);
+  // Opening an already-open studio pane still restores a maximized pane, which would otherwise hide Ember.
+  const openEmber = useCallback(() => {
+    if (!embedded) setIsEmberOpen(true);
+    else openStudioPane("ember", { state: location.state });
+  }, [embedded, openStudioPane, location.state]);
+  const [emberMessageCount, setEmberMessageCount] = useState(0);
+  const emberButtonRef = useRef<HTMLButtonElement>(null);
+  const [readyBrowserSessionId, setReadyBrowserSessionId] = useState<
+    string | null
+  >(null);
   const [showPowerButton, setShowPowerButton] = useState(true);
   const [reloadKey, setReloadKey] = useState(0);
   const [windowResizeTrigger, setWindowResizeTrigger] = useState(0);
   const [containerResizeTrigger, setContainerResizeTrigger] = useState(0);
+  // FlowRenderer reports "pre-layout" → "initial-load" → "ready" as Dagre +
+  // the fade-in animation settle. BrowserStream / BrowserSessionStream
+  // mount only once we reach "ready" so the VNC websocket handshake +
+  // canvas first frame don't compete with the canvas's initial layout
+  // pass (heavy on style recalc with many CodeMirror children).
+  const [flowLayoutPhase, setFlowLayoutPhase] = useState<
+    "pre-layout" | "initial-load" | "ready"
+  >("pre-layout");
+  const isFlowCanvasReady = flowLayoutPhase === "ready";
   const [isReloading, setIsReloading] = useState(false);
   const credentialGetter = useCredentialGetter();
   const queryClient = useQueryClient();
+  const yamlEditorActive = useWorkflowYamlEditorStore((s) => s.active);
+  const yamlEditorDirty = useWorkflowYamlEditorStore(
+    (s) => s.active && isWorkflowYamlDirty(s),
+  );
+  // hasChanges at the moment YAML mode opened, so reverting a YAML edit
+  // restores the pre-YAML dirty state instead of leaving it stuck true.
+  const yamlEntryHadChangesRef = useRef(false);
   const [shouldFetchDebugSession, setShouldFetchDebugSession] = useState(false);
-  const blockScriptStore = useBlockScriptStore();
-  const recordingStore = useRecordingStore();
-  const cacheKey = workflow?.cache_key ?? "";
+  const [isEmberTurnActive, setIsEmberTurnActive] = useState(false);
+  const finallyBlockLabel = useWorkflowSettingsStore(
+    (state) => state.finallyBlockLabel,
+  );
 
   // Block delete confirmation dialog state
   const [deleteBlockDialogState, setDeleteBlockDialogState] = useState<{
@@ -277,16 +819,39 @@ function Workspace({
   // Use a ref for the callback to avoid storing functions in state
   const deleteConfirmCallbackRef = useRef<(() => void) | null>(null);
 
+  const workflowParameters = useWorkflowParametersStore(
+    (state) => state.parameters,
+  );
+  const affectedBlocksForBlockDelete = useCallback(
+    (nodeId: string) => {
+      const target = blockDeleteTarget(
+        nodes,
+        nodeId,
+        new Set(workflowParameters.map((parameter) => parameter.key)),
+      );
+      return getAffectedBlocks(
+        nodes.filter((node) => !target.deletedIds.has(node.id)),
+        target,
+      );
+    },
+    [nodes, workflowParameters],
+  );
+
   const affectedBlocksForDelete = useMemo(() => {
-    if (!deleteBlockDialogState.nodeLabel) {
+    if (!deleteBlockDialogState.nodeId) {
       return [];
     }
-    const outputKey = getOutputParameterKey(deleteBlockDialogState.nodeLabel);
-    return getAffectedBlocks(nodes, outputKey);
-  }, [nodes, deleteBlockDialogState.nodeLabel]);
+    return affectedBlocksForBlockDelete(deleteBlockDialogState.nodeId);
+  }, [affectedBlocksForBlockDelete, deleteBlockDialogState.nodeId]);
 
   const handleRequestDeleteNode = useCallback(
     (nodeId: string, nodeLabel: string, confirmCallback: () => void) => {
+      if (refuseMutationDuringYamlCommit()) return;
+      const affected = affectedBlocksForBlockDelete(nodeId);
+      if (affected.length === 0) {
+        confirmCallback();
+        return;
+      }
       deleteConfirmCallbackRef.current = confirmCallback;
       setDeleteBlockDialogState({
         open: true,
@@ -294,25 +859,8 @@ function Workspace({
         nodeLabel,
       });
     },
-    [],
+    [affectedBlocksForBlockDelete],
   );
-
-  const [cacheKeyValue, setCacheKeyValue] = useState(
-    cacheKey === ""
-      ? ""
-      : cacheKeyValueParam
-        ? cacheKeyValueParam
-        : constructCacheKeyValue({ codeKey: cacheKey, workflow }),
-  );
-
-  const [showAllCode, setShowAllCode] = useState(false);
-  const [leftSideLayoutMode, setLeftSideLayoutMode] = useState<
-    "single" | "side-by-side"
-  >("single");
-
-  const dom: Dom = {
-    splitLeft: useRef<HTMLInputElement>(null),
-  };
 
   // Track all used labels globally (including those in saved branch states)
   // Initialize with labels from initial nodes
@@ -330,34 +878,6 @@ function Workspace({
     usedLabelsRef.current = new Set(currentLabels);
   }, [nodes]);
 
-  const handleOnSave = async () => {
-    const errors = getWorkflowErrors(nodes);
-    if (errors.length > 0) {
-      toast({
-        title: "Encountered error while trying to save workflow:",
-        description: (
-          <div className="space-y-2">
-            {errors.map((error) => (
-              <p key={error}>{error}</p>
-            ))}
-          </div>
-        ),
-        variant: "destructive",
-      });
-      return;
-    }
-
-    await saveWorkflow.mutateAsync();
-
-    workflowChangesStore.setSaidOkToCodeCacheDeletion(false);
-
-    queryClient.invalidateQueries({
-      queryKey: ["cache-key-values", workflowPermanentId, cacheKey],
-    });
-
-    setCacheKeyValueFilter("");
-  };
-
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -370,69 +890,302 @@ function Workspace({
     };
   }, []);
 
+  // Undo/redo keyboard shortcuts. Skip when the user is typing inside an
+  // editable element so the browser's native per-input undo keeps working.
+  // macOS users expect Cmd+Y to be browser "History Forward" (some apps
+  // bind it to "Redo Typing"), so we only honour Ctrl+Y on non-Mac.
+  // Memoized so the platform sniff runs exactly once per mount.
+  const isMac = useMemo(() => isMacPlatform(), []);
   useEffect(() => {
-    const currentUrlValue = searchParams.get("cache-key-value");
-    const targetValue = cacheKeyValue === "" ? null : cacheKeyValue;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      // IME composition (CJK, accents) fires keydown events we must not
+      // intercept - those belong to the composition flow.
+      if (event.isComposing) return;
+      const mod = event.metaKey || event.ctrlKey;
+      if (!mod) return;
+      // Match the typed character via event.key rather than event.code.
+      // On QWERTZ / Dvorak / AZERTY the labeled Z key is at a different
+      // physical position than US QWERTY, so matching event.code would
+      // either miss the user's Cmd+Z entirely or fire undo when they
+      // press a different key. event.key honors the keycap label.
+      const key = event.key.toLowerCase();
+      const isZ = key === "z";
+      const isY = key === "y";
+      if (!isZ && !isY) return;
+      if (isY && isMac) return;
+      if (isEditableTarget(event.target)) return;
 
-    if (currentUrlValue !== targetValue) {
-      setSearchParams(
-        (prev) => {
-          const newParams = new URLSearchParams(prev);
-          if (cacheKeyValue === "") {
-            newParams.delete("cache-key-value");
-          } else {
-            newParams.set("cache-key-value", cacheKeyValue);
-          }
-          return newParams;
-        },
-        { replace: true },
-      );
-    }
-  }, [cacheKeyValue, searchParams, setSearchParams]);
+      if (isZ && !event.shiftKey) {
+        event.preventDefault();
+        undoWorkflowEdit();
+      } else if ((isZ && event.shiftKey) || isY) {
+        // Cmd/Ctrl+Shift+Z is the universal redo; Ctrl+Y is the
+        // Windows/Linux alternate redo binding (not accepted on Mac).
+        event.preventDefault();
+        redoWorkflowEdit();
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [undoWorkflowEdit, redoWorkflowEdit, isMac]);
 
-  const { data: blockScriptsPublished } = useBlockScriptsQuery({
-    cacheKey,
-    cacheKeyValue,
-    workflowPermanentId,
-    status: "published",
-  });
+  const { isRateLimited, recordAttempt, resetOnSuccess } =
+    useBrowserSessionRateLimit(workflowPermanentId);
 
-  const publishedLabelCount = Object.keys(blockScriptsPublished ?? {}).length;
-
-  const isGeneratingCode =
-    publishedLabelCount === 0 && !isFinalized && Boolean(workflowRun);
-
-  const { data: blockScriptsPending } = useBlockScriptsQuery({
-    cacheKey,
-    cacheKeyValue,
-    workflowPermanentId,
-    pollIntervalMs: isGeneratingCode ? 3000 : undefined,
-    status: "pending",
-    workflowRunId: workflowRun?.workflow_run_id,
-  });
-
-  const { data: cacheKeyValues, isLoading: cacheKeyValuesLoading } =
-    useCacheKeyValuesQuery({
-      cacheKey,
-      debounceMs: 100,
-      filter: cacheKeyValueFilter || undefined,
-      page,
-      workflowPermanentId,
-    });
-
-  const { data: debugSession } = useDebugSessionQuery({
+  const {
+    data: debugSession,
+    isError: isDebugSessionError,
+    error: debugSessionError,
+    refetch: refetchDebugSession,
+  } = useDebugSessionQuery({
     workflowPermanentId,
     enabled: shouldFetchDebugSession && !!workflowPermanentId,
+    isRateLimited,
+    keepAliveBrowserSession: true,
+  });
+  const debugSessionPaymentRequired = isPaymentRequiredError(debugSessionError);
+  const debugSessionErrorPanel = (
+    <StreamStatusPanel
+      diagnostic={
+        debugSessionPaymentRequired
+          ? {
+              title: "Out of credits",
+              detail:
+                getAxiosErrorDetail(debugSessionError) ??
+                "More credits are required to start a browser session.",
+              hint: "Upgrade your plan in Billing, then return here to start the browser session.",
+            }
+          : {
+              title: "Could not start browser session",
+              detail:
+                getAxiosErrorDetail(debugSessionError) ??
+                "The backend rejected the browser session request.",
+              hint: "Local dev only supports one browser at a time. Retry after closing other agents.",
+            }
+      }
+    >
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={() => {
+          if (debugSessionPaymentRequired) {
+            navigate("/billing");
+          } else {
+            void refetchDebugSession();
+          }
+        }}
+      >
+        {debugSessionPaymentRequired ? "Go to Billing" : "Retry"}
+      </Button>
+    </StreamStatusPanel>
+  );
+  const { data: viewerState } = useActiveRunSessionQuery({
+    workflowPermanentId,
+    enabled:
+      shouldFetchDebugSession && Boolean(workflowPermanentId) && !isRateLimited,
+    isTurnActive: isEmberTurnActive,
   });
 
-  const setCollapsed = useSidebarStore((state) => {
-    return state.setCollapsed;
-  });
+  const activeDebugSession = debugSession ?? null;
+
+  const { streamTransport } = useStreamTransport(
+    activeDebugSession?.browser_session_id,
+  );
+  // Recording stays on the session's own transport: a cdp-transport session is one
+  // with no relayable RFB endpoint, so swapping to VNC to record kills the view.
+  const isCdpStreamingMode = streamTransport === "cdp";
+  const preferVncStream = streamTransport !== "cdp";
 
   const workflowChangesStore = useWorkflowHasChangesStore();
+  const cacheDeletionSaveReason =
+    workflowChangesStore.saveBlockedReason || saveLockReason;
+
+  useLayoutEffect(() => {
+    const hydrateSavedSettings = (
+      savedWorkflow: WorkflowVersion,
+      options?: { hydrateGraph?: boolean },
+    ) => {
+      const settings = apiWorkflowToSettings(savedWorkflow);
+      setParameterBaselines((current) => ({
+        ...current,
+        [savedWorkflow.workflow_permanent_id]:
+          savedWorkflow.workflow_definition.parameters,
+      }));
+      if (options?.hydrateGraph) {
+        const elements = getElements(
+          savedWorkflow.workflow_definition.blocks,
+          settings,
+          true,
+          workflowEffectiveDefaultEngine(savedWorkflow, queryClient),
+          {
+            emailProviderCatalog: emailProviderBlocks
+              ? emailCatalog
+              : undefined,
+          },
+        );
+        updateNodes(
+          replayPersistedCollapseVisibility(
+            elements.nodes,
+            savedWorkflow.workflow_permanent_id,
+            useNodeCollapseStore.getState().collapsed,
+          ),
+        );
+        updateEdges(elements.edges);
+        useWorkflowParametersStore
+          .getState()
+          .setParameters(getInitialParameters(savedWorkflow), {
+            fromYamlCommit: true,
+            workflowPermanentId: savedWorkflow.workflow_permanent_id,
+          });
+        useWorkflowSnapshotStore.getState().clearSnapshot();
+        return;
+      }
+      // Saved settings are the clean baseline; skip user-edit tracking.
+      updateNodes((current) =>
+        current.map((node) => {
+          if (node.type !== "start" || !node.data.withWorkflowSettings)
+            return node;
+          const hydrated = getElements([], settings, node.data.editable)
+            .nodes[0];
+          if (!hydrated || hydrated.type !== "start") return node;
+          return {
+            ...node,
+            data: {
+              ...node.data,
+              ...hydrated.data,
+            },
+          };
+        }),
+      );
+    };
+    useWorkflowHasChangesStore.setState({ hydrateSavedSettings });
+    return () => {
+      if (
+        useWorkflowHasChangesStore.getState().hydrateSavedSettings ===
+        hydrateSavedSettings
+      )
+        useWorkflowHasChangesStore.setState({ hydrateSavedSettings: null });
+    };
+  }, [
+    updateNodes,
+    updateEdges,
+    queryClient,
+    emailProviderBlocks,
+    emailCatalog,
+  ]);
+
+  usePendingWorkflowSaveRecovery(workflow);
 
   const showBreakoutButton =
     activeDebugSession && activeDebugSession.browser_session_id;
+  const { debugBrowserSessionId, displayBrowserSessionId } =
+    resolveWorkspaceBrowserSessionBindings(
+      activeDebugSession?.browser_session_id ?? null,
+      viewerState?.active_run_session_id ?? null,
+    );
+  const activeRunSessionIdRef = useRef<string | null>(null);
+  activeRunSessionIdRef.current = viewerState?.active_run_session_id ?? null;
+  const showVncBrowserPanel =
+    preferVncStream &&
+    shouldFetchDebugSession &&
+    !isRateLimited &&
+    (!activeDebugSession || activeDebugSession.vnc_streaming_supported);
+  const showCdpBrowserPanel =
+    isCdpStreamingMode && shouldFetchDebugSession && !isRateLimited;
+  // Embedded: the shell owns the stream, so bind the Ember once the backend
+  // session exists — else it gets a null id and the backend spins a separate browser.
+  const emberRequiresLiveBrowser =
+    (showBrowser || embedded) && shouldFetchDebugSession && !isRateLimited;
+  // readyBrowserSessionId is keyed to the browser session id rather than a
+  // bare boolean: when activeDebugSession's id changes, stale ready state
+  // from the previous session cannot leak into the next render.
+  const emberLiveBrowserReady = resolveEmberLiveBrowserReady({
+    displayReady: Boolean(
+      readyBrowserSessionId && readyBrowserSessionId === debugBrowserSessionId,
+    ),
+    hasBackendSession: Boolean(debugBrowserSessionId),
+    headlessTurnDrainEnabled: headlessTurnDrainEnabled || embedded,
+  });
+  const debugSessionExpiryWarningKeyRef = useRef<string | null>(null);
+
+  const { data: liveBrowserSession, dataUpdatedAt: liveBrowserSessionNowMs } =
+    useQuery<BrowserSessionData>({
+      queryKey: ["browserSession", debugBrowserSessionId],
+      queryFn: async () => {
+        if (!debugBrowserSessionId) {
+          throw new Error("Cannot fetch browser session without an ID");
+        }
+        const client = await getClient(credentialGetter, "sans-api-v1");
+        const response = await client.get<BrowserSessionData>(
+          `/browser_sessions/${debugBrowserSessionId}`,
+        );
+        return response.data;
+      },
+      enabled:
+        Boolean(debugBrowserSessionId) &&
+        shouldFetchDebugSession &&
+        !isRateLimited,
+      refetchInterval: DEBUG_SESSION_EXPIRY_STATUS_REFETCH_MS,
+      refetchOnWindowFocus: true,
+    });
+
+  const handleLiveBrowserReadyChange = useCallback(
+    (ready: boolean, sessionId: string | null) => {
+      if (activeRunSessionIdRef.current !== null) {
+        return;
+      }
+      setReadyBrowserSessionId(ready ? sessionId : null);
+    },
+    [],
+  );
+
+  useBrowserLoadingFlag(shouldFetchDebugSession, readyBrowserSessionId);
+
+  useEffect(() => {
+    if (!liveBrowserSession || liveBrowserSession.completed_at) {
+      debugSessionExpiryWarningKeyRef.current = null;
+      return;
+    }
+
+    const remainingMs = getBrowserSessionRemainingMs(
+      liveBrowserSession,
+      liveBrowserSessionNowMs,
+    );
+    if (remainingMs !== null && remainingMs <= 0) {
+      if (debugSessionExpiryWarningKeyRef.current) {
+        toast({
+          variant: "destructive",
+          title: "Browser session expired",
+          description: "Start a new debug browser to continue.",
+        });
+      }
+      debugSessionExpiryWarningKeyRef.current = null;
+      return;
+    }
+
+    if (
+      remainingMs === null ||
+      remainingMs > DEBUG_SESSION_EXPIRY_WARNING_THRESHOLD_MS
+    ) {
+      debugSessionExpiryWarningKeyRef.current = null;
+      return;
+    }
+
+    const warningKey = `${liveBrowserSession.browser_session_id}:${liveBrowserSession.started_at}:${liveBrowserSession.timeout}`;
+    if (debugSessionExpiryWarningKeyRef.current === warningKey) {
+      return;
+    }
+
+    debugSessionExpiryWarningKeyRef.current = warningKey;
+    const remainingTime = formatBrowserSessionRemainingTime(remainingMs);
+    toast({
+      variant: "warning",
+      title: "Browser session expiring soon",
+      description: `This debug browser expires in ${remainingTime}. Skyvern renews it automatically while this view is open, but may open a replacement browser if this lease can no longer be renewed.`,
+    });
+  }, [liveBrowserSession, liveBrowserSessionNowMs]);
 
   const hasLoopBlock = nodes.some((node) => node.type === "loop");
   const hasHttpBlock = nodes.some((node) => node.type === "http_request");
@@ -449,7 +1202,10 @@ function Workspace({
     if (activeDebugSession) {
       const pbsId = activeDebugSession.browser_session_id;
       if (pbsId) {
-        window.open(`${location.origin}/browser-session/${pbsId}`, "_blank");
+        window.open(
+          `${window.location.origin}/browser-session/${pbsId}`,
+          "_blank",
+        );
       }
     }
   };
@@ -471,22 +1227,98 @@ function Workspace({
     }, 1000);
   };
 
-  useMountEffect(() => {
-    setCollapsed(true);
-    workflowChangesStore.setHasChanges(false);
-
+  // Per-workflow store reset. Earlier revisions did this from
+  // `useMountEffect`, but the Workspace instance can be reused across
+  // workflows when the parent route doesn't key by workflowPermanentId
+  // (e.g. /agents/A/build → /agents/B/build); in that case the
+  // mount-only initializer would skip and selectedBlockId / sidebar save
+  // timestamps would leak from A into B. Keying this on
+  // `workflowPermanentId` fires the reset on every workflow change,
+  // including a same-instance route swap.
+  //
+  // Deps are intentionally narrowed to `workflowPermanentId`: same-workflow
+  // refetches (e.g. `useWorkflowSave` invalidates `['workflow', id]` after a
+  // sidebar save) produce a new `workflow` object reference; if we included
+  // `workflow` here the reset would fire mid-session and wipe the user's
+  // current block selection and sidebar save state.
+  useEffect(() => {
+    // empty), unless the URL asks for a specific block; fires only on workflow
+    // change, so tab-switch selection persists.
+    const initialSelectedBlockId = getInitialSelectedBlockId({
+      enabled: embedded,
+      nodes: initialNodes,
+      searchParams,
+    });
+    useWorkflowPanelStore.getState().setSelectedBlockId(initialSelectedBlockId);
+    useSidebarSaveStateStore.getState().reset();
+    // Drop A's unsaved-changes baseline on an A→B same-instance route swap;
+    // a carried snapshot would diff B's graph against A's and surface phantom
+    // "edited" lines. clearSnapshot resets contentDirty + userHasEdited too.
+    useWorkflowSnapshotStore.getState().clearSnapshot();
+    setReadyBrowserSessionId(null);
     if (workflowPermanentId) {
       queryClient.removeQueries({
         queryKey: ["debugSession", workflowPermanentId],
       });
       setShouldFetchDebugSession(true);
-
-      queryClient.invalidateQueries({
-        queryKey: ["cache-key-values", workflowPermanentId, cacheKey],
-      });
+    } else {
+      setShouldFetchDebugSession(false);
     }
+    // initialNodes/embedded read from the mount closure on purpose; as deps they
+    // would re-fire this reset on every workflow refetch.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workflowPermanentId, queryClient]);
 
-    closeWorkflowPanel();
+  // Prune persisted collapse labels every time the workflow id or
+  // definition changes. Same Workspace-instance-reuse failure mode as the
+  // store-reset effect above: `useMountEffect` skips on A->B nav, leaking
+  // orphan labels under B's prefix and risking a future renamed block
+  // inheriting a stale collapsed state.
+  useEffect(() => {
+    if (!workflowPermanentId) return;
+    // Walk both loop kinds so collapsed children of for_loop and
+    // while_loop both stick around. Conditional branches don't nest in
+    // the data structure - their child blocks live in the top-level
+    // array referenced by next_block_label.
+    const collectAllLabels = (
+      blocks: Array<{ label: string; block_type?: string }> | undefined,
+    ): Array<string> => {
+      if (!blocks) return [];
+      const out: Array<string> = [];
+      for (const block of blocks) {
+        out.push(block.label);
+        if (
+          block.block_type === "for_loop" ||
+          block.block_type === "while_loop"
+        ) {
+          const loopBlocks = (block as { loop_blocks?: Array<typeof block> })
+            .loop_blocks;
+          out.push(...collectAllLabels(loopBlocks));
+        }
+      }
+      return out;
+    };
+    const validLabels = collectAllLabels(workflow.workflow_definition?.blocks);
+    useNodeCollapseStore
+      .getState()
+      .pruneStaleLabels(workflowPermanentId, validLabels);
+    // Intentionally exclude `workflow.workflow_definition.blocks` from deps:
+    // we only want to prune on workflow-swap (mount or wpid change). Pruning
+    // on every block edit drops the collapse entry the instant a user renames
+    // a block, before the corresponding write under the new label lands.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workflowPermanentId]);
+
+  useWorkspaceMountInitialization({
+    closeWorkflowPanel,
+    workflowChangesStore,
+    workflowPermanentId,
+  });
+
+  useSelectedBlockUrlSync({
+    enabled: embedded,
+    nodes,
+    getNodes: getNodes as () => Array<AppNode>,
   });
 
   // Centralized function to manage comparison and panel states
@@ -509,12 +1341,30 @@ function Workspace({
   useEffect(() => {
     if (workflowPanelState.data?.showComparison) {
       clearComparisonViewAndShowFreshIfActive(false);
-      setShowAllCode(false);
     }
     // We intentionally omit workflowPanelState.data?.showComparison from deps
     // to avoid clearing comparison immediately when it's set
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showBrowser, clearComparisonViewAndShowFreshIfActive]);
+
+  useEffect(() => {
+    // Header-anchored panels (parameters, schedules, history)
+    // sit at top-[8.5rem] and slide off with the header; nodeLibrary lives in
+    // the right sidebar and stays put, so don't auto-dismiss it on collapse.
+    if (
+      headerCollapsed &&
+      workflowPanelState.active &&
+      workflowPanelState.content !== "nodeLibrary"
+    ) {
+      const t = setTimeout(closeWorkflowPanel, 300);
+      return () => clearTimeout(t);
+    }
+  }, [
+    headerCollapsed,
+    workflowPanelState.active,
+    workflowPanelState.content,
+    closeWorkflowPanel,
+  ]);
 
   useMountEffect(() => {
     const closePanelsWhenEscapeIsPressed = (e: KeyboardEvent) => {
@@ -531,7 +1381,6 @@ function Workspace({
   });
 
   // Add window resize listener to trigger NoVNC canvas resize
-  // invalidate block scripts (so we always fetch latest on mount)
   useEffect(() => {
     const handleResize = () => {
       setWindowResizeTrigger((prev) => prev + 1);
@@ -539,30 +1388,8 @@ function Workspace({
 
     window.addEventListener("resize", handleResize);
 
-    queryClient.invalidateQueries({
-      queryKey: ["block-scripts"],
-    });
-
     return () => window.removeEventListener("resize", handleResize);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  useEffect(() => {
-    if (isFinalized) {
-      queryClient.invalidateQueries({
-        queryKey: ["block-scripts"],
-      });
-
-      queryClient.invalidateQueries({
-        queryKey: ["cache-key-values"],
-      });
-    }
-  }, [isFinalized, queryClient, workflowRun]);
-
-  useEffect(() => {
-    blockScriptStore.setScripts(blockScriptsPublished ?? {});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [blockScriptsPublished]);
 
   const afterCycleBrowser = () => {
     setOpenCycleBrowserDialogue(false);
@@ -578,17 +1405,14 @@ function Workspace({
   };
 
   const cycleBrowser = useMutation({
+    mutationKey: ["cycleBrowser"],
     mutationFn: async (id: string) => {
       const client = await getClient(credentialGetter, "sans-api-v1");
       return client.post<DebugSessionApiResponse>(`/debug-session/${id}/new`);
     },
     onSuccess: (response) => {
-      const newDebugSession = response.data;
-      setActiveDebugSession(newDebugSession);
-
-      queryClient.invalidateQueries({
-        queryKey: ["debugSession", workflowPermanentId],
-      });
+      resetOnSuccess();
+      adoptDebugSession(queryClient, workflowPermanentId, response.data);
 
       toast({
         title: "Browser cycled",
@@ -599,6 +1423,8 @@ function Workspace({
       afterCycleBrowser();
     },
     onError: (error: AxiosError) => {
+      recordAttempt();
+
       toast({
         variant: "destructive",
         title: "Failed to cycle browser",
@@ -609,57 +1435,49 @@ function Workspace({
     },
   });
 
-  const deleteCacheKeyValue = useMutation({
-    mutationFn: async ({
-      workflowPermanentId,
-      cacheKeyValue,
-    }: {
-      workflowPermanentId: string;
-      cacheKeyValue: string;
-    }) => {
-      const client = await getClient(credentialGetter, "sans-api-v1");
-      const encodedCacheKeyValue = encodeURIComponent(cacheKeyValue);
-      return client.delete(
-        `/scripts/${workflowPermanentId}/value?cache-key-value=${encodedCacheKeyValue}`,
-      );
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({
-        queryKey: ["cache-key-values", workflowPermanentId, cacheKey],
-      });
-    },
-    onError: (error: AxiosError) => {
-      toast({
-        variant: "destructive",
-        title: "Failed to delete code key value",
-        description: error.message,
-      });
-    },
-  });
-
   const intervalRef = useRef<NodeJS.Timeout | null>(null);
   const powerButtonTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const pollingStartRef = useRef<number | null>(null);
 
+  // Polling loop: invalidate the debug-session query on an interval while
+  // we're waiting for a browser session. Records a rate-limit attempt after
+  // sustained polling without success.
   useEffect(() => {
     if (
-      (!debugSession || !debugSession.browser_session_id) &&
-      shouldFetchDebugSession &&
-      workflowPermanentId
+      shouldPollDebugSessionInvalidation({
+        debugSession,
+        debugSessionError,
+        shouldFetchDebugSession,
+        workflowPermanentId,
+        isRateLimited,
+      })
     ) {
+      if (!pollingStartRef.current) {
+        pollingStartRef.current = Date.now();
+      }
+
       intervalRef.current = setInterval(() => {
+        // After sustained polling without success, record one attempt
+        if (
+          pollingStartRef.current &&
+          Date.now() - pollingStartRef.current >= POLL_ATTEMPT_THRESHOLD_MS
+        ) {
+          recordAttempt();
+          pollingStartRef.current = Date.now();
+        }
+
         queryClient.invalidateQueries({
           queryKey: ["debugSession", workflowPermanentId],
         });
-      }, 2000);
+      }, 5000);
     } else {
       if (intervalRef.current) {
         clearInterval(intervalRef.current);
         intervalRef.current = null;
       }
-
-      if (debugSession) {
-        setActiveDebugSession(debugSession);
-      }
+      // Reset polling timer so it doesn't carry a stale timestamp into the
+      // next polling cycle (e.g. after a rate-limit window expires).
+      pollingStartRef.current = null;
     }
 
     return () => {
@@ -667,33 +1485,24 @@ function Workspace({
         clearInterval(intervalRef.current);
       }
     };
-  }, [debugSession, shouldFetchDebugSession, workflowPermanentId, queryClient]);
+  }, [
+    debugSession,
+    debugSessionError,
+    shouldFetchDebugSession,
+    workflowPermanentId,
+    queryClient,
+    isRateLimited,
+    recordAttempt,
+  ]);
 
+  // Reset rate-limit state when a browser session is successfully acquired.
+  // Separated from the polling effect to avoid a circular dependency where
+  // resetOnSuccess is both called inside and listed as a dependency.
   useEffect(() => {
-    const splitLeft = dom.splitLeft.current;
-
-    if (!splitLeft) {
-      return;
+    if (debugSession?.browser_session_id) {
+      resetOnSuccess();
     }
-
-    const parent = splitLeft.parentElement;
-
-    if (!parent) {
-      return;
-    }
-
-    const observer = new ResizeObserver(() => {
-      setLeftSideLayoutMode(
-        parent.offsetWidth < 1100 ? "single" : "side-by-side",
-      );
-    });
-
-    observer.observe(parent);
-
-    return () => {
-      observer.disconnect();
-    };
-  }, [dom.splitLeft]);
+  }, [debugSession?.browser_session_id, resetOnSuccess]);
 
   const doLayout = useCallback(
     (nodes: Array<AppNode>, edges: Array<Edge>) => {
@@ -704,6 +1513,124 @@ function Workspace({
     [setNodes, setEdges, blockLabel],
   );
 
+  const startDemonstration = useRecordingLauncherStore(
+    (s) => s.startDemonstration,
+  );
+  const getAppendInsertionPoint = useCallback(() => {
+    return resolveAppendInsertionPoint(
+      getNodes() as Array<AppNode>,
+      getEdges(),
+    );
+  }, [getEdges, getNodes]);
+  const authoringActionAvailability =
+    resolveWorkspaceAuthoringActionAvailability({
+      browserReady: emberLiveBrowserReady,
+      isGlobalWorkflow,
+      isWorkflowDeleted: Boolean(workflow.deleted_at),
+      hasActiveRun: Boolean(viewerState?.active_run_session_id),
+      isComparing: Boolean(workflowPanelState.data?.showComparison),
+      isEditingYaml: yamlEditorActive,
+      hasFinallyBlock: Boolean(finallyBlockLabel),
+    });
+  const [, setRecordSearchParams] = useSearchParams();
+  const autoRecordRequested = searchParams.get("record") === "1";
+  const authoringBlocked = useWorkflowYamlEditorStore(
+    (state) =>
+      state.commitInProgress ||
+      state.emberAcceptance !== null ||
+      state.authoringInProgress,
+  );
+  const startRecordingAtEnd = useCallback(() => {
+    if (!authoringActionAvailability.canRecordTask) return;
+    if (!startDemonstration) return;
+    const insertion = demonstrationInsertionFromNodes(
+      getNodes() as Array<AppNode>,
+      getAppendInsertionPoint(),
+    );
+    if (!insertion) return;
+    startDemonstration({ insertion });
+    if (autoRecordRequested) {
+      setRecordSearchParams(
+        (current) => {
+          const next = new URLSearchParams(current);
+          next.delete("record");
+          return next;
+        },
+        { replace: true },
+      );
+    }
+  }, [
+    getAppendInsertionPoint,
+    authoringActionAvailability.canRecordTask,
+    autoRecordRequested,
+    setRecordSearchParams,
+    startDemonstration,
+    getNodes,
+  ]);
+  // `/discover`'s "Demonstrate task" lands here with ?record=1; start once the browser is ready.
+  useEffect(() => {
+    if (
+      !autoRecordRequested ||
+      !authoringActionAvailability.canRecordTask ||
+      authoringBlocked
+    ) {
+      return;
+    }
+    startRecordingAtEnd();
+  }, [
+    autoRecordRequested,
+    authoringActionAvailability.canRecordTask,
+    authoringBlocked,
+    startRecordingAtEnd,
+  ]);
+  // `/discover`'s "Upload an SOP" lands here with ?sop=1; stage the SOP file in Ember once its
+  // composer can take a file.
+  const sopHandoffRequested = searchParams.get("sop") === "1";
+  const sopHandoffHandledRef = useRef(false);
+  // A boolean, not the function: the chat re-registers the stager whenever its callbacks change,
+  // and subscribing to the identity would re-render this component into a loop.
+  const emberCanStageAttachment = useEmberActionStore(
+    (state) => state.stageAttachment !== null,
+  );
+  useEffect(() => {
+    if (
+      !sopHandoffRequested ||
+      sopHandoffHandledRef.current ||
+      !emberCanStageAttachment
+    ) {
+      return;
+    }
+    // Deferred past the mount commit: an upload started inside it is detached from its
+    // observer by StrictMode's simulated remount and reports pending forever.
+    const timer = window.setTimeout(() => {
+      sopHandoffHandledRef.current = true;
+      const file = takeSopHandoffFile(workflow.workflow_permanent_id);
+      if (file) stageSopFile(file, sopAttachmentDraft());
+      else
+        toast({
+          variant: "destructive",
+          title: "SOP not received",
+          description:
+            "The SOP file did not reach the editor. Use Upload an SOP in the Ember panel to try again.",
+        });
+      // After staging: opening the Ember pane navigates with the current URL, which would
+      // put the marker back if it ran after this rewrite.
+      setRecordSearchParams(
+        (current) => {
+          const next = new URLSearchParams(current);
+          next.delete("sop");
+          return next;
+        },
+        { replace: true },
+      );
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [
+    sopHandoffRequested,
+    emberCanStageAttachment,
+    setRecordSearchParams,
+    workflow.workflow_permanent_id,
+  ]);
   // Listen for conditional branch changes to trigger re-layout
   useEffect(() => {
     const handleBranchChange = () => {
@@ -711,6 +1638,11 @@ function Workspace({
       setTimeout(() => {
         // Get the latest nodes and edges (including visibility changes)
         const currentNodes = getNodes() as Array<AppNode>;
+        // Read-only comparison canvases also fire this event while the main canvas is
+        // unmounted; writing back the empty store would remount it with no nodes.
+        if (currentNodes.length === 0) {
+          return;
+        }
         const currentEdges = getEdges();
 
         const layoutedElements = layout(currentNodes, currentEdges, blockLabel);
@@ -728,28 +1660,6 @@ function Workspace({
     };
   }, [getNodes, getEdges, setNodes, setEdges, blockLabel]);
 
-  // Re-layout when a loop node's header height changes (e.g., data schema toggled)
-  useEffect(() => {
-    const handleLoopHeaderResized = () => {
-      setTimeout(() => {
-        const currentNodes = getNodes() as Array<AppNode>;
-        const currentEdges = getEdges();
-
-        const layoutedElements = layout(currentNodes, currentEdges, blockLabel);
-        setNodes(layoutedElements.nodes);
-        setEdges(layoutedElements.edges);
-      }, 10);
-    };
-
-    window.addEventListener("loop-header-resized", handleLoopHeaderResized);
-    return () => {
-      window.removeEventListener(
-        "loop-header-resized",
-        handleLoopHeaderResized,
-      );
-    };
-  }, [getNodes, getEdges, setNodes, setEdges, blockLabel]);
-
   function addNode({
     nodeType,
     previous,
@@ -757,13 +1667,36 @@ function Workspace({
     parent,
     connectingEdgeType,
     branch,
-  }: AddNodeProps) {
+    label,
+    select = true,
+    replacing,
+    integrationAction,
+    data,
+  }: AddNodeProps): string | undefined {
+    if (refuseMutationDuringYamlCommit()) return;
     const newNodes: Array<AppNode> = [];
     const newEdges: Array<Edge> = [];
+    const replacingFinallyId =
+      nodes.find(
+        (n) =>
+          isWorkflowBlockNode(n) &&
+          !n.parentId &&
+          n.data.label === finallyBlockLabel,
+      )?.id ?? null;
+    const base = (replacing &&
+      removeBlock({ nodes, edges }, replacing, replacingFinallyId)) || {
+      nodes,
+      edges,
+    };
     const id = nanoid();
     // Use global label tracking instead of just current nodes
     const existingLabels = Array.from(usedLabelsRef.current);
-    const newLabel = generateNodeLabel(existingLabels);
+    const parameterKeys = useWorkflowParametersStore
+      .getState()
+      .parameters.map((parameter) => parameter.key);
+    const newLabel = label
+      ? getUniqueLabelForExistingNode(label, existingLabels, parameterKeys)
+      : generateNodeLabel(existingLabels, parameterKeys);
     const computedParentId = parent ?? branch?.conditionalNodeId;
     const node = createNode(
       { id, parentId: computedParentId },
@@ -772,6 +1705,12 @@ function Workspace({
     );
     // Track the new label
     usedLabelsRef.current.add(newLabel);
+    if (integrationAction && node.type === "integrationAction") {
+      node.data = { ...node.data, ...integrationAction };
+    }
+    if (data && "data" in node) {
+      node.data = { ...node.data, ...data };
+    }
 
     if (branch && "data" in node) {
       node.data = {
@@ -831,7 +1770,6 @@ function Workspace({
             withWorkflowSettings: false,
             editable: true,
             label: "__start_block__",
-            showCode: false,
           },
           id,
         ),
@@ -851,7 +1789,6 @@ function Workspace({
             withWorkflowSettings: false,
             editable: true,
             label: "__start_block__",
-            showCode: false,
             parentNodeType: "conditional",
           },
           id,
@@ -880,161 +1817,579 @@ function Workspace({
       });
     }
 
+    // The Doc adds into whichever branch it shows; on the canvas only the active branch is drawn.
+    const parentNode = computedParentId
+      ? base.nodes.find((n) => n.id === computedParentId)
+      : undefined;
+    const addedHidden =
+      Boolean(parentNode?.hidden) ||
+      Boolean(
+        branch &&
+        parentNode &&
+        isConditionalNode(parentNode) &&
+        parentNode.data.activeBranchId !== branch.branchId,
+      );
+    if (addedHidden) {
+      newNodes.forEach((n) => (n.hidden = true));
+      newEdges.forEach((e) => (e.hidden = true));
+    }
+
     const editedEdges = previous
-      ? edges.filter((edge) => {
-          // Don't remove edges from the previous node
-          if (edge.source !== previous) {
-            return true;
-          }
-          // If we're in a branch, only remove the edge for this branch
-          if (branch) {
-            const edgeData = edge.data as
-              | { conditionalBranchId?: string }
-              | undefined;
-            return edgeData?.conditionalBranchId !== branch.branchId;
-          }
-          // Otherwise remove all edges from previous
-          return false;
-        })
-      : edges;
+      ? base.edges.filter((edge) =>
+          shouldKeepExistingEdgeForInsertion(edge, { branch, next, previous }),
+        )
+      : base.edges;
 
-    const previousNode = nodes.find((node) => node.id === previous);
+    const previousNode = base.nodes.find((node) => node.id === previous);
     const previousNodeIndex = previousNode
-      ? nodes.indexOf(previousNode)
-      : nodes.length - 1;
+      ? base.nodes.indexOf(previousNode)
+      : base.nodes.length - 1;
 
-    // creating some memory for no reason, maybe check it out later
     const newNodesAfter = [
-      ...nodes.slice(0, previousNodeIndex + 1),
+      ...base.nodes.slice(0, previousNodeIndex + 1),
       ...newNodes,
-      ...nodes.slice(previousNodeIndex + 1),
+      ...base.nodes.slice(previousNodeIndex + 1),
     ];
     workflowChangesStore.setHasChanges(true);
-    doLayout(newNodesAfter, [...editedEdges, ...newEdges]);
-  }
-
-  function openCacheKeyValuesPanel() {
-    setWorkflowPanelState({
-      active: true,
-      content: "cacheKeyValues",
+    postHog.capture("builder.block.added", {
+      org_id: workflow.organization_id,
+      workflow_permanent_id: workflow.workflow_permanent_id,
+      block_type: blockTypeFromNode(node) ?? nodeType,
+      position: previousNodeIndex + 1,
+      ...(integrationAction && node.type === "integrationAction"
+        ? {
+            integration_id: integrationAction.integrationId,
+            integration_action: integrationAction.actionId,
+          }
+        : {}),
     });
+    doLayout(newNodesAfter, [...editedEdges, ...newEdges]);
+    if (select) useWorkflowPanelStore.getState().setSelectedBlockId(id);
+    return id;
   }
-
-  function toggleCacheKeyValuesPanel() {
-    if (
-      workflowPanelState.active &&
-      workflowPanelState.content === "cacheKeyValues"
-    ) {
-      closeWorkflowPanel();
-    } else {
-      openCacheKeyValuesPanel();
-    }
-  }
-
-  function toggleHistoryPanel() {
-    // Capture current state before making changes
-    const wasInComparisonMode = workflowPanelState.data?.showComparison;
-    const isHistoryPanelOpen =
-      workflowPanelState.active && workflowPanelState.content === "history";
-
-    // Always reset code view when toggling history
-    setShowAllCode(false);
-
-    if (wasInComparisonMode || isHistoryPanelOpen) {
-      // If in comparison mode or history panel is open, close it
-      clearComparisonViewAndShowFreshIfActive(false);
-    } else {
-      // Open history panel fresh
-      clearComparisonViewAndShowFreshIfActive(true);
-    }
-  }
-
-  function toggleCodeView() {
-    // Check comparison state BEFORE clearing it
-    const wasInComparisonMode = workflowPanelState.data?.showComparison;
-
-    // Always clear comparison state first
-    clearComparisonViewAndShowFreshIfActive(false);
-
-    if (wasInComparisonMode) {
-      // If we were in comparison mode, exit it and show code
-      setShowAllCode(true);
-    } else {
-      // Normal toggle when not in comparison mode
-      setShowAllCode(!showAllCode);
-    }
-  }
-
-  const orderedBlockLabels = getOrderedBlockLabels(workflow);
-  const code = getCode(orderedBlockLabels, blockScriptsPublished).join("");
-  const codePending = getCode(orderedBlockLabels, blockScriptsPending).join("");
 
   const handleCompareVersions = (
     version1: WorkflowVersion,
     version2: WorkflowVersion,
-    mode: "visual" | "json" = "visual",
   ) => {
-    // Implement visual drawer comparison
-    if (mode === "visual") {
-      // Keep history panel active but add comparison data
-      setWorkflowPanelState({
-        active: true,
-        content: "history", // Keep history panel active
-        data: {
-          version1: JSON.parse(JSON.stringify(version1)),
-          version2: JSON.parse(JSON.stringify(version2)),
-          showComparison: true, // Add flag to show comparison
-        },
-      });
-    }
-
-    // TODO: Implement JSON diff comparison
-    if (mode === "json") {
-      // This will open a JSON diff view
-      console.warn("[Not Implemented] opening JSON diff view...");
-      // Future: setJsonDiffOpen(true);
-      // Future: setJsonDiffVersions({ version1, version2 });
-    }
+    setWorkflowPanelState({
+      active: true,
+      content: "history",
+      data: {
+        version1: JSON.parse(JSON.stringify(version1)),
+        version2: JSON.parse(JSON.stringify(version2)),
+        showComparison: true,
+      },
+    });
   };
 
-  const applyWorkflowUpdate = (workflowData: WorkflowVersion) => {
-    const settings: WorkflowSettings = {
-      proxyLocation: workflowData.proxy_location ?? ProxyLocation.Residential,
-      webhookCallbackUrl: workflowData.webhook_callback_url || "",
-      persistBrowserSession: workflowData.persist_browser_session ?? false,
-      model: workflowData.model ?? null,
-      maxScreenshotScrolls: workflowData.max_screenshot_scrolls || 3,
-      extraHttpHeaders: workflowData.extra_http_headers
-        ? JSON.stringify(workflowData.extra_http_headers)
-        : null,
-      runWith:
-        workflowData.adaptive_caching && workflowData.run_with === "code"
-          ? "code_v2"
-          : workflowData.run_with ?? null,
-      scriptCacheKey: workflowData.cache_key ?? null,
-      aiFallback: workflowData.ai_fallback ?? true,
-      runSequentially: workflowData.run_sequentially ?? false,
-      sequentialKey: workflowData.sequential_key ?? null,
-      finallyBlockLabel:
-        workflowData.workflow_definition?.finally_block_label ?? null,
-    };
+  const invalidateSavedWorkflow = () => {
+    if (!workflowPermanentId) return;
+    queryClient.invalidateQueries({
+      queryKey: ["workflow", workflowPermanentId],
+    });
+    queryClient.invalidateQueries({ queryKey: ["workflows"] });
+    queryClient.invalidateQueries({
+      queryKey: ["block-scripts", workflowPermanentId],
+    });
+  };
+
+  const applyWorkflowUpdate = (
+    workflowData: WorkflowVersion,
+    options?: {
+      persisted?: boolean;
+      keepLocalGraph?: boolean;
+      userDriven?: boolean;
+      midTurnDraft?: boolean;
+      settings?: WorkflowSettings;
+      metadataPatch?: MetadataPatch;
+      fromYamlCommit?: boolean;
+    },
+  ): boolean => {
+    if (!options?.fromYamlCommit && refuseMutationDuringYamlCommit())
+      return false;
+    if (!options?.fromYamlCommit) reconcileYamlDraftAfterGraphChange();
+    useWorkflowYamlEditorStore.getState().bumpRevision();
+    const settings = options?.settings ?? apiWorkflowToSettings(workflowData);
 
     const elements = getElements(
       workflowData.workflow_definition.blocks,
       settings,
       true,
+      workflowEffectiveDefaultEngine(workflowData, queryClient),
+      { emailProviderCatalog: emailProviderBlocks ? emailCatalog : undefined },
     );
 
-    setNodes(elements.nodes);
-    setEdges(elements.edges);
+    const collapsedSet = useNodeCollapseStore.getState().collapsed;
+    const wpid = workflowPermanentId ?? "__global__";
+    if (!options?.keepLocalGraph) {
+      setParameterBaselines((current) => ({
+        ...current,
+        [workflowData.workflow_permanent_id]:
+          workflowData.workflow_definition.parameters,
+      }));
+      updateNodes((current) =>
+        withGoalUndoRecordsFrom(
+          current,
+          replayPersistedCollapseVisibility(elements.nodes, wpid, collapsedSet),
+        ),
+      );
+      updateEdges(elements.edges);
+      if (options?.midTurnDraft) captureNextWorkflowEditAsUserEdit();
+      useWorkflowParametersStore
+        .getState()
+        .setParameters(getInitialParameters(workflowData), options);
+      useWorkflowParametersStore.setState({
+        parametersWorkflowPermanentId: workflowData.workflow_permanent_id,
+      });
+    }
+    if (options?.persisted) {
+      setAcceptedWorkflow(workflowData);
+      useWorkflowHasChangesStore.getState().recordBaseVersion(workflowData);
+    }
 
-    const initialParameters = getInitialParameters(workflowData);
-    useWorkflowParametersStore.getState().setParameters(initialParameters);
+    // Sync title so snap-back on Reject reverts the editor's title bar
+    // alongside the canvas blocks. A mid-turn draft is not authoritative: it must
+    // not clobber a rename made while the turn was running, and a draft still
+    // carrying the placeholder must not mark the title as generated.
+    if (options?.fromYamlCommit) {
+      applyYamlCommitMetadata(
+        workflowData,
+        options.metadataPatch ?? {},
+        options.persisted ?? false,
+      );
+    } else {
+      const titleStore = useWorkflowTitleStore.getState();
+      if (typeof workflowData.title === "string") {
+        if (options?.midTurnDraft) {
+          titleStore.setTitleFromEmberIfDefault(workflowData.title);
+        } else {
+          titleStore.syncTitleFromWorkflow(workflowData.title, options);
+        }
+      }
+      titleStore.setDescriptionFromWorkflow(workflowData.description, options);
+    }
 
-    workflowChangesStore.setHasChanges(true);
+    if (options?.persisted) {
+      useWorkflowTitleStore.setState({
+        titleWorkflowPermanentId: workflowData.workflow_permanent_id,
+        descriptionWorkflowPermanentId: workflowData.workflow_permanent_id,
+      });
+      // Atomic accept: server wrote a new version; treat as clean baseline and refresh cached workflow.
+      workflowChangesStore.setHasChanges(
+        options.keepLocalGraph ?? false,
+        options,
+      );
+      if (options.keepLocalGraph) {
+        const definition = convert(workflowData).workflow_definition;
+        useWorkflowSnapshotStore.setState({
+          snapshot: {
+            blocks: definition.blocks,
+            parameters: definition.parameters,
+            settings: apiWorkflowToSettings(workflowData),
+            title: workflowData.title,
+            description: workflowData.description,
+          },
+          userHasEdited: true,
+          contentDirty: true,
+        });
+      }
+      invalidateSavedWorkflow();
+    } else {
+      workflowChangesStore.setHasChanges(true, options);
+      if (options?.userDriven) {
+        // An Ember build has no canvas gesture but is user-driven; mark it so
+        // the dot/summary surface it instead of the baseline absorbing it.
+        useWorkflowSnapshotStore.getState().markUserEdit();
+      }
+    }
+    return true;
+  };
+
+  const handleEmberWorkflowUpdate = useWorkspaceEmberUpdate({
+    applyWorkflowUpdate,
+    embedded,
+    initialBlockCount: workflow.workflow_definition.blocks.length,
+  });
+  const reportStudioPaneCrash = (
+    pane: string,
+    error: unknown,
+    componentStack?: string | null,
+  ) => {
+    logging.error("Studio pane crashed", {
+      error_source: "studio_pane",
+      pane,
+      component_stack: componentStack,
+      workflow_permanent_id: workflow.workflow_permanent_id,
+      error,
+    });
+    if (typeof postHog?.captureException === "function") {
+      postHog.captureException(error, { error_source: "studio_pane", pane });
+    }
+  };
+  const withStudioPaneBoundary = (
+    pane: string,
+    children: ReactNode,
+    fallbackContainer?: HTMLElement | null,
+  ) =>
+    embedded ? (
+      <PaneErrorBoundary
+        key={`${workflow.workflow_permanent_id}:${pane}`}
+        pane={pane}
+        fallbackContainer={fallbackContainer}
+        onError={(error, componentStack) =>
+          reportStudioPaneCrash(pane, error, componentStack)
+        }
+      >
+        {children}
+      </PaneErrorBoundary>
+    ) : (
+      children
+    );
+
+  const enterYamlMode = () => {
+    if (isGlobalWorkflow) {
+      return;
+    }
+    const saveData = workflowChangesStore.getSaveData?.();
+    if (!saveData) {
+      toast({
+        title: "Cannot edit YAML",
+        description: "The workflow is still loading. Try again in a moment.",
+        variant: "destructive",
+      });
+      return;
+    }
+    try {
+      const yaml = convertToYAML(
+        buildWorkflowYamlDocument({
+          ...saveData,
+          definitionVersion: saveData.workflowDefinitionVersion,
+        }),
+      );
+      yamlEntryHadChangesRef.current =
+        useWorkflowHasChangesStore.getState().hasChanges;
+      // Freeze the pre-edit canvas as the clean baseline before the draft can
+      // diverge: a baseline captured once the draft is dirty is taken from the
+      // draft itself (effectiveDraft prefers it), baking the uncommitted edit in.
+      if (useWorkflowSnapshotStore.getState().snapshot === null) {
+        useWorkflowSnapshotStore.getState().captureSnapshot();
+      }
+      useWorkflowYamlEditorStore.getState().open(yaml);
+    } catch (error) {
+      toast({
+        title: "Cannot edit YAML",
+        description:
+          error instanceof Error
+            ? error.message
+            : "Failed to build Workflow YAML",
+        variant: "destructive",
+      });
+    }
+  };
+
+  // Expose Code-mode entry via the store so header chrome outside this
+  // closure (studio's Editor pane header, the legacy overflow menu's "View
+  // schema" item) can enter Code mode without owning serialization. A stable
+  // wrapper over a ref keeps the registration from churning while still
+  // calling the latest closure.
+  const enterYamlModeRef = useRef(enterYamlMode);
+  enterYamlModeRef.current = enterYamlMode;
+  useEffect(() => {
+    if (isGlobalWorkflow) {
+      return;
+    }
+    const store = useWorkflowYamlEditorStore.getState();
+    store.registerEnterYamlMode(() => enterYamlModeRef.current());
+    return () => store.registerEnterYamlMode(null);
+  }, [embedded, isGlobalWorkflow]);
+
+  // Commit-on-switch: reparse the edited YAML into the graph via the Ember's
+  // non-persisting convert endpoint. Returns false on invalid YAML (stays open).
+  const commitYaml = async (
+    persist: boolean = false,
+    codeCacheDeletionApproved?: boolean,
+  ): Promise<boolean> => {
+    const yamlStore = useWorkflowYamlEditorStore.getState();
+    const owner = yamlCommitOwnerRef.current;
+    if (!owner || !beginYamlCommit(owner)) return false;
+    const revision = yamlStore.revision;
+    const yamlCommit = { owner, revision };
+    try {
+      if (isGlobalWorkflow) {
+        yamlStore.close();
+        return false;
+      }
+      const saveData = workflowChangesStore.getSaveData?.();
+      if (
+        !saveData ||
+        saveData.workflow.workflow_permanent_id !== owner.workflowPermanentId
+      )
+        return false;
+      if (!isWorkflowYamlDirty(yamlStore)) {
+        let savedWorkflow: WorkflowVersion | undefined;
+        if (persist) {
+          const errors = getWorkflowErrors(
+            nodes,
+            activeOrgId,
+            integrationUpdatesEnabled,
+          );
+          if (errors.length > 0) {
+            toast({
+              title: "Can not save workflow because of errors:",
+              description: errors.join(" "),
+              variant: "destructive",
+            });
+            return false;
+          }
+          try {
+            const saved = await persistYamlCommitIfCurrent(
+              revision,
+              () =>
+                saveWorkflow.mutateAsync({
+                  ...saveData,
+                  yamlCommit,
+                  codeCacheDeletionApproved,
+                }),
+              owner,
+            );
+            if (!saved || !saved.response) return false;
+            savedWorkflow = saved.response.data;
+          } catch {
+            return false;
+          }
+        }
+        if (
+          !isYamlCommitOwnerCurrent(owner) ||
+          !isYamlCommitRevisionCurrent(revision, persist)
+        )
+          return false;
+        if (persist) {
+          if (!savedWorkflow) return false;
+          workflowChangesStore.hydrateSavedSettings?.(savedWorkflow);
+          applyYamlCommitMetadata(savedWorkflow, {}, true);
+          workflowChangesStore.setHasChanges(false, { fromYamlCommit: true });
+          invalidateSavedWorkflow();
+        }
+        yamlStore.close();
+        return true;
+      }
+      const parsed: {
+        title?: unknown;
+        description?: unknown;
+        parameters?: WorkflowSaveData["parameters"];
+        blocks?: WorkflowSaveData["blocks"];
+      } = parseYAML(yamlStore.draft);
+      const {
+        definition: draftDefinition,
+        definitionYaml,
+        settingsPatch,
+        metadataPatch,
+      } = yamlCommitInputs(parsed, yamlStore.draft);
+      const baseline = parseYAML(yamlStore.entrySnapshot) as {
+        [key: string]: unknown;
+        workflow_definition?: Record<string, unknown>;
+      } | null;
+      const baselineDefinition = baseline?.workflow_definition ?? baseline;
+      const baselineSettings = {
+        ...baseline,
+        ...baseline?.workflow_definition,
+      };
+      const metadataEdits: MetadataPatch = {};
+      if (metadataPatch.title !== undefined && parsed.title !== baseline?.title)
+        metadataEdits.title = metadataPatch.title;
+      if (
+        Object.prototype.hasOwnProperty.call(metadataPatch, "description") &&
+        parsed.description !== baseline?.description
+      )
+        metadataEdits.description = metadataPatch.description;
+      const settings = applySettingsPatch(saveData.settings, settingsPatch);
+      const mergedSaveData: WorkflowSaveData = {
+        ...saveData,
+        settings,
+        title: metadataPatch.title?.trim() ?? saveData.title,
+        description: Object.prototype.hasOwnProperty.call(
+          metadataPatch,
+          "description",
+        )
+          ? (metadataPatch.description ?? null)
+          : saveData.description,
+      };
+      const headerDocument = buildWorkflowYamlDocument({
+        ...mergedSaveData,
+        definitionVersion: saveData.workflowDefinitionVersion,
+      });
+      const client = await getClient(credentialGetter, "sans-api-v1");
+      if (!isYamlCommitOwnerCurrent(owner)) return false;
+      const response = await client.post<WorkflowYAMLConversionResponse>(
+        "/workflow/convert-yaml-to-blocks",
+        {
+          workflow_definition_yaml: definitionYaml,
+          workflow_id: saveData.workflow.workflow_id,
+        },
+      );
+      if (!isYamlCommitOwnerCurrent(owner)) return false;
+      const { nodes: repairedNodes, edges: repairedEdges } = getElements(
+        response.data.workflow_definition.blocks ?? [],
+        settings,
+        true,
+        workflowEffectiveDefaultEngine(saveData.workflow, queryClient),
+        {
+          emailProviderCatalog: emailProviderBlocks ? emailCatalog : undefined,
+        },
+      );
+      const repairedBlocks = keepUneditedBlockFields(
+        getWorkflowBlocks(repairedNodes, repairedEdges),
+        {
+          ...saveData.workflow,
+          workflow_definition: response.data.workflow_definition,
+        },
+      );
+      settings.finallyBlockLabel = resolveFinallyBlockLabel(
+        settings.finallyBlockLabel,
+        settingsPatch,
+        repairedBlocks,
+      );
+      const definition: WorkflowDefinition = {
+        ...response.data.workflow_definition,
+        finally_block_label: settings.finallyBlockLabel,
+        workflow_system_prompt: settings.workflowSystemPrompt,
+        error_code_mapping: settings.errorCodeMapping,
+        retry_policy: settings.retryPolicy,
+      };
+      let version = workflowVersionFromSaveData(mergedSaveData, definition, {
+        extraHttpHeaders: headerDocument.extra_http_headers ?? null,
+        cdpConnectHeaders: headerDocument.cdp_connect_headers ?? null,
+      });
+      // The legacy version projection is also used elsewhere; the transaction
+      // carries live metadata explicitly so a hydrate cannot replay stale values.
+      version.description = mergedSaveData.description;
+      if (persist) {
+        const repairedErrors = getWorkflowErrors(
+          repairedNodes,
+          activeOrgId,
+          integrationUpdatesEnabled,
+        );
+        if (repairedErrors.length > 0) {
+          toast({
+            title: "Can not save workflow because of errors:",
+            description: repairedErrors.join(" "),
+            variant: "destructive",
+          });
+          return false;
+        }
+        const { blocks: upgradedBlocks, version: upgradedVersion } =
+          upgradeWorkflowDefinitionToVersionTwo(
+            repairedBlocks,
+            response.data.workflow_definition.version ??
+              saveData.workflowDefinitionVersion,
+          );
+        try {
+          const saved = await persistYamlCommitIfCurrent(
+            revision,
+            () =>
+              saveWorkflow.mutateAsync({
+                ...mergedSaveData,
+                blocks: upgradedBlocks,
+                parameters: draftDefinition.parameters ?? [],
+                workflowDefinitionVersion: upgradedVersion,
+                yamlCommit,
+                codeCacheDeletionApproved,
+              }),
+            owner,
+          );
+          if (!saved || !saved.response) return false;
+          version = saved.response.data;
+        } catch {
+          // The mutation surfaces server errors; retain the draft for correction.
+          return false;
+        }
+      } else if (!isYamlCommitRevisionCurrent(revision)) {
+        return false;
+      }
+      if (
+        !isYamlCommitOwnerCurrent(owner) ||
+        !isYamlCommitRevisionCurrent(revision, persist)
+      )
+        return false;
+      // A non-persisting commit is a user edit that lands async (the convert
+      // round-trip outruns the canvas gesture window), so mark it — otherwise
+      // the baseline absorbs it as post-load materialization and the save
+      // confirmation sees nothing to confirm. A persisting commit already moved
+      // the baseline the only other way it may move: a successful save.
+      applyWorkflowUpdate(version, {
+        persisted: persist,
+        userDriven: !persist,
+        settings: persist ? apiWorkflowToSettings(version) : settings,
+        metadataPatch: metadataEdits,
+        fromYamlCommit: true,
+      });
+      if (
+        JSON.stringify(draftDefinition.blocks) !==
+          JSON.stringify(baselineDefinition?.blocks) ||
+        JSON.stringify(draftDefinition.parameters) !==
+          JSON.stringify(baselineDefinition?.parameters) ||
+        Object.entries(settingsPatch).some(
+          ([key, value]) =>
+            JSON.stringify(value) !== JSON.stringify(baselineSettings[key]),
+        )
+      )
+        useWorkflowTitleStore.getState().recordEmberGraphEdit();
+      yamlStore.close();
+      return true;
+    } catch (error) {
+      if (!isYamlCommitOwnerCurrent(owner)) return false;
+      const detail =
+        error instanceof AxiosError
+          ? (error.response?.data?.detail ?? error.message)
+          : error instanceof Error
+            ? error.message
+            : "Could not convert YAML into workflow blocks.";
+      yamlStore.setError(detail);
+      return false;
+    } finally {
+      finishYamlCommit(owner);
+    }
+  };
+
+  useWorkflowYamlEditorLifecycle(commitYaml);
+
+  // Reflect YAML-draft dirtiness in the unsaved-changes flag so the existing
+  // tab-close / navigation guards protect the draft — two-way, so reverting the
+  // draft restores the dirty state from when YAML mode opened.
+  useEffect(() => {
+    if (yamlEditorActive) {
+      reflectYamlDraftDirtiness(
+        yamlEntryHadChangesRef.current,
+        yamlEditorDirty,
+      );
+    }
+  }, [yamlEditorActive, yamlEditorDirty]);
+
+  // Studio exit from version history/comparison: keep the current version,
+  // clear the comparison, close the panel. Panes stay editor-only.
+  const exitVersionHistory = () => {
+    setWorkflowPanelState({
+      active: false,
+      content: "history",
+      data: {
+        showComparison: false,
+        version1: undefined,
+        version2: undefined,
+      },
+    });
   };
 
   const handleSelectState = (selectedVersion: WorkflowVersion) => {
+    if (refuseMutationDuringYamlCommit()) return;
+    // A restore would replace the canvas a pending Ember proposal is staged on.
+    if (useEmberProposalStore.getState().proposal) {
+      toast({
+        title: "Resolve the Ember proposal before restoring a version.",
+        variant: "destructive",
+      });
+      return;
+    }
     // Close panels
     setWorkflowPanelState({
       active: false,
@@ -1047,41 +2402,106 @@ function Workspace({
     });
 
     // Load the selected version into the main editor
-    const settings: WorkflowSettings = {
-      proxyLocation:
-        selectedVersion.proxy_location ?? ProxyLocation.Residential,
-      webhookCallbackUrl: selectedVersion.webhook_callback_url || "",
-      persistBrowserSession: selectedVersion.persist_browser_session,
-      model: selectedVersion.model,
-      maxScreenshotScrolls: selectedVersion.max_screenshot_scrolls || 3,
-      extraHttpHeaders: selectedVersion.extra_http_headers
-        ? JSON.stringify(selectedVersion.extra_http_headers)
-        : null,
-      runWith:
-        selectedVersion.adaptive_caching && selectedVersion.run_with === "code"
-          ? "code_v2"
-          : selectedVersion.run_with,
-      scriptCacheKey: selectedVersion.cache_key,
-      aiFallback: selectedVersion.ai_fallback ?? true,
-      runSequentially: selectedVersion.run_sequentially ?? false,
-      sequentialKey: selectedVersion.sequential_key ?? null,
-      finallyBlockLabel:
-        selectedVersion.workflow_definition?.finally_block_label ?? null,
-    };
+    const settings = apiWorkflowToSettings(selectedVersion);
+    // Save resolves *** against the latest version, not the restored one, and rejects a *** the latest version
+    // does not have, so those values are blanked here.
+    const restoredHeaders = selectedVersion.extra_http_headers;
+    if (
+      selectedVersion.version !== workflow.version &&
+      restoredHeaders &&
+      isMaskedHeaders(restoredHeaders)
+    ) {
+      const latestNames = new Set(
+        Object.keys(workflow.extra_http_headers ?? {}),
+      );
+      const { headers, blankedNames } = blankMaskedHeaderValues(
+        restoredHeaders,
+        (name) => latestNames.has(name),
+      );
+      settings.extraHttpHeaders = JSON.stringify(headers);
+      toast({
+        title: "Hidden header values were not restored",
+        description:
+          "Extra HTTP headers shown as *** keep the latest version's values." +
+          (blankedNames.length > 0
+            ? ` Blank because the latest version does not have them: ${blankedNames.join(", ")}.`
+            : "") +
+          " Re-enter any that changed.",
+      });
+    }
 
     const elements = getElements(
       selectedVersion.workflow_definition?.blocks || [],
       settings,
       true, // editable
+      workflowEffectiveDefaultEngine(selectedVersion, queryClient),
+      { emailProviderCatalog: emailProviderBlocks ? emailCatalog : undefined },
     );
 
-    // Update the main editor with the selected version
-    setNodes(elements.nodes);
+    // Studio Save ignores a clean editor, so mark the restore as an edit; the
+    // Save dialog diffs it against the existing baseline (or the pre-restore
+    // draft if none). contentDirty too, or the Doc clears it as "back to saved"
+    // before the remount recomputes it. Reselecting the loaded version on a
+    // clean editor changes nothing, so it stays clean.
+    if (
+      selectedVersion.version !== workflow.version ||
+      useWorkflowHasChangesStore.getState().hasChanges
+    ) {
+      useWorkflowSnapshotStore.getState().markUserEdit();
+      useWorkflowSnapshotStore.setState({ contentDirty: true });
+      workflowChangesStore.setHasChanges(true);
+    }
+
+    const collapsedSet = useNodeCollapseStore.getState().collapsed;
+    const wpid = workflowPermanentId ?? "__global__";
+    setNodes(
+      replayPersistedCollapseVisibility(elements.nodes, wpid, collapsedSet),
+    );
     setEdges(elements.edges);
+    setParameterBaselines((current) => ({
+      ...current,
+      [selectedVersion.workflow_permanent_id]:
+        selectedVersion.workflow_definition.parameters,
+    }));
+    useWorkflowParametersStore
+      .getState()
+      .setParameters(getInitialParameters(selectedVersion));
+    const titleStore = useWorkflowTitleStore.getState();
+    titleStore.clearEmberMetadata(selectedVersion.workflow_permanent_id);
+    titleStore.trackEmberMetadata(
+      selectedVersion.workflow_permanent_id,
+      titleStore.emberMetadataEdits[selectedVersion.workflow_permanent_id]
+        ?.proposal,
+    );
+    titleStore.setTitle(selectedVersion.title, { source: "workflow" });
+    titleStore.setDescriptionFromWorkflow(selectedVersion.description);
   };
 
   return (
-    <div className="relative h-full w-full">
+    <div
+      className="relative h-full w-full"
+      style={
+        {
+          // Studio has no block-config settings sidebar (settings are inline in
+          // the blocks), so zero the var; the on-canvas sidebar-offset consumers
+          // are suppressed there anyway. Legacy keeps the overlay's measured width.
+          [BLOCK_SIDEBAR_WIDTH_VAR]: embedded
+            ? "0px"
+            : `${renderedBlockSidebarWidth}px`,
+          [WORKFLOW_EDITOR_HEADER_TOP_VAR]: WORKFLOW_EDITOR_HEADER_TOP,
+          [WORKFLOW_EDITOR_HEADER_HEIGHT_VAR]: WORKFLOW_EDITOR_HEADER_HEIGHT,
+          [RUN_BLOCKING_SURFACE_TOP_VAR]: RUN_BLOCKING_SURFACE_TOP,
+        } as React.CSSProperties
+      }
+    >
+      {!yamlEditorActive ? (
+        <div className="absolute inset-x-0 top-0 z-50">
+          <WorkflowSavePendingNotice />
+          <WorkflowSaveConflictNotice
+            onViewHistory={() => clearComparisonViewAndShowFreshIfActive(true)}
+          />
+        </div>
+      ) : null}
       {/* cycle browser dialog */}
       <Dialog
         open={openCycleBrowserDialogue}
@@ -1096,7 +2516,7 @@ function Workspace({
           <DialogHeader>
             <DialogTitle>Cycle (Get a new browser)</DialogTitle>
             <DialogDescription>
-              <div className="pb-2 pt-4 text-sm text-slate-400">
+              <div className="pb-2 pt-4 text-sm text-muted-foreground">
                 {cycleBrowser.isPending ? (
                   <>
                     Cooking you up a fresh browser...
@@ -1140,10 +2560,12 @@ function Workspace({
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Are you sure?</DialogTitle>
+            <DialogTitle>
+              {cacheDeletionSaveReason ? "Save is paused" : "Are you sure?"}
+            </DialogTitle>
             <DialogDescription>
-              Saving will delete cached code, and Skyvern will re-generate it in
-              the next run. Proceed?
+              {cacheDeletionSaveReason ||
+                "Saving will delete cached code, and Skyvern will re-generate it in the next run. Proceed?"}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -1152,10 +2574,9 @@ function Workspace({
             </DialogClose>
             <Button
               variant="default"
+              disabled={Boolean(cacheDeletionSaveReason)}
               onClick={async () => {
-                workflowChangesStore.setSaidOkToCodeCacheDeletion(true);
-                await handleOnSave();
-                workflowChangesStore.setShowConfirmCodeCacheDeletion(false);
+                await confirmCodeCacheDeletion(handleOnSave);
               }}
             >
               Yes
@@ -1165,81 +2586,79 @@ function Workspace({
       </Dialog>
 
       {/* header panel */}
-      <div className="absolute left-6 right-6 top-8 z-40 h-20">
-        <WorkflowHeader
-          cacheKeyValue={cacheKeyValue}
-          cacheKeyValues={cacheKeyValues}
-          isGeneratingCode={isGeneratingCode}
-          isTemplate={workflow?.is_template}
-          saving={workflowChangesStore.saveIsPending}
-          cacheKeyValuesPanelOpen={
-            workflowPanelState.active &&
-            workflowPanelState.content === "cacheKeyValues"
-          }
-          parametersPanelOpen={
-            workflowPanelState.active &&
-            workflowPanelState.content === "parameters"
-          }
-          showAllCode={showAllCode}
-          onCacheKeyValueAccept={(v) => {
-            setCacheKeyValue(v ?? "");
-            setCacheKeyValueFilter("");
-            closeWorkflowPanel();
+      {!embedded && (
+        <div
+          data-workflow-editor-header=""
+          // Geometry comes from the vars this component publishes above, so the
+          // run-blocking panel's resting offset tracks a header resize.
+          className={cn(
+            "absolute left-6 z-40 transition-all duration-300 ease-out",
+            "top-[var(--workflow-editor-header-top)] h-[var(--workflow-editor-header-height)]",
+            headerEffectiveSidebarOpen
+              ? HEADER_RIGHT_INSET_OPEN
+              : HEADER_RIGHT_INSET_CLOSED,
+          )}
+          style={{
+            transform: headerCollapsed
+              ? `translateY(calc(-100% - var(${WORKFLOW_EDITOR_HEADER_TOP_VAR})))`
+              : "translateY(0)",
           }}
-          onCacheKeyValuesBlurred={(v) => {
-            setCacheKeyValue(v ?? "");
-          }}
-          onCacheKeyValuesKeydown={(e) => {
-            if (e.key === "Enter") {
-              toggleCacheKeyValuesPanel();
-              return;
-            }
+        >
+          <WorkflowHeader />
+        </div>
+      )}
 
-            if (e.key !== "Tab") {
-              openCacheKeyValuesPanel();
-            }
-          }}
-          onCacheKeyValuesFilter={(v) => {
-            setCacheKeyValueFilter(v);
-          }}
-          onCacheKeyValuesClick={() => {
-            toggleCacheKeyValuesPanel();
-          }}
-          onParametersClick={() => {
-            if (
-              workflowPanelState.active &&
-              workflowPanelState.content === "parameters"
-            ) {
-              closeWorkflowPanel();
-            } else {
-              setWorkflowPanelState({
-                active: true,
-                content: "parameters",
-              });
-            }
-          }}
-          onSave={async () => await handleOnSave()}
-          onRun={() => {
-            closeWorkflowPanel();
-          }}
-          onShowAllCodeClick={toggleCodeView}
-          onHistory={toggleHistoryPanel}
-        />
-      </div>
+      {/* Embedded Studio renders this surface in EditorTab; /build keeps it here. */}
+      {!embedded && !workflowPanelState.data?.showComparison ? (
+        <RunBlockingSurface />
+      ) : null}
 
       {/* comparison view (takes precedence over both browser and non-browser modes) */}
       {workflowPanelState.data?.showComparison &&
       workflowPanelState.data?.version1 &&
-      workflowPanelState.data?.version2 ? (
+      workflowPanelState.data?.version2 &&
+      embedded ? (
+        // Studio: a flex row so Agent History docks beside the comparison; the
+        // legacy absolute layout below assumes the old full-width editor.
+        withStudioPaneBoundary(
+          "comparison",
+          <div className="flex h-full w-full gap-3 overflow-hidden p-3">
+            <div className="min-w-0 flex-1">
+              <WorkflowComparisonPanel
+                key={`${workflowPanelState.data.version1.workflow_id}v${workflowPanelState.data.version1.version}-${workflowPanelState.data.version2.workflow_id}v${workflowPanelState.data.version2.version}`}
+                version1={workflowPanelState.data.version1}
+                version2={workflowPanelState.data.version2}
+                onSelectState={handleSelectState}
+                mode={workflowPanelState.data.mode}
+                onEmberReviewClose={workflowPanelState.data.onEmberReviewClose}
+                lockReason={workflowChangesStore.saveBlockedReason}
+                onExit={embedded ? exitVersionHistory : undefined}
+              />
+            </div>
+            {workflowPanelState.active &&
+              workflowPanelState.content === "history" && (
+                <div className="shrink-0">
+                  <WorkflowHistoryPanel
+                    workflowPermanentId={workflowPermanentId!}
+                    onCompare={handleCompareVersions}
+                    onClose={embedded ? exitVersionHistory : undefined}
+                  />
+                </div>
+              )}
+          </div>,
+        )
+      ) : workflowPanelState.data?.showComparison &&
+        workflowPanelState.data?.version1 &&
+        workflowPanelState.data?.version2 ? (
         <div className="relative flex h-full w-full overflow-hidden overflow-x-hidden">
           {/* comparison view */}
           <div
-            className="absolute left-6 top-[6rem]"
+            className="absolute left-6 top-[8.5rem]"
             style={{
               width: workflowPanelState.active
                 ? "calc(100% - 32rem)"
                 : "calc(100% - 3rem)",
-              height: "calc(100vh - 11rem)",
+              height: "calc(100vh - 13.5rem)",
             }}
           >
             <WorkflowComparisonPanel
@@ -1248,47 +2667,44 @@ function Workspace({
               version2={workflowPanelState.data.version2}
               onSelectState={handleSelectState}
               mode={workflowPanelState.data.mode}
-              onCopilotReviewClose={
-                workflowPanelState.data.onCopilotReviewClose
-              }
+              onEmberReviewClose={workflowPanelState.data.onEmberReviewClose}
+              lockReason={workflowChangesStore.saveBlockedReason}
+              onExit={embedded ? exitVersionHistory : undefined}
             />
           </div>
 
           {/* sub panels */}
           {workflowPanelState.active && (
             <div
-              className="absolute right-6 top-[8.5rem] z-30"
+              className={cn(
+                "absolute z-30 transition-all duration-300 ease-out",
+                embedded ? "top-3" : "top-[8.5rem]",
+                // Studio: the settings panel is a separate grid column, so
+                // in-stage sub-panels anchor to the Stage edge, never offset.
+                !embedded && blockSidebarOpen
+                  ? HEADER_RIGHT_INSET_OPEN
+                  : HEADER_RIGHT_INSET_CLOSED,
+              )}
               style={{
                 height:
                   workflowPanelState.content === "nodeLibrary"
                     ? "calc(100vh - 14rem)"
                     : "unset",
+                transform:
+                  !embedded && headerCollapsed
+                    ? "translateY(calc(-100% - 8.5rem))"
+                    : "translateY(0)",
+                opacity: !embedded && headerCollapsed ? 0 : 1,
               }}
             >
-              {workflowPanelState.content === "cacheKeyValues" && (
-                <WorkflowCacheKeyValuesPanel
-                  cacheKeyValues={cacheKeyValues}
-                  pending={cacheKeyValuesLoading}
-                  scriptKey={workflow.cache_key ?? "default"}
-                  onDelete={(cacheKeyValue) => {
-                    deleteCacheKeyValue.mutate({
-                      workflowPermanentId: workflowPermanentId!,
-                      cacheKeyValue,
-                    });
-                  }}
-                  onPaginate={(page) => {
-                    setPage(page);
-                  }}
-                  onSelect={(cacheKeyValue) => {
-                    setCacheKeyValue(cacheKeyValue);
-                    setCacheKeyValueFilter("");
-                    closeWorkflowPanel();
-                  }}
-                />
-              )}
               {workflowPanelState.content === "parameters" && (
                 <div className="z-30">
                   <WorkflowParametersPanel />
+                </div>
+              )}
+              {workflowPanelState.content === "schedules" && (
+                <div className="z-30">
+                  <WorkflowSchedulePanel onClose={closeWorkflowPanel} />
                 </div>
               )}
               {workflowPanelState.content === "history" && (
@@ -1296,15 +2712,7 @@ function Workspace({
                   <WorkflowHistoryPanel
                     workflowPermanentId={workflowPermanentId!}
                     onCompare={handleCompareVersions}
-                  />
-                </div>
-              )}
-              {workflowPanelState.content === "nodeLibrary" && (
-                <div className="z-30 h-full w-[25rem]">
-                  <WorkflowNodeLibraryPanel
-                    onNodeClick={(props) => {
-                      addNode(props);
-                    }}
+                    onClose={embedded ? exitVersionHistory : undefined}
                   />
                 </div>
               )}
@@ -1315,75 +2723,122 @@ function Workspace({
         <>
           {/* infinite canvas and sub panels when not in debug mode */}
           {!showBrowser && (
-            <div className="relative flex h-full w-full overflow-hidden overflow-x-hidden">
+            <div
+              className="relative flex h-full w-full overflow-hidden overflow-x-hidden"
+              // The YAML surface covers this subtree visually but it would stay
+              // in the tab order; inert removes it (pane variant has no trap).
+              {...(yamlEditorActive ? { inert: "" } : {})}
+            >
               {/* infinite canvas */}
-              <FlowRenderer
-                nodes={nodes}
-                edges={edges}
-                setNodes={setNodes}
-                setEdges={setEdges}
-                onNodesChange={onNodesChange}
-                onEdgesChange={onEdgesChange}
-                initialTitle={initialTitle}
-                workflow={workflow}
-                onRequestDeleteNode={handleRequestDeleteNode}
-              />
+              {withStudioPaneBoundary(
+                "editor",
+                <FlowRenderer
+                  nodes={nodes}
+                  edges={edges}
+                  setNodes={setNodes}
+                  setEdges={setEdges}
+                  onNodesChange={onNodesChange}
+                  onEdgesChange={onEdgesChange}
+                  initialTitle={initialTitle}
+                  workflow={workflow}
+                  parameterBaseline={
+                    parameterBaselines[workflow.workflow_permanent_id]
+                  }
+                  embedded={embedded}
+                  paneEntryKey={embedded ? studioEntryId : undefined}
+                  paneLayoutKey={
+                    embedded
+                      ? `${studioPanes.join(",")}|${paneWidthsKey(studioPaneWidths)}`
+                      : undefined
+                  }
+                  onRequestDeleteNode={handleRequestDeleteNode}
+                  captureHistoryImmediately={captureWorkflowEditImmediately}
+                  onAddNode={addNode}
+                  historyApplyTrigger={
+                    historyApplyTrigger + restoreApplyTrigger
+                  }
+                />,
+              )}
+
+              {/* Studio hosts the toggle in the Editor pane header; legacy
+                  anchors it under the header on /edit only (the debugger
+                  mounts this Workspace too). */}
+              {!yamlEditorActive &&
+              !isGlobalWorkflow &&
+              !embedded &&
+              isEditRoute ? (
+                <div
+                  className={cn(
+                    "absolute top-[8.5rem] z-30 transition-all duration-300 ease-out",
+                    blockSidebarOpen
+                      ? HEADER_RIGHT_INSET_OPEN
+                      : HEADER_RIGHT_INSET_CLOSED,
+                  )}
+                  style={{
+                    transform: headerCollapsed
+                      ? "translateY(calc(-100% - 8.5rem))"
+                      : "translateY(0)",
+                    opacity: headerCollapsed ? 0 : 1,
+                  }}
+                >
+                  <YamlModeToggle mode="visual" onCode={enterYamlMode} />
+                </div>
+              ) : null}
 
               {/* sub panels */}
               {workflowPanelState.active && (
-                <div
-                  className="absolute right-6 top-[8.5rem] z-30"
-                  style={{
-                    height:
-                      workflowPanelState.content === "nodeLibrary"
-                        ? "calc(100vh - 14rem)"
-                        : "unset",
-                  }}
-                >
-                  {workflowPanelState.content === "cacheKeyValues" && (
-                    <WorkflowCacheKeyValuesPanel
-                      cacheKeyValues={cacheKeyValues}
-                      pending={cacheKeyValuesLoading}
-                      scriptKey={workflow.cache_key ?? "default"}
-                      onDelete={(cacheKeyValue) => {
-                        deleteCacheKeyValue.mutate({
-                          workflowPermanentId: workflowPermanentId!,
-                          cacheKeyValue,
-                        });
-                      }}
-                      onPaginate={(page) => {
-                        setPage(page);
-                      }}
-                      onSelect={(cacheKeyValue) => {
-                        setCacheKeyValue(cacheKeyValue);
-                        setCacheKeyValueFilter("");
-                        closeWorkflowPanel();
-                      }}
+                <>
+                  {!embedded && workflowPanelState.content === "schedules" && (
+                    <div
+                      className="absolute inset-0 z-20"
+                      onClick={closeWorkflowPanel}
                     />
                   )}
-                  {workflowPanelState.content === "parameters" && (
-                    <div className="z-30">
-                      <WorkflowParametersPanel />
-                    </div>
-                  )}
-                  {workflowPanelState.content === "history" && (
-                    <div className="pointer-events-auto relative right-0 top-[3.5rem] z-30 h-[calc(100vh-14rem)]">
-                      <WorkflowHistoryPanel
-                        workflowPermanentId={workflowPermanentId!}
-                        onCompare={handleCompareVersions}
-                      />
-                    </div>
-                  )}
-                  {workflowPanelState.content === "nodeLibrary" && (
-                    <div className="z-30 h-full w-[25rem]">
-                      <WorkflowNodeLibraryPanel
-                        onNodeClick={(props) => {
-                          addNode(props);
-                        }}
-                      />
-                    </div>
-                  )}
-                </div>
+                  <div
+                    className={cn(
+                      "absolute z-30 transition-all duration-300 ease-out",
+                      // Studio's top bar is above the canvas, so the panel drops
+                      // from the canvas top; legacy's header is inside it.
+                      embedded ? "top-3" : "top-[8.5rem]",
+                      !embedded && blockSidebarOpen
+                        ? HEADER_RIGHT_INSET_OPEN
+                        : HEADER_RIGHT_INSET_CLOSED,
+                    )}
+                    style={{
+                      height:
+                        workflowPanelState.content === "nodeLibrary"
+                          ? "calc(100vh - 14rem)"
+                          : "unset",
+                      transform:
+                        !embedded && headerCollapsed
+                          ? "translateY(calc(-100% - 8.5rem))"
+                          : "translateY(0)",
+                      opacity: !embedded && headerCollapsed ? 0 : 1,
+                    }}
+                  >
+                    {!embedded &&
+                      workflowPanelState.content === "parameters" && (
+                        <div className="z-30">
+                          <WorkflowParametersPanel />
+                        </div>
+                      )}
+                    {!embedded &&
+                      workflowPanelState.content === "schedules" && (
+                        <div className="z-30">
+                          <WorkflowSchedulePanel onClose={closeWorkflowPanel} />
+                        </div>
+                      )}
+                    {workflowPanelState.content === "history" && (
+                      <div className="pointer-events-auto relative right-0 top-[3.5rem] z-30 h-[calc(100vh-14rem)]">
+                        <WorkflowHistoryPanel
+                          workflowPermanentId={workflowPermanentId!}
+                          onCompare={handleCompareVersions}
+                          onClose={embedded ? exitVersionHistory : undefined}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </>
               )}
             </div>
           )}
@@ -1395,43 +2850,42 @@ function Workspace({
         !workflowPanelState.data?.showComparison &&
         workflowPanelState.active &&
         workflowPanelState.content !== "nodeLibrary" && (
-          <div className="absolute right-6 top-[8.5rem] z-20">
-            {workflowPanelState.content === "cacheKeyValues" && (
-              <WorkflowCacheKeyValuesPanel
-                cacheKeyValues={cacheKeyValues}
-                pending={cacheKeyValuesLoading}
-                scriptKey={workflow.cache_key ?? "default"}
-                onDelete={(cacheKeyValue) => {
-                  deleteCacheKeyValue.mutate({
-                    workflowPermanentId: workflowPermanentId!,
-                    cacheKeyValue,
-                  });
-                }}
-                onPaginate={(page) => {
-                  setPage(page);
-                }}
-                onSelect={(cacheKeyValue) => {
-                  setCacheKeyValue(cacheKeyValue);
-                  setCacheKeyValueFilter("");
-                  closeWorkflowPanel();
-                }}
+          <>
+            {workflowPanelState.content === "schedules" && (
+              <div
+                className="absolute inset-0 z-[15]"
+                onClick={closeWorkflowPanel}
               />
             )}
-            {workflowPanelState.content === "parameters" && (
-              <WorkflowParametersPanel />
-            )}
-            {workflowPanelState.content === "history" && (
-              <div className="h-[calc(100vh-14rem)]">
-                <WorkflowHistoryPanel
-                  workflowPermanentId={workflowPermanentId!}
-                  onCompare={handleCompareVersions}
-                />
-              </div>
-            )}
-          </div>
+            <div
+              className="absolute right-6 top-[8.5rem] z-20 transition-all duration-300 ease-out"
+              style={{
+                transform: headerCollapsed
+                  ? "translateY(calc(-100% - 8.5rem))"
+                  : "translateY(0)",
+                opacity: headerCollapsed ? 0 : 1,
+              }}
+            >
+              {workflowPanelState.content === "parameters" && (
+                <WorkflowParametersPanel />
+              )}
+              {workflowPanelState.content === "schedules" && (
+                <WorkflowSchedulePanel onClose={closeWorkflowPanel} />
+              )}
+              {workflowPanelState.content === "history" && (
+                <div className="h-[calc(100vh-14rem)]">
+                  <WorkflowHistoryPanel
+                    workflowPermanentId={workflowPermanentId!}
+                    onCompare={handleCompareVersions}
+                    onClose={embedded ? exitVersionHistory : undefined}
+                  />
+                </div>
+              )}
+            </div>
+          </>
         )}
 
-      {/* code, infinite canvas, browser, timeline, and node library sub panel when in debug mode */}
+      {/* infinite canvas, browser, timeline, and node library sub panel when in debug mode */}
       {showBrowser && !workflowPanelState.data?.showComparison && (
         <div className="relative flex h-full w-full overflow-hidden overflow-x-hidden">
           <Splitter
@@ -1441,54 +2895,13 @@ function Workspace({
             split={{ left: workflowWidth }}
             onResize={() => setContainerResizeTrigger((prev) => prev + 1)}
           >
-            {/* code, infinite canvas, and block runs */}
+            {/* canvas; recording overlays the panel without unmounting FlowRenderer */}
             <div className="relative h-full w-full">
-              <div
-                className={cn(
-                  "skyvern-split-left flex h-full w-[200%] translate-x-[-50%] transition-none duration-300",
-                  {
-                    "w-[100%] translate-x-0":
-                      leftSideLayoutMode === "side-by-side",
-                  },
-                  {
-                    "translate-x-0": showAllCode,
-                  },
-                )}
-                ref={dom.splitLeft}
-              >
-                {/* code */}
-                <div
-                  className={cn("h-full w-[50%]", {
-                    "w-[0%]":
-                      leftSideLayoutMode === "side-by-side" && !showAllCode,
-                  })}
-                >
-                  <div className="relative mt-[8.5rem] w-full p-6 pr-5 pt-0">
-                    <div className="absolute right-[2rem] top-[0.75rem] z-20">
-                      <CopyAndExplainCode code={code} />
-                    </div>
-                    <CodeEditor
-                      className={cn("w-full overflow-y-scroll", {
-                        "animate-pulse": isGeneratingCode,
-                      })}
-                      language="python"
-                      value={isGeneratingCode ? codePending : code}
-                      lineWrap={false}
-                      readOnly
-                      fontSize={10}
-                    />
-                  </div>
-                </div>
+              <div className="flex h-full w-full">
                 {/* infinite canvas */}
-                <div
-                  className={cn("h-full w-[50%]", {
-                    "w-[100%]":
-                      leftSideLayoutMode === "side-by-side" && !showAllCode,
-                  })}
-                >
+                <div className="relative h-full w-full">
                   <FlowRenderer
-                    hideBackground={true}
-                    hideControls={true}
+                    showZoomControls={false}
                     nodes={nodes}
                     edges={edges}
                     setNodes={setNodes}
@@ -1497,62 +2910,109 @@ function Workspace({
                     onEdgesChange={onEdgesChange}
                     initialTitle={initialTitle}
                     workflow={workflow}
-                    onContainerResize={containerResizeTrigger}
+                    parameterBaseline={
+                      parameterBaselines[workflow.workflow_permanent_id]
+                    }
+                    containerResizeTrigger={containerResizeTrigger}
                     onRequestDeleteNode={handleRequestDeleteNode}
+                    captureHistoryImmediately={captureWorkflowEditImmediately}
+                    onAddNode={addNode}
+                    historyApplyTrigger={
+                      historyApplyTrigger + restoreApplyTrigger
+                    }
+                    onLayoutPhaseChange={setFlowLayoutPhase}
                   />
+                  {!blockLabel && (
+                    <div className="pointer-events-none absolute bottom-3 left-1/2 z-20 w-[20rem] max-w-[calc(100%-2rem)] -translate-x-1/2 [&>*]:pointer-events-auto">
+                      <RecentActivityRunSelector
+                        contentSide="top"
+                        contentAlign="center"
+                      />
+                    </div>
+                  )}
                 </div>
-              </div>
-              {/* block runs history for current debug session id*/}
-              <div className="absolute bottom-[0.5rem] left-[0.75rem] flex w-full items-start justify-center">
-                <DebuggerBlockRuns />
               </div>
             </div>
 
-            <div className="skyvern-split-right relative flex h-full items-end justify-center bg-[#020617] p-4 pl-6">
+            <div className="skyvern-split-right relative flex h-full items-end justify-center bg-neutral-50 p-4 pl-6 dark:bg-background">
               {/* node library sub panel */}
-              {workflowPanelState.active &&
-                workflowPanelState.content === "nodeLibrary" && (
+              {/* browser & timeline */}
+              <div className="flex h-[calc(100%_-_8rem)] w-full gap-6">
+                {isRateLimited && shouldFetchDebugSession && (
                   <div
-                    className="absolute left-6 top-[8.5rem] z-30"
-                    style={{
-                      height: "calc(100vh - 14rem)",
-                    }}
+                    data-testid="browser-rate-limit-message"
+                    className="flex h-full w-[calc(100%_-_6rem)] flex-1 items-center justify-center"
                   >
-                    <div className="z-30 h-full w-[25rem]">
-                      <WorkflowNodeLibraryPanel
-                        onNodeClick={(props) => {
-                          addNode(props);
+                    <div className="flex max-w-md flex-col items-center justify-center gap-4 rounded-md border border-neutral-200 bg-white p-8 text-center dark:border-neutral-800 dark:bg-neutral-950">
+                      <p className="text-sm text-neutral-600 dark:text-neutral-300">
+                        Failed to load a browser. We have a high demand for
+                        browsers right now. The browser will become available
+                        again automatically in ~30 minutes. If the issue
+                        persists, please contact support.
+                      </p>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          resetOnSuccess();
+                          queryClient.invalidateQueries({
+                            queryKey: ["debugSession", workflowPermanentId],
+                          });
                         }}
-                      />
+                      >
+                        Try again
+                      </Button>
                     </div>
                   </div>
                 )}
 
-              {/* browser & timeline */}
-              <div className="flex h-[calc(100%_-_8rem)] w-full gap-6">
-                {/* VNC browser */}
-                {(!activeDebugSession ||
-                  activeDebugSession.vnc_streaming_supported) && (
+                {/* Live browser: mode comes from the session's stream transport, falling back to runtime config */}
+                {showVncBrowserPanel && (
                   <div className="skyvern-vnc-browser flex h-full w-[calc(100%_-_6rem)] flex-1 flex-col items-center justify-center">
                     <div key={reloadKey} className="w-full flex-1">
-                      <BrowserStream
-                        exfiltrate={recordingStore.isRecording}
-                        interactive={true}
-                        browserSessionId={
-                          activeDebugSession?.browser_session_id
-                        }
-                        showControlButtons={true}
-                        resizeTrigger={windowResizeTrigger}
-                      />
+                      {!displayBrowserSessionId ? (
+                        isDebugSessionError ? (
+                          debugSessionErrorPanel
+                        ) : (
+                          <StreamStatusPanel
+                            diagnostic={{
+                              title: "Starting browser session",
+                              detail:
+                                "Creating a debug browser session for this agent.",
+                            }}
+                          />
+                        )
+                      ) : isFlowCanvasReady ? (
+                        <BrowserStream
+                          key={displayBrowserSessionId}
+                          interactive={true}
+                          browserSessionId={displayBrowserSessionId}
+                          showControlButtons={true}
+                          resizeTrigger={windowResizeTrigger}
+                          isExecuting={
+                            !!workflowRun && runIsExecuting(workflowRun)
+                          }
+                          onReadyChange={handleLiveBrowserReadyChange}
+                        />
+                      ) : (
+                        <StreamStatusPanel
+                          diagnostic={{
+                            title: "Preparing live browser",
+                            detail:
+                              "Waiting for the workflow canvas to finish loading.",
+                          }}
+                        />
+                      )}
                     </div>
-                    <footer className="flex h-[2rem] w-full items-center justify-start gap-4">
-                      <WorkflowCopilotButton
-                        ref={copilotButtonRef}
-                        messageCount={copilotMessageCount}
-                        onClick={() => setIsCopilotOpen((prev) => !prev)}
+                    <footer className="flex h-[2rem] w-full items-center justify-start gap-4 text-muted-foreground">
+                      <EmberButton
+                        ref={emberButtonRef}
+                        messageCount={emberMessageCount}
+                        onClick={() => setIsEmberOpen((prev) => !prev)}
                       />
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 text-muted-foreground">
                         <GlobeIcon /> Live Browser
+                        <StreamModeBadge mode="vnc" />
                       </div>
                       {showBreakoutButton && (
                         <BreakoutButton onClick={() => breakout()} />
@@ -1562,10 +3022,10 @@ function Workspace({
                           "mr-16": !blockLabel,
                         })}
                       >
-                        {!recordingStore.isRecording && showPowerButton && (
+                        {showPowerButton && !isRateLimited && (
                           <PowerButton onClick={() => cycle()} />
                         )}
-                        {!recordingStore.isRecording && (
+                        {!isRateLimited && (
                           <ReloadButton
                             isReloading={isReloading}
                             onClick={() => reload()}
@@ -1576,22 +3036,83 @@ function Workspace({
                   </div>
                 )}
 
-                {/* Screenshot browser} */}
-                {activeDebugSession &&
-                  !activeDebugSession.vnc_streaming_supported && (
-                    <div className="skyvern-screenshot-browser flex h-full w-[calc(100%_-_6rem)] flex-1 flex-col items-center justify-center">
-                      <div className="flex w-full flex-1 items-center justify-center">
-                        <div className="aspect-video w-full">
-                          <WorkflowRunStream alwaysShowStream={true} />
-                        </div>
-                      </div>
-                      <footer className="flex h-[2rem] w-full items-center justify-start gap-4">
-                        <WorkflowCopilotButton
-                          ref={copilotButtonRef}
-                          messageCount={copilotMessageCount}
-                          onClick={() => setIsCopilotOpen((prev) => !prev)}
+                {showCdpBrowserPanel && (
+                  <div className="skyvern-screenshot-browser flex h-full w-[calc(100%_-_6rem)] flex-1 flex-col items-center justify-center">
+                    <div
+                      key={reloadKey}
+                      className="flex w-full flex-1 items-center justify-center"
+                    >
+                      {!displayBrowserSessionId ? (
+                        isDebugSessionError ? (
+                          debugSessionErrorPanel
+                        ) : (
+                          <StreamStatusPanel
+                            diagnostic={{
+                              title: "Starting browser session",
+                              detail:
+                                "Creating a debug browser session for this agent.",
+                            }}
+                          />
+                        )
+                      ) : isFlowCanvasReady ? (
+                        <BrowserSessionStream
+                          browserSessionId={displayBrowserSessionId}
+                          interactive={true}
+                          showControlButtons={true}
+                          // The CDP transport streams the page viewport only, so
+                          // unlike the VNC panel there is no browser address bar
+                          // to type into and a session resting on about:blank has
+                          // no way out (SKY-13705).
+                          enableUrlInput={true}
+                          showConsole={true}
+                          onReadyChange={handleLiveBrowserReadyChange}
                         />
-                      </footer>
+                      ) : (
+                        <StreamStatusPanel
+                          diagnostic={{
+                            title: "Preparing live browser",
+                            detail:
+                              "Waiting for the workflow canvas to finish loading.",
+                          }}
+                        />
+                      )}
+                    </div>
+                    <footer className="flex h-[2rem] w-full items-center justify-start gap-4 text-muted-foreground">
+                      <EmberButton
+                        ref={emberButtonRef}
+                        messageCount={emberMessageCount}
+                        onClick={() => setIsEmberOpen((prev) => !prev)}
+                      />
+                      <div className="flex items-center gap-2 text-muted-foreground">
+                        <GlobeIcon /> Live Browser
+                        <StreamModeBadge mode="cdp" />
+                      </div>
+                      {showBreakoutButton && (
+                        <BreakoutButton onClick={() => breakout()} />
+                      )}
+                      <div
+                        className={cn("ml-auto flex items-center gap-2", {
+                          "mr-16": !blockLabel,
+                        })}
+                      >
+                        {showPowerButton && (
+                          <PowerButton onClick={() => cycle()} />
+                        )}
+                        <ReloadButton
+                          isReloading={isReloading}
+                          onClick={() => reload()}
+                        />
+                      </div>
+                    </footer>
+                  </div>
+                )}
+
+                {activeDebugSession &&
+                  preferVncStream &&
+                  !activeDebugSession.vnc_streaming_supported &&
+                  !showCdpBrowserPanel && (
+                    <div className="flex h-full w-[calc(100%_-_6rem)] flex-1 items-center justify-center text-muted-foreground">
+                      Browser streaming unavailable
                     </div>
                   )}
 
@@ -1624,7 +3145,7 @@ function Workspace({
                 >
                   <div
                     className={cn(
-                      "group relative h-full w-[25rem] translate-x-[-20.5rem] bg-[#020617] transition-all",
+                      "group relative h-full w-[25rem] translate-x-[-20.5rem] bg-neutral-50 transition-all dark:bg-background",
                       {
                         "translate-x-[0rem]": timelineMode === "narrow",
                         group: timelineMode === "narrow",
@@ -1647,7 +3168,7 @@ function Workspace({
                     >
                       <div
                         className={cn(
-                          "pointer-events-none relative flex h-full w-full flex-col items-start overflow-hidden bg-[#020617]",
+                          "pointer-events-none relative flex h-full w-full flex-col items-start overflow-hidden bg-neutral-50 dark:bg-background",
                           { "pointer-events-auto": timelineMode === "wide" },
                         )}
                       >
@@ -1685,7 +3206,7 @@ function Workspace({
                     {/* timeline narrow */}
                     <div
                       className={cn(
-                        "delay-[300ms] pointer-events-none absolute left-0 top-0 h-full w-[6rem] rounded-l-lg opacity-0 transition-all duration-1000",
+                        "pointer-events-none absolute left-0 top-0 h-full w-[6rem] rounded-l-lg opacity-0 transition-all duration-1000 [transition-delay:300ms]",
                         {
                           "pointer-events-auto opacity-100":
                             timelineMode === "narrow",
@@ -1702,161 +3223,164 @@ function Workspace({
         </div>
       )}
 
-      <WorkflowCopilotChat
-        isOpen={isCopilotOpen}
-        onClose={() => setIsCopilotOpen(false)}
-        onMessageCountChange={setCopilotMessageCount}
-        buttonRef={copilotButtonRef}
-        onReviewWorkflow={async (pendingWorkflow, clearPending) => {
-          const saveData = workflowChangesStore.getSaveData?.();
-          if (!saveData) return;
+      <DemonstrateFromBlockStatus />
+      {withStudioPaneBoundary(
+        EMBER_PANE_CRASH_LABEL,
+        <EmberChat
+          templateGuidance={templateGuidance}
+          onTemplateGuidanceShown={handleTemplateGuidanceShown}
+          organizationId={workflow.organization_id}
+          captureProductEvent={captureProductEvent}
+          captureEditorState={captureLiveEditorState}
+          restoreEditorState={restoreLiveEditorState}
+          onWorkflowPersisted={(workflowPermanentId) =>
+            useWorkflowHasChangesStore
+              .getState()
+              .recordPersistedSave(workflowPermanentId)
+          }
+          isOpen={embedded ? studioEmberOpen : showBrowser && isEmberOpen}
+          docked={embedded}
+          chromeless={embedded}
+          portalTarget={embedded ? studioEmberPortalEl : undefined}
+          onClose={() => setIsEmberOpen(false)}
+          onMessageCountChange={setEmberMessageCount}
+          buttonRef={emberButtonRef}
+          liveBrowserSessionId={
+            emberLiveBrowserReady ? debugBrowserSessionId : null
+          }
+          onTurnActivityChange={setIsEmberTurnActive}
+          workflowRunId={emberRunId({ embedded, studioRunId })}
+          requiresLiveBrowser={emberRequiresLiveBrowser}
+          isLiveBrowserReady={emberLiveBrowserReady}
+          initialMessage={initialEmberMessage ?? undefined}
+          initialAttachments={routeInitialEmberAttachments}
+          initialAction={initialEmberAction ?? undefined}
+          onInitialMessageConsumed={handleInitialEmberMessageConsumed}
+          onRequestOpen={openEmber}
+          onRecordTask={startRecordingAtEnd}
+          canRecordTask={authoringActionAvailability.canRecordTask}
+          runOwnsBrowser={Boolean(viewerState?.active_run_session_id)}
+          authoringUnavailableReason={
+            authoringActionAvailability.unavailableReason
+          }
+          onBlockSelect={highlightBlock}
+          onReviewWorkflow={async (pendingWorkflow, settle, baseline) => {
+            const saveData = workflowChangesStore.getSaveData?.();
+            if (!saveData) return;
 
-          try {
-            // Create YAML from current workflow definition only
-            const workflowDefinitionYaml = convertToYAML({
-              version: saveData.workflowDefinitionVersion,
-              parameters: saveData.parameters,
-              blocks: saveData.blocks,
-              finally_block_label:
-                saveData.settings.finallyBlockLabel ?? undefined,
-            });
-
-            // Convert current workflow definition YAML to blocks
-            const client = await getClient(credentialGetter, "sans-api-v1");
-
-            const currentConversionResponse =
-              await client.post<WorkflowYAMLConversionResponse>(
-                "/workflow/copilot/convert-yaml-to-blocks",
+            try {
+              // While a turn streams, the draft is staged on the canvas, so the
+              // live save data would compare the proposal against itself; the
+              // chat's pre-submit snapshot is "Current" then. Without a snapshot
+              // (reload, chat switch) nothing was staged, so the live canvas —
+              // including unsaved edits — is the right baseline.
+              const parseHeaders = (
+                value: string | null,
+                label: string,
+              ): Record<string, string> | null | undefined => {
+                try {
+                  return value ? parseHeaderJson(value) : null;
+                } catch (error) {
+                  toast({
+                    title: "Error",
+                    description: `Invalid JSON format in ${label}: ${getJsonParseErrorDetail(
+                      value ?? "",
+                      error,
+                    )}`,
+                    variant: "destructive",
+                  });
+                  return undefined;
+                }
+              };
+              let baseVersion: WorkflowVersion;
+              if (baseline) {
+                baseVersion = baseline;
+              } else {
+                const extraHttpHeaders = parseHeaders(
+                  saveData.settings.extraHttpHeaders,
+                  "extra http headers",
+                );
+                if (extraHttpHeaders === undefined) return;
+                const cdpConnectHeaders = parseHeaders(
+                  saveData.settings.cdpConnectHeaders,
+                  "cdp connect headers",
+                );
+                if (cdpConnectHeaders === undefined) return;
+                baseVersion = canvasWorkflowVersionFromSaveData(saveData, {
+                  extraHttpHeaders,
+                  cdpConnectHeaders,
+                });
+              }
+              // Both hold canvas (YAML-shaped) blocks; round-trip them through
+              // the converter so they match the proposal's shape.
+              const client = await getClient(credentialGetter, "sans-api-v1");
+              const currentVersion = await convertWorkflowReviewBaseline(
+                client,
                 {
-                  workflow_definition_yaml: workflowDefinitionYaml,
-                  workflow_id: saveData.workflow.workflow_id,
+                  ...baseVersion,
+                  workflow_definition: {
+                    ...baseVersion.workflow_definition,
+                    version: saveData.workflowDefinitionVersion,
+                  },
                 },
               );
 
-            // Construct WorkflowVersion for current state with converted blocks
-            const currentVersion: WorkflowVersion = {
-              workflow_id: saveData.workflow.workflow_id,
-              organization_id: "",
-              is_saved_task: saveData.workflow.is_saved_task ?? false,
-              is_template: false,
-              title: "Current",
-              workflow_permanent_id: saveData.workflow.workflow_permanent_id,
-              version: saveData.workflow.version ?? 0,
-              description: saveData.workflow.description ?? "",
-              workflow_definition:
-                currentConversionResponse.data.workflow_definition,
-              proxy_location: saveData.settings.proxyLocation,
-              webhook_callback_url: saveData.settings.webhookCallbackUrl,
-              extra_http_headers: saveData.settings.extraHttpHeaders
-                ? JSON.parse(saveData.settings.extraHttpHeaders)
-                : null,
-              persist_browser_session: saveData.settings.persistBrowserSession,
-              model: saveData.settings.model,
-              totp_verification_url: saveData.workflow.totp_verification_url,
-              totp_identifier: null,
-              max_screenshot_scrolls: saveData.settings.maxScreenshotScrolls,
-              status: saveData.workflow.status,
-              created_at: new Date().toISOString(),
-              modified_at: new Date().toISOString(),
-              deleted_at: null,
-              run_with:
-                saveData.settings.runWith === "code_v2"
-                  ? "code"
-                  : saveData.settings.runWith,
-              cache_key: saveData.settings.scriptCacheKey,
-              ai_fallback: saveData.settings.aiFallback,
-              adaptive_caching: saveData.settings.runWith === "code_v2",
-              run_sequentially: saveData.settings.runSequentially,
-              sequential_key: saveData.settings.sequentialKey,
-              folder_id: null,
-              import_error: null,
-            };
-
-            // Construct fake WorkflowVersion for pending copilot suggestion
-            const pendingVersion: WorkflowVersion = {
-              ...pendingWorkflow,
-              title: "Copilot Suggestion",
-            };
-
-            // Handle copilot review close with status
-            const handleCopilotReviewClose = (status: CopilotReviewStatus) => {
-              if (status === "approve") {
-                try {
-                  applyWorkflowUpdate(pendingWorkflow);
-                } catch (error) {
-                  console.error(
-                    "Failed to apply copilot workflow",
-                    error,
-                    pendingWorkflow,
-                  );
-                  toast({
-                    title: "Update failed",
-                    description:
-                      "Failed to apply workflow update. Please try again.",
-                    variant: "destructive",
+              // Approve / Reject settle through the chat so the server-side
+              // proposal is cleared (revision-checked) and the canvas updated
+              // exactly as the chat's own buttons do. A refused decision keeps the
+              // panel open; an Accept failure renders on the chat's review gate,
+              // so the panel closes to reveal it.
+              const handleEmberReviewClose = bindEmberReviewClose(
+                () => settle("reject"),
+                async (status) => {
+                  if (status === "approve" && !(await settle("approve"))) {
+                    return;
+                  }
+                  setWorkflowPanelState({
+                    active: false,
+                    content: "history",
+                    data: {
+                      showComparison: false,
+                      version1: undefined,
+                      version2: undefined,
+                    },
                   });
-                }
-              }
+                  setIsEmberOpen(true);
+                },
+              );
 
-              // Close the panel and reopen copilot chat
+              // Hide chat and show comparison. The comparison renders on the
+              // editor canvas, so surface the Editor pane when docked in the studio.
+              setIsEmberOpen(false);
+              if (embedded) {
+                openStudioPane("editor");
+              }
               setWorkflowPanelState({
                 active: false,
                 content: "history",
                 data: {
-                  showComparison: false,
-                  version1: undefined,
-                  version2: undefined,
+                  version1: currentVersion,
+                  version2: pendingWorkflow,
+                  showComparison: true,
+                  mode: "ember",
+                  onEmberReviewClose: handleEmberReviewClose,
                 },
               });
-              setIsCopilotOpen(true);
-
-              // Clear pending for approve and reject, but not for close
-              if (status !== "close") {
-                clearPending();
-              }
-            };
-
-            // Hide chat and show comparison
-            setIsCopilotOpen(false);
-            setWorkflowPanelState({
-              active: false,
-              content: "history",
-              data: {
-                version1: currentVersion,
-                version2: pendingVersion,
-                showComparison: true,
-                mode: "copilot",
-                onCopilotReviewClose: handleCopilotReviewClose,
-              },
-            });
-          } catch (error) {
-            console.error("Failed to prepare workflow comparison", error);
-            toast({
-              title: "Comparison failed",
-              description:
-                "Failed to prepare workflow for comparison. Please try again.",
-              variant: "destructive",
-            });
-          }
-        }}
-        onWorkflowUpdate={(workflowData) => {
-          try {
-            applyWorkflowUpdate(workflowData);
-          } catch (error) {
-            console.error(
-              "Failed to parse and apply workflow",
-              error,
-              workflowData,
-            );
-            toast({
-              title: "Update failed",
-              description: "Failed to apply workflow update. Please try again.",
-              variant: "destructive",
-            });
-          }
-        }}
-      />
-      <DeleteConfirmationDialog
+            } catch (error) {
+              console.error("Failed to prepare agent comparison", error);
+              toast({
+                title: "Comparison failed",
+                description:
+                  "Failed to prepare agent for comparison. Please try again.",
+                variant: "destructive",
+              });
+            }
+          }}
+          onWorkflowUpdate={handleEmberWorkflowUpdate}
+        />,
+        studioEmberPortalEl,
+      )}
+      <ConfirmDialog
         open={deleteBlockDialogState.open}
         onOpenChange={(open) => {
           if (!open) {
@@ -1868,10 +3392,11 @@ function Workspace({
             });
           }
         }}
-        title="Delete Block"
-        description={`Are you sure you want to delete "${deleteBlockDialogState.nodeLabel}"?`}
-        affectedBlocks={affectedBlocksForDelete}
+        title={`Delete block "${deleteBlockDialogState.nodeLabel}"?`}
+        description="This block will be deleted from the agent."
+        reversible
         onConfirm={() => {
+          if (refuseMutationDuringYamlCommit()) return;
           if (deleteConfirmCallbackRef.current) {
             deleteConfirmCallbackRef.current();
           }
@@ -1882,9 +3407,23 @@ function Workspace({
             nodeLabel: null,
           });
         }}
-      />
+      >
+        <AffectedBlocksNotice affectedBlocks={affectedBlocksForDelete} />
+      </ConfirmDialog>
+
+      {/* Studio: Code mode swaps the Editor pane's content (sibling panes stay
+          usable); legacy keeps the original full-screen modal overlay. */}
+      {yamlEditorActive
+        ? withStudioPaneBoundary(
+            "yaml",
+            <WorkflowYamlEditor
+              workflowId={workflow.workflow_permanent_id}
+              variant={embedded ? "pane" : "fullscreen"}
+            />,
+          )
+        : null}
     </div>
   );
 }
 
-export { CopyText, CopyAndExplainCode, Workspace };
+export { Workspace };

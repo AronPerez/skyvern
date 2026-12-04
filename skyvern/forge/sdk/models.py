@@ -3,10 +3,14 @@ from __future__ import annotations
 from datetime import datetime
 from enum import StrEnum
 
-from pydantic import BaseModel
+from pydantic import BaseModel, PrivateAttr
 
 from skyvern.schemas.steps import AgentStepOutput
 from skyvern.webeye.actions.action_types import ActionType
+
+# `steps.created_by` of a Task V3 turn step: one row per loop turn, beside the block's own order-0 step. The
+# workflow step-budget count skips rows carrying this marker; downstream billing counts them as steps.
+TASK_V3_TURN_STEP_CREATED_BY = "task_v3"
 
 
 class StepStatus(StrEnum):
@@ -45,17 +49,10 @@ class SpeculativeLLMMetadata(BaseModel):
     llm_response_json: str | None = None
     parsed_response_json: str | None = None
     rendered_response_json: str | None = None
-    llm_key: str | None = None
-    model: str | None = None
-    duration_seconds: float | None = None
-    input_tokens: int | None = None
-    output_tokens: int | None = None
-    reasoning_tokens: int | None = None
-    cached_tokens: int | None = None
-    llm_cost: float | None = None
 
 
 class Step(BaseModel):
+    _inferring_action_instruction: bool = PrivateAttr(default=False)
     created_at: datetime
     modified_at: datetime
     task_id: str
@@ -71,6 +68,7 @@ class Step(BaseModel):
     reasoning_token_count: int | None = None
     cached_token_count: int | None = None
     step_cost: float = 0
+    last_llm_model: str | None = None
     created_by: str | None = None
     is_speculative: bool = False
     speculative_original_status: StepStatus | None = None
@@ -110,7 +108,7 @@ class Step(BaseModel):
         if is_last is False:
             raise ValueError(f"cant_set_is_last_to_false({self.step_id})")
 
-    def is_goal_achieved(self) -> bool:
+    def is_goal_achieved(self, has_navigation_goal: bool = False) -> bool:
         # TODO: now we also consider a step has achieved the goal if the task doesn't have a navigation goal
         # and the data extraction is successful
 
@@ -127,6 +125,17 @@ class Step(BaseModel):
         last_action, last_action_results = self.output.actions_and_results[-1]
         if last_action.action_type not in [ActionType.COMPLETE, ActionType.EXTRACT]:
             return False
+
+        if last_action.action_type == ActionType.EXTRACT and has_navigation_goal:
+            # A planner-emitted mid-task EXTRACT must not complete a task that still has a
+            # navigation goal; only accept it when a successful COMPLETE exists in the step
+            # (the agent appends its own EXTRACT right after a verified COMPLETE).
+            step_has_successful_complete = any(
+                action.action_type == ActionType.COMPLETE and any(result.success for result in results)
+                for action, results in self.output.actions_and_results
+            )
+            if not step_has_successful_complete:
+                return False
 
         return any(action_result.success for action_result in last_action_results)
 

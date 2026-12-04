@@ -1,15 +1,29 @@
-import CodeMirror, { EditorView } from "@uiw/react-codemirror";
+import {
+  useWorkflowScopeId,
+  useWorkflowScopeReadOnly,
+} from "@/routes/workflows/editor/WorkflowScopeContext";
+import { useDeferredLockedEdit } from "@/hooks/useDeferredLockedEdit";
+import CodeMirror, { EditorView, type Extension } from "@uiw/react-codemirror";
+import type { ViewUpdate } from "@codemirror/view";
 import { json } from "@codemirror/lang-json";
 import { python } from "@codemirror/lang-python";
 import { html } from "@codemirror/lang-html";
+import { yaml } from "@codemirror/lang-yaml";
 import { tokyoNightStorm } from "@uiw/codemirror-theme-tokyo-night-storm";
-import { useEffect, useRef, useState } from "react";
+import { tokyoNightDay } from "@uiw/codemirror-theme-tokyo-night-day";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@/util/utils";
-import { useDebouncedCallback } from "use-debounce";
+import { useThemeAsDarkOrLight } from "@/components/useThemeAsDarkOrLight";
 
+import {
+  isDeeplyNestedDocument,
+  LARGE_DOCUMENT_CHAR_THRESHOLD,
+} from "./oversizedDocument";
 import "./code-mirror-overrides.css";
 
-function getLanguageExtension(language: "python" | "json" | "html") {
+function getLanguageExtension(
+  language: "python" | "json" | "html" | "yaml",
+): Extension {
   switch (language) {
     case "python":
       return python();
@@ -17,13 +31,19 @@ function getLanguageExtension(language: "python" | "json" | "html") {
       return json();
     case "html":
       return html();
+    case "yaml":
+      return yaml();
   }
 }
 
 type Props = {
   value: string;
   onChange?: (value: string) => void;
-  language?: "python" | "json" | "html";
+  deferKey?: string;
+  // Invoked once with the CodeMirror view when it is created (e.g. to drive
+  // the search panel from a toolbar button).
+  onEditorView?: (view: EditorView) => void;
+  language?: "python" | "json" | "html" | "yaml";
   lineWrap?: boolean;
   readOnly?: boolean;
   minHeight?: string;
@@ -31,16 +51,34 @@ type Props = {
   className?: string;
   fontSize?: number;
   fullHeight?: boolean;
-};
+  // Accessible name applied to the CodeMirror editing surface (the
+  // contenteditable), not the wrapper div.
+  ariaLabel?: string;
+  autoFocus?: boolean;
+  /**
+   * Additional CodeMirror extensions. Useful for per-use-case concerns
+   * like linting — e.g. the error_code_mapping editor passes a linter
+   * that flags whitespace-bearing keys inline on the offending line.
+   * Pass a stable (e.g. module-level) reference to avoid editor churn.
+   */
+  extraExtensions?: Extension[];
+} & Pick<React.HTMLAttributes<HTMLDivElement>, "aria-required">;
 
 const fullHeightExtension = EditorView.theme({
   "&": { height: "100%" },
   ".cm-scroller": { flex: 1 },
 });
 
-function CodeEditor({
+// Pre-mount margin: render the editor while it is still ~200 px outside the
+// viewport so it is ready before the user scrolls/pans to it. Trades a small
+// over-mount budget for no visible empty-placeholder flash.
+const VIEWPORT_PREMOUNT_MARGIN = "200px";
+
+function CodeEditorImpl({
   value,
   onChange,
+  deferKey,
+  onEditorView,
   minHeight,
   maxHeight,
   language,
@@ -49,30 +87,130 @@ function CodeEditor({
   readOnly = false,
   fontSize = 12,
   fullHeight = false,
+  extraExtensions,
+  ariaLabel,
+  autoFocus = false,
+  ...restProps
 }: Props) {
+  // `value` is typed `string`, but workflow document panels can pass an
+  // absent/incomplete payload at runtime (SKY-11567). Normalize to a string so
+  // the editor and the oversized-document guard never read `.length` of
+  // undefined.
+  const safeValue = value ?? "";
+  const workflowId = useWorkflowScopeId();
+  const scopeReadOnly = useWorkflowScopeReadOnly();
+  const {
+    value: internalValue,
+    onChange: handleChange,
+    onBlur: handleBlur,
+    mutationLocked,
+  } = useDeferredLockedEdit({
+    value: safeValue,
+    onChange,
+    mutationLockEnabled: workflowId !== null,
+    deferKey:
+      deferKey !== undefined && !readOnly && !scopeReadOnly
+        ? JSON.stringify([workflowId, deferKey])
+        : undefined,
+  });
+  const themeMode = useThemeAsDarkOrLight();
   const viewRef = useRef<EditorView | null>(null);
-  const [internalValue, setInternalValue] = useState(value);
+
+  // Defer EditorView creation until the container is in (or near) the
+  // viewport. Block editors mount many CodeEditors at once (script-mode
+  // toggle, accordion content), and CodeMirror's useLayoutEffect-driven
+  // EditorView constructor is heavy enough to dominate a React commit with
+  // multiple instances — see the trace at SKY-9051 showing ~1.3 s of style
+  // recalc per interaction with off-screen editors in scope. Once visible,
+  // stay mounted so panning back and forth doesn't tear down editor state.
+  const placeholderRef = useRef<HTMLDivElement>(null);
+  const [shouldMount, setShouldMount] = useState<boolean>(
+    typeof IntersectionObserver === "undefined",
+  );
 
   useEffect(() => {
-    setInternalValue(value);
-  }, [value]);
+    if (shouldMount) return;
+    const el = placeholderRef.current;
+    if (!el) {
+      setShouldMount(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setShouldMount(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: VIEWPORT_PREMOUNT_MARGIN },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [shouldMount]);
 
-  const debouncedOnChange = useDebouncedCallback((newValue: string) => {
-    onChange?.(newValue);
-  }, 300);
+  const latestOnEditorViewRef = useRef(onEditorView);
+  useEffect(() => {
+    latestOnEditorViewRef.current = onEditorView;
+  }, [onEditorView]);
 
-  const handleChange = (newValue: string) => {
-    setInternalValue(newValue);
-    debouncedOnChange(newValue);
-  };
+  const handleCreateEditor = useCallback((view: EditorView) => {
+    viewRef.current = view;
+    latestOnEditorViewRef.current?.(view);
+  }, []);
 
-  const extensions = language
-    ? [getLanguageExtension(language), lineWrap ? EditorView.lineWrapping : []]
-    : [lineWrap ? EditorView.lineWrapping : []];
+  const handleEditorUpdate = useCallback((viewUpdate: ViewUpdate) => {
+    if (!viewRef.current) viewRef.current = viewUpdate.view;
+  }, []);
+
+  // Highlighting is only unsafe for deeply nested documents (the stack-overflow
+  // trigger); line-wrapping is additionally guarded by raw size. Keeping these
+  // separate lets large-but-shallow payloads (e.g. webhook bodies) stay
+  // syntax-highlighted while still rendering unwrapped. See SKY-11432 / SKY-11608.
+  const deeplyNested = useMemo(
+    () => isDeeplyNestedDocument(internalValue),
+    [internalValue],
+  );
+  // Reuses deeplyNested's scan instead of calling isOversizedDocument, which
+  // would re-run getMaxStructureDepth for values under the size threshold.
+  const oversized = useMemo(
+    () => internalValue.length > LARGE_DOCUMENT_CHAR_THRESHOLD || deeplyNested,
+    [internalValue, deeplyNested],
+  );
+  const effectiveLineWrap = lineWrap && !oversized;
+
+  // Memoize the extension tuple so React hands CodeMirror a stable
+  // reference across renders. Without this, a parent re-render would
+  // rebuild the array (and anything spread in) every cycle and trigger
+  // unnecessary editor state reconfiguration.
+  const extensions = useMemo<Extension[]>(() => {
+    const exts: Extension[] = [];
+    if (language && !deeplyNested) {
+      exts.push(getLanguageExtension(language));
+    }
+    if (effectiveLineWrap) {
+      exts.push(EditorView.lineWrapping);
+    }
+    if (extraExtensions) {
+      exts.push(...extraExtensions);
+    }
+    if (fullHeight) {
+      exts.push(fullHeightExtension);
+    }
+    if (ariaLabel) {
+      exts.push(EditorView.contentAttributes.of({ "aria-label": ariaLabel }));
+    }
+    return exts;
+  }, [
+    language,
+    deeplyNested,
+    effectiveLineWrap,
+    extraExtensions,
+    fullHeight,
+    ariaLabel,
+  ]);
 
   const style: React.CSSProperties = { fontSize };
   if (fullHeight) {
-    extensions.push(fullHeightExtension);
     style.height = "100%";
   }
 
@@ -116,28 +254,49 @@ function CodeEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [viewRef.current]);
 
+  if (!shouldMount) {
+    // The placeholder reserves the editor's footprint so the IntersectionObserver
+    // hit-tests against a real layout box and the mount swap is visually quiet.
+    const placeholderStyle: React.CSSProperties = { ...style };
+    if (minHeight) placeholderStyle.minHeight = minHeight;
+    if (maxHeight) placeholderStyle.maxHeight = maxHeight;
+    return (
+      <div
+        ref={placeholderRef}
+        className={cn("cursor-auto", className)}
+        style={placeholderStyle}
+        data-codeeditor-state="pending"
+      />
+    );
+  }
+
   return (
     <CodeMirror
       value={internalValue}
       onChange={handleChange}
       extensions={extensions}
-      theme={tokyoNightStorm}
+      theme={themeMode === "dark" ? tokyoNightStorm : tokyoNightDay}
       minHeight={minHeight}
       maxHeight={maxHeight}
-      readOnly={readOnly}
+      readOnly={readOnly || scopeReadOnly || mutationLocked}
+      editable={!mutationLocked}
+      autoFocus={autoFocus}
       className={cn("cursor-auto", className)}
       style={style}
-      onCreateEditor={(view) => {
-        viewRef.current = view;
-      }}
-      onUpdate={(viewUpdate) => {
-        if (!viewRef.current) viewRef.current = viewUpdate.view;
-      }}
-      onBlur={() => {
-        debouncedOnChange.flush();
-      }}
+      {...restProps}
+      onCreateEditor={handleCreateEditor}
+      onUpdate={handleEditorUpdate}
+      onBlur={handleBlur}
     />
   );
 }
+
+// React.memo: parents that pass a stable `extraExtensions` (per docs) and
+// otherwise primitive props now get cheap re-renders. `onChange` is captured
+// via ref so inline callbacks don't invalidate the memo. The CodeMirror
+// dispatch cycle is expensive enough under accessibility-extension load
+// (axe DevTools / Lighthouse) that even one skipped render per parent
+// commit is meaningful.
+const CodeEditor = memo(CodeEditorImpl);
 
 export { CodeEditor };

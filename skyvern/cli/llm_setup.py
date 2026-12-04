@@ -1,24 +1,54 @@
 import os
+from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv, set_key
 from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 
-from skyvern.analytics import capture_setup_event
-from skyvern.utils.env_paths import resolve_backend_env_path
+from skyvern.utils.env_paths import EnvIntent, EnvScope, resolve_backend_env_path
 
 from .console import console
+from .masked_prompt import ask_secret
+
+DEFAULT_POSTGRES_DATABASE_STRING = "postgresql+psycopg://skyvern@localhost:5432/skyvern"
 
 
-def update_or_add_env_var(key: str, value: str) -> None:
+def capture_setup_event(
+    event_name: str,
+    success: bool = True,
+    error_type: str | None = None,
+    error_message: str | None = None,
+    extra_data: dict[str, Any] | None = None,
+) -> None:
+    from skyvern.analytics import capture_setup_event as _capture_setup_event  # noqa: PLC0415
+
+    _capture_setup_event(event_name, success, error_type, error_message, extra_data)
+
+
+def update_or_add_env_var(
+    key: str,
+    value: str,
+    *,
+    env_path: Path | str | None = None,
+    intent: EnvIntent | str = EnvIntent.AUTO,
+    scope: EnvScope | str | None = None,
+) -> None:
     """Update or add environment variable in .env file."""
-    env_path = resolve_backend_env_path()
-    if not env_path.exists():
-        env_path.touch()
+    resolved_env_path = (
+        Path(env_path).expanduser()
+        if env_path is not None
+        else resolve_backend_env_path(intent=intent, scope=scope, for_write=True)
+    )
+    if not resolved_env_path.exists():
+        resolved_env_path.parent.mkdir(parents=True, exist_ok=True)
+        resolved_env_path.touch()
         defaults = {
             "ENV": "local",
             "ENABLE_OPENAI": "false",
             "OPENAI_API_KEY": "",
+            "ENABLE_XAI": "false",
+            "XAI_API_KEY": "",
             "ENABLE_ANTHROPIC": "false",
             "ANTHROPIC_API_KEY": "",
             "ENABLE_AZURE": "false",
@@ -33,10 +63,9 @@ def update_or_add_env_var(key: str, value: str) -> None:
             "AZURE_GPT4O_MINI_API_VERSION": "",
             "ENABLE_GEMINI": "false",
             "GEMINI_API_KEY": "",
-            "ENABLE_NOVITA": "false",
-            "NOVITA_API_KEY": "",
             "LLM_KEY": "",
             "SECONDARY_LLM_KEY": "",
+            "BROWSER_STREAMING_MODE": "cdp",
             "BROWSER_TYPE": "chromium-headful",
             "MAX_SCRAPING_RETRIES": "0",
             "VIDEO_PATH": "./videos",
@@ -44,21 +73,24 @@ def update_or_add_env_var(key: str, value: str) -> None:
             "MAX_STEPS_PER_RUN": "50",
             "LOG_LEVEL": "INFO",
             "LITELLM_LOG": "CRITICAL",
-            "DATABASE_STRING": "postgresql+psycopg://skyvern@localhost/skyvern",
             "PORT": "8000",
             "ANALYTICS_ID": "anonymous",
             "ENABLE_LOG_ARTIFACTS": "false",
         }
         for k, v in defaults.items():
-            set_key(env_path, k, v)
+            set_key(resolved_env_path, k, v)
 
-    load_dotenv(env_path)
-    set_key(env_path, key, value)
+    load_dotenv(resolved_env_path)
+    set_key(resolved_env_path, key, value)
     os.environ[key] = value
 
 
-def setup_llm_providers() -> None:
+def setup_llm_providers(env_path: Path | str | None = None) -> None:
     """Configure Large Language Model (LLM) Providers."""
+
+    def set_env_var(key: str, value: str) -> None:
+        update_or_add_env_var(key, value, env_path=env_path)
+
     console.print(Panel("[bold magenta]LLM Provider Configuration[/bold magenta]", border_style="purple"))
     console.print("[italic]Note: All information provided here will be stored only on your local machine.[/italic]")
     capture_setup_event("llm-start")
@@ -69,160 +101,135 @@ def setup_llm_providers() -> None:
     console.print("To enable OpenAI, you must have an OpenAI API key.")
     enable_openai = Confirm.ask("Do you want to enable OpenAI?")
     if enable_openai:
-        openai_api_key = Prompt.ask("Enter your OpenAI API key", password=True)
+        openai_api_key = ask_secret("Enter your OpenAI API key")
         if not openai_api_key:
             console.print("[red]Error: OpenAI API key is required. OpenAI will not be enabled.[/red]")
         else:
-            update_or_add_env_var("OPENAI_API_KEY", openai_api_key)
-            update_or_add_env_var("ENABLE_OPENAI", "true")
+            set_env_var("OPENAI_API_KEY", openai_api_key)
+            set_env_var("ENABLE_OPENAI", "true")
             enabled_providers.append("openai")
             model_options.extend(
                 [
+                    "OPENAI_GPT5_5",
+                    "OPENAI_GPT5_4",
                     "OPENAI_GPT5",
-                    "OPENAI_GPT5_2",
-                    "OPENAI_GPT4_1",
-                    "OPENAI_O3",
-                    "OPENAI_O4_MINI",
-                    "OPENAI_GPT4O",
                 ]
             )
     else:
-        update_or_add_env_var("ENABLE_OPENAI", "false")
+        set_env_var("ENABLE_OPENAI", "false")
+
+    console.print("\n[bold blue]--- xAI Configuration ---[/bold blue]")
+    console.print("To enable xAI Grok, you must have an xAI API key.")
+    enable_xai = Confirm.ask("Do you want to enable xAI Grok?")
+    if enable_xai:
+        xai_api_key = ask_secret("Enter your xAI API key")
+        if not xai_api_key:
+            console.print("[red]Error: xAI API key is required. xAI will not be enabled.[/red]")
+        else:
+            set_env_var("XAI_API_KEY", xai_api_key)
+            set_env_var("ENABLE_XAI", "true")
+            enabled_providers.append("xai")
+            model_options.append("XAI_GROK_4_5")
+    else:
+        set_env_var("ENABLE_XAI", "false")
 
     console.print("\n[bold blue]--- Anthropic Configuration ---[/bold blue]")
     console.print("To enable Anthropic, you must have an Anthropic API key.")
     enable_anthropic = Confirm.ask("Do you want to enable Anthropic?")
     if enable_anthropic:
-        anthropic_api_key = Prompt.ask("Enter your Anthropic API key", password=True)
+        anthropic_api_key = ask_secret("Enter your Anthropic API key")
         if not anthropic_api_key:
             console.print("[red]Error: Anthropic API key is required. Anthropic will not be enabled.[/red]")
         else:
-            update_or_add_env_var("ANTHROPIC_API_KEY", anthropic_api_key)
-            update_or_add_env_var("ENABLE_ANTHROPIC", "true")
+            set_env_var("ANTHROPIC_API_KEY", anthropic_api_key)
+            set_env_var("ENABLE_ANTHROPIC", "true")
             enabled_providers.append("anthropic")
             model_options.extend(
                 [
-                    "ANTHROPIC_CLAUDE4.5_OPUS",
+                    "ANTHROPIC_CLAUDE5_OPUS",
+                    "ANTHROPIC_CLAUDE5.5_OPUS",
+                    "ANTHROPIC_CLAUDE5.5_SONNET",
+                    "ANTHROPIC_CLAUDE5.1_FABLE",
+                    "ANTHROPIC_CLAUDE5_FABLE",
+                    "ANTHROPIC_CLAUDE4.7_OPUS",
+                    "ANTHROPIC_CLAUDE4.6_OPUS",
+                    "ANTHROPIC_CLAUDE4.6_SONNET",
                     "ANTHROPIC_CLAUDE4.5_SONNET",
-                    "ANTHROPIC_CLAUDE4_OPUS",
-                    "ANTHROPIC_CLAUDE4_SONNET",
                     "ANTHROPIC_CLAUDE4.5_HAIKU",
                 ]
             )
     else:
-        update_or_add_env_var("ENABLE_ANTHROPIC", "false")
+        set_env_var("ENABLE_ANTHROPIC", "false")
 
     console.print("\n[bold blue]--- Azure Configuration ---[/bold blue]")
     console.print("To enable Azure, you must have an Azure deployment name, API key, base URL, and API version.")
     enable_azure = Confirm.ask("Do you want to enable Azure?")
     if enable_azure:
         azure_deployment = Prompt.ask("Enter your Azure deployment name")
-        azure_api_key = Prompt.ask("Enter your Azure API key", password=True)
+        azure_api_key = ask_secret("Enter your Azure API key")
         azure_api_base = Prompt.ask("Enter your Azure API base URL")
         azure_api_version = Prompt.ask("Enter your Azure API version")
         if not all([azure_deployment, azure_api_key, azure_api_base, azure_api_version]):
             console.print("[red]Error: All Azure fields must be populated. Azure will not be enabled.[/red]")
         else:
-            update_or_add_env_var("AZURE_DEPLOYMENT", azure_deployment)
-            update_or_add_env_var("AZURE_API_KEY", azure_api_key)
-            update_or_add_env_var("AZURE_API_BASE", azure_api_base)
-            update_or_add_env_var("AZURE_API_VERSION", azure_api_version)
-            update_or_add_env_var("ENABLE_AZURE", "true")
+            set_env_var("AZURE_DEPLOYMENT", azure_deployment)
+            set_env_var("AZURE_API_KEY", azure_api_key)
+            set_env_var("AZURE_API_BASE", azure_api_base)
+            set_env_var("AZURE_API_VERSION", azure_api_version)
+            set_env_var("ENABLE_AZURE", "true")
             enabled_providers.append("azure")
             model_options.append("AZURE_OPENAI")
     else:
-        update_or_add_env_var("ENABLE_AZURE", "false")
+        set_env_var("ENABLE_AZURE", "false")
 
     console.print("\n[bold blue]--- Gemini Configuration ---[/bold blue]")
     console.print("To enable Gemini, you must have a Gemini API key.")
     enable_gemini = Confirm.ask("Do you want to enable Gemini?")
     if enable_gemini:
-        gemini_api_key = Prompt.ask("Enter your Gemini API key", password=True)
+        gemini_api_key = ask_secret("Enter your Gemini API key")
         if not gemini_api_key:
             console.print("[red]Error: Gemini API key is required. Gemini will not be enabled.[/red]")
         else:
-            update_or_add_env_var("GEMINI_API_KEY", gemini_api_key)
-            update_or_add_env_var("ENABLE_GEMINI", "true")
+            set_env_var("GEMINI_API_KEY", gemini_api_key)
+            set_env_var("ENABLE_GEMINI", "true")
             enabled_providers.append("gemini")
-    else:
-        update_or_add_env_var("ENABLE_GEMINI", "false")
-
-    console.print("\n[bold blue]--- Novita Configuration ---[/bold blue]")
-    console.print("To enable Novita, you must have a Novita API key.")
-    enable_novita = Confirm.ask("Do you want to enable Novita?")
-    if enable_novita:
-        novita_api_key = Prompt.ask("Enter your Novita API key", password=True)
-        if not novita_api_key:
-            console.print("[red]Error: Novita API key is required. Novita will not be enabled.[/red]")
-        else:
-            update_or_add_env_var("NOVITA_API_KEY", novita_api_key)
-            update_or_add_env_var("ENABLE_NOVITA", "true")
-            enabled_providers.append("novita")
             model_options.extend(
                 [
-                    "NOVITA_LLAMA_3_2_11B_VISION",
-                    "NOVITA_LLAMA_3_1_8B",
-                    "NOVITA_LLAMA_3_1_70B",
-                    "NOVITA_LLAMA_3_1_405B",
-                    "NOVITA_LLAMA_3_8B",
-                    "NOVITA_LLAMA_3_70B",
+                    "GEMINI_3.1_PRO",
+                    "GEMINI_3.6_FLASH",
+                    "GEMINI_3.5_FLASH",
+                    "GEMINI_3.0_FLASH",
+                    "GEMINI_3.5_FLASH_LITE",
+                    "GEMINI_3.1_FLASH_LITE",
                 ]
             )
     else:
-        update_or_add_env_var("ENABLE_NOVITA", "false")
+        set_env_var("ENABLE_GEMINI", "false")
 
-    console.print("\n[bold blue]--- VolcEngine Configuration ---[/bold blue]")
-    console.print("To enable VolcEngine, you must have a ByteDance Doubao API key.")
-    enable_volcengine = Confirm.ask("Do you want to enable VolcEngine?")
-    if enable_volcengine:
-        volcengine_api_key = Prompt.ask("Enter your VolcEngine(ByteDance Doubao) API key", password=True)
-        if not volcengine_api_key:
-            console.print("[red]Error: VolcEngine key is required. VolcEngine will not be enabled.[/red]")
+    console.print("\n[bold blue]--- Ollama / Local LLM Configuration ---[/bold blue]")
+    console.print("Use any locally-running model via Ollama (e.g. gemma4, qwen3, deepseek-r1).")
+    console.print("[dim]Requires Ollama running locally: https://ollama.com[/dim]")
+    enable_ollama = Confirm.ask("Do you want to enable a local Ollama model?")
+    if enable_ollama:
+        ollama_server_url = Prompt.ask(
+            "Enter Ollama server URL",
+            default="http://localhost:11434",
+        )
+        ollama_model = Prompt.ask(
+            "Enter model name (e.g. gemma4, qwen3, deepseek-r1)",
+        )
+        if not ollama_model:
+            console.print("[red]Error: Model name is required. Ollama will not be enabled.[/red]")
         else:
-            update_or_add_env_var("VOLCENGINE_API_KEY", volcengine_api_key)
-            update_or_add_env_var("ENABLE_VOLCENGINE", "true")
-            enabled_providers.append("volcengine")
-            model_options.extend(
-                [
-                    "VOLCENGINE_DOUBAO_SEED_1_6",
-                    "VOLCENGINE_DOUBAO_SEED_1_6_FLASH",
-                    "VOLCENGINE_DOUBAO_1_5_THINKING_VISION_PRO",
-                ]
-            )
+            ollama_vision = Confirm.ask("Does this model support vision?", default=False)
+            set_env_var("OLLAMA_SERVER_URL", ollama_server_url)
+            set_env_var("OLLAMA_MODEL", ollama_model)
+            set_env_var("OLLAMA_SUPPORTS_VISION", str(ollama_vision).lower())
+            set_env_var("ENABLE_OLLAMA", "true")
+            enabled_providers.append("ollama")
+            model_options.append("OLLAMA")
     else:
-        update_or_add_env_var("ENABLE_VOLCENGINE", "false")
-
-    console.print("\n[bold blue]--- OpenAI-Compatible Provider Configuration ---[/bold blue]")
-    console.print("To enable an OpenAI-compatible provider, you must have a model name, API key, and API base URL.")
-    enable_openai_compatible = Confirm.ask("Do you want to enable an OpenAI-compatible provider?")
-    if enable_openai_compatible:
-        openai_compatible_model_name = Prompt.ask("Enter the model name (e.g., 'yi-34b', 'mistral-large')")
-        openai_compatible_api_key = Prompt.ask("Enter your API key", password=True)
-        openai_compatible_api_base = Prompt.ask("Enter the API base URL (e.g., 'https://api.together.xyz/v1')")
-        openai_compatible_vision = Confirm.ask("Does this model support vision?")
-
-        if not all([openai_compatible_model_name, openai_compatible_api_key, openai_compatible_api_base]):
-            console.print(
-                "[red]Error: All required fields must be populated. OpenAI-compatible provider will not be enabled.[/red]"
-            )
-        else:
-            update_or_add_env_var("OPENAI_COMPATIBLE_MODEL_NAME", openai_compatible_model_name)
-            update_or_add_env_var("OPENAI_COMPATIBLE_API_KEY", openai_compatible_api_key)
-            update_or_add_env_var("OPENAI_COMPATIBLE_API_BASE", openai_compatible_api_base)
-            if openai_compatible_vision:
-                update_or_add_env_var("OPENAI_COMPATIBLE_SUPPORTS_VISION", "true")
-            else:
-                update_or_add_env_var("OPENAI_COMPATIBLE_SUPPORTS_VISION", "false")
-
-            openai_compatible_api_version = Prompt.ask("Enter API version (optional, press enter to skip)", default="")
-            if openai_compatible_api_version:
-                update_or_add_env_var("OPENAI_COMPATIBLE_API_VERSION", openai_compatible_api_version)
-
-            update_or_add_env_var("ENABLE_OPENAI_COMPATIBLE", "true")
-            enabled_providers.append("openai_compatible")
-            model_options.append("OPENAI_COMPATIBLE")
-    else:
-        update_or_add_env_var("ENABLE_OPENAI_COMPATIBLE", "false")
+        set_env_var("ENABLE_OLLAMA", "false")
 
     if not model_options:
         capture_setup_event(
@@ -251,7 +258,7 @@ def setup_llm_providers() -> None:
         )
         chosen_model = model_options[int(chosen_model_idx) - 1]
         console.print(f"🎉 [bold green]Chosen LLM Model: {chosen_model}[/bold green]")
-        update_or_add_env_var("LLM_KEY", chosen_model)
+        set_env_var("LLM_KEY", chosen_model)
         capture_setup_event(
             "llm-complete",
             success=True,

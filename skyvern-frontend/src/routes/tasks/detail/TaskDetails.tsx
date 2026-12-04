@@ -7,6 +7,7 @@ import {
   TaskApiResponse,
   WorkflowRunStatusApiResponse,
 } from "@/api/types";
+import { FailureCategoryBadge } from "@/components/FailureCategoryBadge";
 import { Status404 } from "@/components/Status404";
 import { StatusBadge } from "@/components/StatusBadge";
 import { SwitchBarNavigation } from "@/components/SwitchBarNavigation";
@@ -24,24 +25,33 @@ import {
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/use-toast";
-import { useApiCredential } from "@/hooks/useApiCredential";
+import { useCopyApiCredential } from "@/hooks/useApiCredential";
 import { useCredentialGetter } from "@/hooks/useCredentialGetter";
 import { CodeEditor } from "@/routes/workflows/components/CodeEditor";
 import { WorkflowApiResponse } from "@/routes/workflows/types/workflowTypes";
-import { runsApiBaseUrl } from "@/util/env";
 import { ApiWebhookActionsMenu } from "@/components/ApiWebhookActionsMenu";
 import { WebhookReplayDialog } from "@/components/WebhookReplayDialog";
-import { type ApiCommandOptions } from "@/util/apiCommands";
+import {
+  API_KEY_PLACEHOLDER,
+  type ApiCommandOptions,
+} from "@/util/apiCommands";
 import { buildTaskRunPayload } from "@/util/taskRunPayload";
 import { PlayIcon, ReloadIcon } from "@radix-ui/react-icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, Outlet } from "react-router-dom";
-import { statusIsFinalized } from "../types";
+import { Link, Outlet, useParams } from "react-router-dom";
+import { runViewTabBasePath } from "@/routes/runs/runViewTabBasePath";
+import {
+  statusIsAFailureType,
+  statusIsCancellable,
+  statusIsFinalized,
+} from "../types";
 import { MAX_STEPS_DEFAULT } from "../constants";
 import { useTaskQuery } from "./hooks/useTaskQuery";
 import { useFirstParam } from "@/hooks/useFirstParam";
-import * as env from "@/util/env";
+import { runsApiBaseUrl } from "@/util/env";
 import { TaskRunVerificationCodeForm } from "./TaskRunVerificationCodeForm";
+import { RunTagsEditor } from "../components/tagging/RunTagsEditor";
+import { RunFeedback } from "@/components/feedback/RunFeedback";
 
 function createTaskRequestObject(values: TaskApiResponse) {
   return {
@@ -58,9 +68,10 @@ function createTaskRequestObject(values: TaskApiResponse) {
 
 function TaskDetails() {
   const taskId = useFirstParam("taskId", "runId");
+  const runBasePath = runViewTabBasePath(useParams()) ?? `/runs/${taskId}`;
   const credentialGetter = useCredentialGetter();
+  const copyApiCredential = useCopyApiCredential();
   const queryClient = useQueryClient();
-  const apiCredential = useApiCredential();
 
   const {
     data: task,
@@ -95,6 +106,8 @@ function TaskDetails() {
       enabled: !!workflowRun?.workflow_id,
     });
 
+  const workflowRunId = task?.workflow_run_id ?? null;
+
   const cancelTaskMutation = useMutation({
     mutationFn: async () => {
       const client = await getClient(credentialGetter);
@@ -115,13 +128,6 @@ function TaskDetails() {
         });
         queryClient.invalidateQueries({
           queryKey: ["taskWorkflowRun", task.workflow_run_id],
-        });
-        queryClient.invalidateQueries({
-          queryKey: [
-            "workflowRun",
-            workflow?.workflow_permanent_id,
-            task.workflow_run_id,
-          ],
         });
       }
       toast({
@@ -167,8 +173,7 @@ function TaskDetails() {
     </div>
   ) : null;
 
-  const taskIsRunningOrQueued =
-    task?.status === Status.Running || task?.status === Status.Queued;
+  const taskIsCancellable = task ? statusIsCancellable(task) : false;
 
   const taskHasTerminalState = task && statusIsFinalized(task);
 
@@ -178,7 +183,10 @@ function TaskDetails() {
     task?.status === Status.TimedOut;
   const failureReason = showFailureReason ? (
     <div className="space-y-1">
-      <Label className="text-lg">Failure Reason</Label>
+      <div className="flex items-center gap-2">
+        <Label className="text-lg">Failure Reason</Label>
+        <FailureCategoryBadge failureCategory={task.failure_category ?? null} />
+      </div>
       <CodeEditor
         language="json"
         value={JSON.stringify(task.failure_reason, null, 2)}
@@ -204,12 +212,29 @@ function TaskDetails() {
       <header className="space-y-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-5">
-            <span className="text-3xl">{taskId}</span>
-            {taskIsLoading ? (
-              <Skeleton className="h-8 w-32" />
-            ) : (
-              task && <StatusBadge status={task.status} />
-            )}
+            <div className="flex min-w-0 flex-col gap-2">
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+                <span className="text-3xl">{taskId}</span>
+                {taskIsLoading ? (
+                  <Skeleton className="h-8 w-32" />
+                ) : (
+                  task && <StatusBadge status={task.status} />
+                )}
+              </div>
+              {workflowRunId ? (
+                <RunTagsEditor workflowRunId={workflowRunId} />
+              ) : null}
+              {task &&
+              statusIsFinalized(task) &&
+              task.status !== Status.Canceled ? (
+                <RunFeedback
+                  targetType="task"
+                  targetId={task.task_id}
+                  variant={statusIsAFailureType(task) ? "report" : "thumbs"}
+                  className="max-w-md"
+                />
+              ) : null}
+            </div>
           </div>
           <div className="flex items-center gap-2">
             {/** API & Webhooks consolidated dropdown + controlled dialog */}
@@ -232,7 +257,7 @@ function TaskDetails() {
 
                 const headers: Record<string, string> = {
                   "Content-Type": "application/json",
-                  "x-api-key": apiCredential ?? "<your-api-key>",
+                  "x-api-key": copyApiCredential ?? API_KEY_PLACEHOLDER,
                 };
 
                 if (includeOverrideHeader) {
@@ -255,13 +280,13 @@ function TaskDetails() {
               onTestWebhook={() => setReplayOpen(true)}
             />
             <WebhookReplayDialog
-              runId={task?.workflow_run_id ?? ""}
+              runId={task?.workflow_run_id ?? task?.task_id ?? ""}
               disabled={taskIsLoading || !taskHasTerminalState}
               open={replayOpen}
               onOpenChange={setReplayOpen}
               hideTrigger
             />
-            {taskIsRunningOrQueued && (
+            {taskIsCancellable && (
               <Dialog>
                 <DialogTrigger asChild>
                   <Button variant="destructive">Cancel</Button>
@@ -309,13 +334,7 @@ function TaskDetails() {
           ) : (
             workflow &&
             workflowRun && (
-              <Link
-                to={
-                  env.useNewRunsUrl
-                    ? `/runs/${workflowRun.workflow_run_id}`
-                    : `/workflows/${workflow.workflow_permanent_id}/${workflowRun.workflow_run_id}/overview`
-                }
-              >
+              <Link to={`/runs/${workflowRun.workflow_run_id}`}>
                 {workflow.title}
               </Link>
             )
@@ -338,19 +357,19 @@ function TaskDetails() {
         options={[
           {
             label: "Actions",
-            to: "actions",
+            to: `${runBasePath}/actions`,
           },
           {
             label: "Recording",
-            to: "recording",
+            to: `${runBasePath}/recording`,
           },
           {
-            label: "Parameters",
-            to: "parameters",
+            label: "Inputs",
+            to: `${runBasePath}/parameters`,
           },
           {
             label: "Diagnostics",
-            to: "diagnostics",
+            to: `${runBasePath}/diagnostics`,
           },
         ]}
       />
