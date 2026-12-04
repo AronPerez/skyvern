@@ -4,10 +4,14 @@ import {
   ActionApiResponse,
   ActionsApiResponse,
   ActionTypes,
-  Status,
   StepApiResponse,
   TaskApiResponse,
 } from "@/api/types";
+import { isActionSuccess } from "@/routes/workflows/components/actionStatus";
+import {
+  getActionInputValue,
+  getActionSummary,
+} from "@/routes/workflows/workflowBlockUtils";
 import { useCredentialGetter } from "@/hooks/useCredentialGetter";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { statusIsNotFinalized } from "../../types";
@@ -63,7 +67,10 @@ function useActions({ id }: Props): {
   const { data: taskActions, isLoading: taskActionsIsLoading } = useQuery<
     Array<ActionsApiResponse>
   >({
-    queryKey: ["tasks", id, "actions"],
+    // The task's status is part of the answer: the poll is cancelled the instant the task query
+    // ticks to a terminal status, and the reader stays mounted through that, so without the status
+    // in the key the final actions the task wrote as it finished are never re-read.
+    queryKey: ["tasks", id, "actions", task?.status],
     queryFn: async () => {
       const client = await getClient(credentialGetter);
       return client
@@ -78,7 +85,7 @@ function useActions({ id }: Props): {
   const { data: steps, isLoading: stepsIsLoading } = useQuery<
     Array<StepApiResponse>
   >({
-    queryKey: ["task", id, "steps"],
+    queryKey: ["task", id, "steps", task?.status],
     queryFn: async () => {
       const client = await getClient(credentialGetter);
       return client.get(`/tasks/${id}/steps`).then((response) => response.data);
@@ -102,15 +109,16 @@ function useActions({ id }: Props): {
                 return null;
               }
               return {
-                reasoning: action.reasoning,
+                summary: getActionSummary(action),
                 confidence: action.confidence_float,
                 input: getActionInput(action),
                 type: action.action_type,
-                // Wait actions always succeed — they intentionally return ActionFailure
-                // from the backend but completing a wait is expected, not a failure.
+                // wait reports ActionFailure but completing it is expected; terminate
+                // reports ActionSuccess but means the agent gave up — a failure.
                 success:
-                  action.action_type === ActionTypes.wait ||
-                  (actionResult?.[0]?.success ?? false),
+                  action.action_type !== ActionTypes.terminate &&
+                  (action.action_type === ActionTypes.wait ||
+                    (actionResult?.[0]?.success ?? false)),
                 stepId: step.step_id,
                 index,
                 created_by: action.created_by,
@@ -121,15 +129,11 @@ function useActions({ id }: Props): {
           .flat()
       : taskActions?.map((action, index) => {
           return {
-            reasoning: action.reasoning ?? "",
+            summary: getActionSummary(action),
             confidence: action.confidence_float ?? undefined,
-            input: action.response ?? "",
+            input: getActionInputValue(action) ?? "",
             type: action.action_type,
-            // Wait actions always succeed — see comment in legacy path above.
-            success:
-              action.action_type === ActionTypes.wait ||
-              action.status === Status.Completed ||
-              action.status === Status.Skipped,
+            success: isActionSuccess(action),
             stepId: action.step_id ?? "",
             index: index,
             created_by: action.created_by,

@@ -1,30 +1,38 @@
-import { useEffect, useRef } from "react";
-import { HelpTooltip } from "@/components/HelpTooltip";
-import { Label } from "@/components/ui/label";
-import { WorkflowBlockInput } from "@/components/WorkflowBlockInput";
-import { WorkflowDataSchemaInputGroup } from "@/components/DataSchemaInputGroup/WorkflowDataSchemaInputGroup";
-import type { Node } from "@xyflow/react";
+import { useCallback, useEffect, useRef } from "react";
 import {
   Handle,
   NodeProps,
   Position,
   useNodes,
   useReactFlow,
+  type Node,
 } from "@xyflow/react";
-import { AppNode } from "..";
-import { helpTooltips } from "../../helpContent";
-import { dataSchemaExampleValue } from "../types";
-import type { LoopNode } from "./types";
-import { useIsFirstBlockInWorkflow } from "../../hooks/useIsFirstNodeInWorkflow";
-import { Checkbox } from "@/components/ui/checkbox";
-import { getLoopNodeWidth } from "../../workflowEditorUtils";
-import { cn } from "@/util/utils";
-import { NodeHeader } from "../components/NodeHeader";
 import { useParams } from "react-router-dom";
+import { useWorkflowPermanentId } from "@/routes/workflows/WorkflowPermanentIdContext";
+
 import { statusIsRunningOrQueued } from "@/routes/tasks/types";
 import { useWorkflowRunQuery } from "@/routes/workflows/hooks/useWorkflowRunQuery";
-import { useUpdate } from "@/routes/workflows/editor/useUpdate";
-import { useRecordingStore } from "@/store/useRecordingStore";
+import { cn } from "@/util/utils";
+import {
+  selectEditorMutationLocked,
+  useWorkflowYamlEditorStore,
+} from "@/store/WorkflowYamlEditorStore";
+
+import { AppNode } from "..";
+import { applyDescendantCollapseVisibility } from "../../collapse/applyDescendantCollapseVisibility";
+import { scheduleCollapseRelayout } from "../../collapse/scheduleCollapseRelayout";
+import { useCollapseContext } from "../../collapse/CollapseContext";
+import {
+  isBlockCollapsedAt,
+  useIsBlockCollapsed,
+  useNodeCollapseStore,
+} from "../../collapse/useNodeCollapseStore";
+import type { WorkflowBlockType } from "@/routes/workflows/types/workflowTypes";
+import { getLoopNodeWidth } from "../../workflowEditorUtils";
+import { BuildModeOnly } from "../BuildModeOnly";
+import { NodeHeader } from "../components/NodeHeader";
+import { LoopEditor } from "./LoopEditor";
+import type { LoopNode } from "./types";
 
 function LoopNode({ id, data }: NodeProps<LoopNode>) {
   const nodes = useNodes<AppNode>();
@@ -34,6 +42,7 @@ function LoopNode({ id, data }: NodeProps<LoopNode>) {
   }
   const { editable, label } = data;
   const { blockLabel: urlBlockLabel } = useParams();
+  const workflowPermanentId = useWorkflowPermanentId();
   const { data: workflowRun } = useWorkflowRunQuery();
   const workflowRunIsRunningOrQueued =
     workflowRun && statusIsRunningOrQueued(workflowRun);
@@ -41,32 +50,80 @@ function LoopNode({ id, data }: NodeProps<LoopNode>) {
     urlBlockLabel !== undefined && urlBlockLabel === label;
   const thisBlockIsPlaying =
     workflowRunIsRunningOrQueued && thisBlockIsTargetted;
-  const update = useUpdate<LoopNode["data"]>({ id, editable });
-  const isFirstWorkflowBlock = useIsFirstBlockInWorkflow({ id });
   const children = nodes.filter((node) => node.parentId === id);
-  const recordingStore = useRecordingStore();
-  const headerRef = useRef<HTMLDivElement>(null);
-  const { updateNodeData } = useReactFlow();
-  const lastHeaderHeight = useRef<number | undefined>(undefined);
+  const observerRef = useRef<ResizeObserver | null>(null);
+  const { updateNodeData, setNodes } = useReactFlow<AppNode>();
+  const lastHeaderHeight = useRef<number | undefined>(data._headerHeight);
+  const isCollapsed = useIsBlockCollapsed(label);
+  const prevIsCollapsed = useRef<boolean | null>(null);
+  const mutationLocked = useWorkflowYamlEditorStore(selectEditorMutationLocked);
+  const { open } = useCollapseContext();
 
-  useEffect(() => {
-    const el = headerRef.current;
-    if (!el) return;
-
-    const observer = new ResizeObserver(() => {
-      // Use offsetHeight to include padding (py-4 = 32px) in the measurement
-      const height = Math.round(el.offsetHeight);
-      if (lastHeaderHeight.current !== height) {
-        lastHeaderHeight.current = height;
-        updateNodeData(id, { _headerHeight: height });
-        // Trigger re-layout after React processes the data update
-        window.dispatchEvent(new Event("loop-header-resized"));
+  // Callback ref re-runs on every mount/unmount of the inner card, which is
+  // exactly when collapse/expand swaps the JSX subtree. A useEffect-captured
+  // ref would freeze on the original element and stop firing after the first
+  // collapse, causing _headerHeight to drift across cycles.
+  const headerRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      if (observerRef.current) {
+        observerRef.current.disconnect();
+        observerRef.current = null;
       }
-    });
+      if (!el) return;
+      lastHeaderHeight.current = undefined;
+      const observer = new ResizeObserver(() => {
+        const height = Math.round(el.offsetHeight);
+        // A header hidden with display:none measures 0, which is not a height:
+        // layout would fall back to its default margin.
+        if (height === 0) return;
+        if (lastHeaderHeight.current !== height) {
+          lastHeaderHeight.current = height;
+          updateNodeData(id, { _headerHeight: height });
+          window.dispatchEvent(new Event("loop-header-resized"));
+        }
+      });
+      observer.observe(el);
+      observerRef.current = observer;
+    },
+    [id, updateNodeData],
+  );
 
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [id, updateNodeData]);
+  // Hide/show all descendants when collapse state flips. Walks recursively
+  // so a nested conditional's branch contents (whose parentId is the
+  // conditional, not this loop) also hide. On expand, respects any inner
+  // collapsed block in the zustand store so a previously-collapsed inner
+  // block stays collapsed. Skip on initial mount when already expanded to
+  // avoid creating new node objects before the ResizeObserver fires (which
+  // would reset RF's `measured` and cause marginy to fall back to the
+  // 225px default, producing a large gap above the start block).
+  useEffect(() => {
+    // Keep the last applied state until graph writes are allowed again.
+    if (mutationLocked || prevIsCollapsed.current === isCollapsed) return;
+    if (prevIsCollapsed.current === null && !isCollapsed) {
+      prevIsCollapsed.current = false;
+      return;
+    }
+    const previousIsCollapsed = prevIsCollapsed.current;
+    prevIsCollapsed.current = isCollapsed;
+    setNodes((prev) => {
+      const collapsedSet = useNodeCollapseStore.getState().collapsed;
+      const wpid = workflowPermanentId ?? "__global__";
+      return applyDescendantCollapseVisibility(prev, id, isCollapsed, (label) =>
+        isBlockCollapsedAt(collapsedSet, wpid, label),
+      );
+    });
+    // After expanding, fire a re-layout so children land at the correct
+    // marginy even if debouncedLayoutForDimensions already ran with stale
+    // data before the header's ResizeObserver had a chance to update
+    // _headerHeight. The handler has a built-in 10ms delay that lets the
+    // ResizeObserver win the race. Collapsing fires the same re-layout, but
+    // deferred two frames so React Flow has re-measured the shorter card.
+    return scheduleCollapseRelayout(
+      "loop-header-resized",
+      previousIsCollapsed,
+      isCollapsed,
+    );
+  }, [id, isCollapsed, mutationLocked, setNodes, workflowPermanentId]);
 
   const furthestDownChild: Node | null = children.reduce(
     (acc, child) => {
@@ -87,13 +144,50 @@ function LoopNode({ id, data }: NodeProps<LoopNode>) {
     24;
 
   const loopNodeWidth = getLoopNodeWidth(node, nodes);
+  const loopKind = data.loopKind;
+  const headerBlockType: WorkflowBlockType =
+    loopKind === "while" ? "while_loop" : "for_loop";
+
+  if (isCollapsed) {
+    return (
+      <div>
+        <Handle
+          type="source"
+          position={Position.Bottom}
+          id="a"
+          className="opacity-0"
+        />
+        <Handle
+          type="target"
+          position={Position.Top}
+          id="b"
+          className="opacity-0"
+        />
+        <div
+          className={cn(
+            "w-[30rem] rounded-lg bg-slate-elevation3 px-6 py-4 shadow-sm transition-shadow motion-reduce:transition-none",
+            {
+              "pointer-events-none": thisBlockIsPlaying,
+              "bg-background outline outline-2 outline-ring":
+                thisBlockIsTargetted,
+            },
+          )}
+        >
+          <NodeHeader
+            blockLabel={label}
+            editable={editable}
+            nodeId={id}
+            totpIdentifier={null}
+            totpUrl={null}
+            type={headerBlockType}
+          />
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div
-      className={cn({
-        "pointer-events-none opacity-50": recordingStore.isRecording,
-      })}
-    >
+    <div>
       <Handle
         type="source"
         position={Position.Bottom}
@@ -107,7 +201,7 @@ function LoopNode({ id, data }: NodeProps<LoopNode>) {
         className="opacity-0"
       />
       <div
-        className="rounded-xl border-2 border-dashed border-slate-600 p-2"
+        className="rounded-xl border-2 border-dashed border-border p-2 dark:border-slate-600"
         style={{
           width: loopNodeWidth,
           height: childrenHeightExtent,
@@ -117,13 +211,13 @@ function LoopNode({ id, data }: NodeProps<LoopNode>) {
           <div
             ref={headerRef}
             className={cn(
-              "transform-origin-center w-[30rem] space-y-4 rounded-lg bg-slate-elevation3 px-6 py-4 transition-all",
+              "transform-origin-center w-[30rem] space-y-4 rounded-lg bg-slate-elevation3 px-6 py-4 transition-shadow motion-reduce:transition-none",
+              open ? "shadow-md" : "shadow-sm",
               {
                 "pointer-events-none": thisBlockIsPlaying,
-                "bg-slate-950 outline outline-2 outline-slate-300":
+                "bg-background outline outline-2 outline-ring":
                   thisBlockIsTargetted,
               },
-              data.comparisonColor,
             )}
           >
             <NodeHeader
@@ -132,98 +226,11 @@ function LoopNode({ id, data }: NodeProps<LoopNode>) {
               nodeId={id}
               totpIdentifier={null}
               totpUrl={null}
-              type="for_loop" // sic: the naming is not consistent
+              type={headerBlockType}
             />
-            <div className="space-y-2">
-              <div className="flex justify-between">
-                <div className="flex gap-2">
-                  <Label className="text-xs text-slate-300">Loop Value</Label>
-                  <HelpTooltip content={helpTooltips["loop"]["loopValue"]} />
-                </div>
-                {isFirstWorkflowBlock ? (
-                  <div className="flex justify-end text-xs text-slate-400">
-                    Tip: Use the {"+"} button to add parameters!
-                  </div>
-                ) : null}
-              </div>
-              <WorkflowBlockInput
-                nodeId={id}
-                value={data.loopVariableReference}
-                onChange={(value) => {
-                  update({ loopVariableReference: value });
-                }}
-              />
-            </div>
-            <WorkflowDataSchemaInputGroup
-              value={data.dataSchema}
-              onChange={(value) => {
-                update({ dataSchema: value });
-              }}
-              suggestionContext={{
-                loop_variable_reference: data.loopVariableReference,
-              }}
-              exampleValue={dataSchemaExampleValue}
-              helpTooltip="Specify a format for extracted data in JSON. Only applies when the loop value is natural language — ignored for parameter references."
-            />
-            <div className="space-y-2">
-              <div className="space-y-2">
-                <div className="flex justify-between">
-                  <div className="flex items-center gap-2">
-                    <Checkbox
-                      checked={data.completeIfEmpty}
-                      disabled={!data.editable}
-                      onCheckedChange={(checked) => {
-                        update({
-                          completeIfEmpty:
-                            checked === "indeterminate" ? false : checked,
-                        });
-                      }}
-                    />
-                    <Label className="text-xs text-slate-300">
-                      Continue if Empty
-                    </Label>
-                    <HelpTooltip content="When checked, the for loop block will successfully complete and workflow execution will continue if the loop value is empty" />
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <Checkbox
-                      checked={data.continueOnFailure}
-                      disabled={!data.editable}
-                      onCheckedChange={(checked) => {
-                        update({
-                          continueOnFailure:
-                            checked === "indeterminate" ? false : checked,
-                        });
-                      }}
-                    />
-                    <Label className="text-xs text-slate-300">
-                      Continue on Failure
-                    </Label>
-                    <HelpTooltip content="When checked, the loop will continue executing even if one of its iterations fails" />
-                  </div>
-                </div>
-                <div className="flex justify-between">
-                  <div className="flex items-center gap-2">
-                    <Checkbox
-                      checked={data.nextLoopOnFailure ?? false}
-                      disabled={!data.editable}
-                      onCheckedChange={(checked) => {
-                        update({
-                          nextLoopOnFailure:
-                            checked === "indeterminate" ? false : checked,
-                        });
-                      }}
-                    />
-                    <Label className="text-xs text-slate-300">
-                      Next Loop on Failure
-                    </Label>
-                    <HelpTooltip
-                      content={helpTooltips["loop"]["nextLoopOnFailure"]}
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
+            <BuildModeOnly>
+              <LoopEditor blockId={id} />
+            </BuildModeOnly>
           </div>
         </div>
       </div>

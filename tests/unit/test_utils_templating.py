@@ -1,8 +1,7 @@
-import re
-
 import pytest
+from jinja2.exceptions import SecurityError
 
-from skyvern.utils.templating import Constants, get_missing_variables
+from skyvern.utils.templating import get_missing_variables
 
 
 @pytest.mark.parametrize(
@@ -31,18 +30,13 @@ def test_get_missing_variables(template, data, expected):
 
 
 @pytest.mark.parametrize(
-    "template,expected",
+    "gadget",
     [
-        ("{{ var }}", {"var"}),
-        ("{{ var.attr }}", {"var.attr"}),
-        ("{{ var[0] }}", {"var[0]"}),
-        ("{{ var['key'] }}", {"var['key']"}),
-        ('{{ var["key"] }}', {'var["key"]'}),
-        ("{{ var.attr[0] }}", {"var.attr[0]"}),
-        ("No variables here", set()),
-        ("{{ var1 }} and {{ var2.attr }}", {"var1", "var2.attr"}),
+        "{{ ''.__class__.__mro__[1].__subclasses__() }}",
+        "{{ [].__class__.__base__ }}",
+        "{% for cls in ().__class__.__bases__ %}{{ cls }}{% endfor %}",
     ],
 )
-def test_regex_missing_variable_pattern(template, expected):
-    matches = set(re.findall(Constants.MissingVariablePattern, template))
-    assert matches == expected
+def test_get_missing_variables_never_renders_gadgets_unsandboxed(gadget):
+    with pytest.raises(SecurityError):
+        get_missing_variables(gadget, {})

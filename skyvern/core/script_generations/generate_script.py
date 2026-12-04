@@ -6,28 +6,51 @@ Generate a runnable Skyvern workflow script.
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
+import json
 import keyword
 import re
+import zlib
+from collections import Counter, deque
 from dataclasses import dataclass
-from typing import Any
+from enum import Enum
+from typing import Any, Callable
 
 import libcst as cst
 import structlog
 from libcst import Attribute, Call, Dict, DictElement, FunctionDef, Name, Param
 
 from skyvern.config import settings
-from skyvern.core.script_generations.constants import SCRIPT_TASK_BLOCKS, SCRIPT_TASK_BLOCKS_WITH_COMPLETE_ACTION
+from skyvern.core.script_generations.constants import (
+    SCRIPT_TASK_BLOCKS,
+    SCRIPT_TASK_BLOCKS_WITH_COMPLETE_ACTION,
+    engine_only_loop_child_types,
+)
+from skyvern.core.script_generations.deterministic_field_naming import (
+    infer_credential_subscript_for_emit,
+    pick_credential_root_for_block,
+    sanitize_intention_to_field_name,
+)
 from skyvern.core.script_generations.generate_workflow_parameters import (
     CUSTOM_FIELD_ACTIONS,
     generate_workflow_parameters_schema,
     hydrate_input_text_actions_with_field_names,
 )
+from skyvern.core.script_generations.parameter_reference_guard import (
+    HallucinatedParameterError,
+    log_or_raise_guard_result,
+    validate_context_parameter_refs,
+)
+from skyvern.core.script_generations.script_validators import validate_missing_selectors
 from skyvern.forge import app
+from skyvern.forge.sdk.workflow.models.parameter import (
+    WorkflowParameterType,
+    is_sensitive_workflow_parameter,
+)
 from skyvern.schemas.workflows import FileStorageType
 from skyvern.utils.strings import sanitize_identifier
 from skyvern.webeye.actions.action_types import ActionType
+from skyvern.webeye.actions.actions import reasoning_is_turn_scoped
 
 LOG = structlog.get_logger(__name__)
 GENERATE_CODE_AI_MODE_PROACTIVE = "proactive"
@@ -43,6 +66,157 @@ class ScriptBlockSource:
     workflow_run_block_id: str | None
     input_fields: list[str] | None
     requires_agent: bool | None = None
+
+
+@dataclass
+class CodeGenResult:
+    """Result of generate_workflow_script_python_code() with block-creation telemetry."""
+
+    source_code: str
+    blocks_created: int
+    blocks_failed: int
+
+
+# ----- SKY-8965: valid-keys collection for the parameter-reference guard --------
+
+# `\s+` tolerates any indentation a future formatter might pick; `[^=]+?` for
+# the type annotation captures complex types like `Optional[str]` and `list[str]`
+# without silently dropping those fields from the valid-keys set.
+_SCHEMA_FIELD_RE = re.compile(r"^\s+(\w+)\s*:\s*[^=]+?=\s*Field\(", re.MULTILINE)
+
+
+def _collect_declared_param_keys(workflow: dict[str, Any]) -> frozenset[str]:
+    """Return the set of all parameter keys from the workflow definition.
+
+    Includes workflow, output, and context parameters — any parameter type whose
+    key can legally appear as `context.parameters['key']` at runtime. Secret
+    parameter types (aws_secret, bitwarden_*, etc.) are included too since their
+    presence in the valid-keys set only reduces false-positive guard violations.
+    """
+    keys: set[str] = set()
+    defn = workflow.get("workflow_definition") or {}
+    if not isinstance(defn, dict):
+        return frozenset()
+    for param in defn.get("parameters") or []:
+        if not isinstance(param, dict):
+            continue
+        key = param.get("key")
+        if key:
+            keys.add(key)
+    return frozenset(keys)
+
+
+def _collect_secret_param_keys(workflow: dict[str, Any]) -> frozenset[str]:
+    """Return the set of parameter keys that carry credential/secret data.
+
+    Routes each declared parameter through ``is_sensitive_workflow_parameter`` —
+    the canonical filter that combines ``ParameterType.is_secret_or_credential``
+    (aws_secret, bitwarden_*, onepassword, azure_*, credential) with the
+    ``workflow_parameter_type=credential_id`` sub-check. Used by
+    ``_build_value_to_param_lookup`` to skip emitting ``context.parameters[key]``
+    references that would leak secret indirection into persisted prompts.
+    """
+    keys: set[str] = set()
+    defn = workflow.get("workflow_definition") or {}
+    if not isinstance(defn, dict):
+        return frozenset()
+    for param in defn.get("parameters") or []:
+        if not isinstance(param, dict):
+            continue
+        key = param.get("key")
+        if key and is_sensitive_workflow_parameter(param):
+            keys.add(key)
+    return frozenset(keys)
+
+
+def _collect_credential_param_keys(workflow: dict[str, Any]) -> frozenset[str]:
+    """Parameter keys typed `WorkflowParameterType.CREDENTIAL_ID`.
+
+    Narrower than `_collect_secret_param_keys`: only params whose runtime
+    value is a `{username, password, totp}` dict expanded by `setup()`.
+    """
+    target_enum = WorkflowParameterType.CREDENTIAL_ID
+    target_str = target_enum.value
+    keys: set[str] = set()
+    defn = workflow.get("workflow_definition") or {}
+    if not isinstance(defn, dict):
+        return frozenset()
+    for param in defn.get("parameters") or []:
+        if not isinstance(param, dict):
+            continue
+        key = param.get("key")
+        if not key:
+            continue
+        # Workflow definitions can carry the type as the enum object (when
+        # constructed live) or its string value (when round-tripped via JSON).
+        param_type = param.get("workflow_parameter_type")
+        if param_type == target_enum or param_type == target_str:
+            keys.add(key)
+    return frozenset(keys)
+
+
+def _collect_upstream_schema_keys(blocks: list[dict[str, Any]]) -> frozenset[str]:
+    """Return the set of keys introduced by upstream blocks' data_schema.
+
+    Extracts `properties` keys from any block's `data_schema` (extract-info
+    blocks and task blocks with a `data_extraction_goal`). Handles both dict
+    schemas and JSON-encoded string schemas (BlockYAML allows either). Recurses
+    into ForLoop children (`loop_blocks`) since extract-info nested inside a
+    loop still contributes keys referenced by the generated script.
+
+    Phase 1 treats these as globally valid (a reference to `invoice_date` is OK
+    anywhere in the script, not just blocks that come after the block that
+    declares it). Phase 2 may tighten this to per-block ordering.
+    """
+    keys: set[str] = set()
+    for block in blocks or []:
+        schema = block.get("data_schema")
+        if isinstance(schema, str):
+            try:
+                schema = json.loads(schema)
+            except (ValueError, TypeError):
+                schema = None
+        if isinstance(schema, dict):
+            props = schema.get("properties")
+            if isinstance(props, dict):
+                keys.update(str(k) for k in props.keys())
+        nested = block.get("loop_blocks")
+        if isinstance(nested, list):
+            keys |= _collect_upstream_schema_keys(nested)
+    return frozenset(keys)
+
+
+def _collect_goal_templates(blocks: list[dict[str, Any]]) -> dict[str, str]:
+    """Map each task_id to its unrendered navigation_goal template.
+
+    The deterministic picker uses these templates to detect jinja references
+    like ``{{ search_term }}`` and bind actions to declared parameters.
+
+    Recurses into ``loop_blocks`` so tasks nested inside ForLoops also get
+    Rule-1 context (CORR-3 from debate review).
+    """
+    result: dict[str, str] = {}
+    for block in blocks or []:
+        task_id = block.get("task_id")
+        if task_id:
+            goal = block.get("navigation_goal") or block.get("data_extraction_goal") or ""
+            if goal:
+                result[task_id] = goal
+        nested = block.get("loop_blocks")
+        if isinstance(nested, list):
+            result.update(_collect_goal_templates(nested))
+    return result
+
+
+def _collect_synthesized_field_keys(schema_code: str) -> frozenset[str]:
+    """Extract field names from a generated `GeneratedWorkflowParameters` class.
+
+    Parses the schema code by regex for the `name: type = Field(...)` pattern.
+    Returns an empty frozenset for the empty-schema case (`pass` body).
+    """
+    if not schema_code:
+        return frozenset()
+    return frozenset(_SCHEMA_FIELD_RE.findall(schema_code))
 
 
 def _build_existing_field_assignments(
@@ -66,15 +240,26 @@ def _build_existing_field_assignments(
     Returns:
         Dictionary mapping action index (1-based) to the existing field name that must be preserved
     """
-    # Build mapping of block label -> task_id
+    # Build mapping of block label -> task_id, recursing into loop_blocks so
+    # cached child blocks inside ForLoops are also covered. Without this,
+    # Phase 1-era LLM names in cached ForLoop children would not get
+    # re-registered and the Phase 2 guard would false-positive on regen
+    # (andrewneilson review feedback).
     block_label_to_task_id: dict[str, str] = {}
-    for idx, block in enumerate(blocks):
-        if block.get("block_type") not in SCRIPT_TASK_BLOCKS:
-            continue
-        label = block.get("label") or block.get("title") or block.get("task_id") or f"task_{idx}"
-        task_id = block.get("task_id")
-        if task_id:
-            block_label_to_task_id[label] = task_id
+
+    def _collect_block_label_to_task_id(blks: list[dict[str, Any]], counter: int = 0) -> None:
+        for block in blks:
+            if block.get("block_type") in SCRIPT_TASK_BLOCKS:
+                label = block.get("label") or block.get("title") or block.get("task_id") or f"task_{counter}"
+                task_id = block.get("task_id")
+                if task_id:
+                    block_label_to_task_id[label] = task_id
+            nested = block.get("loop_blocks")
+            if isinstance(nested, list):
+                _collect_block_label_to_task_id(nested, counter + 1)
+            counter += 1
+
+    _collect_block_label_to_task_id(blocks)
 
     # Build mapping of task_id -> list of existing field names (for unchanged blocks)
     task_id_to_existing_fields: dict[str, list[str]] = {}
@@ -160,6 +345,7 @@ ACTION_MAP = {
     "upload_file": "upload_file",
     "select_option": "select_option",
     "goto": "goto",
+    "goto_url": "goto",
     "scroll": "scroll",
     "keypress": "keypress",
     "type": "type",
@@ -181,6 +367,9 @@ ACTIONS_WITH_XPATH = [
     "upload_file",
     "select_option",
 ]
+# Methods whose runtime threads `recoverable_marker_id` to the recorder.
+# Markers emitted on other methods would be dead — the recovery loop can never match them.
+RECOVERABLE_MARKER_METHODS = frozenset({"click", "fill", "type"})
 
 
 def _build_semantic_selector(act: dict[str, Any]) -> str | None:
@@ -225,7 +414,7 @@ def _build_semantic_selector(act: dict[str, Any]) -> str | None:
     return None
 
 
-ACTIONS_OPT_OUT_INTENTION_FOR_PROMPT = ["extract"]
+ACTIONS_OPT_OUT_INTENTION_FOR_PROMPT = ["extract", "goto", "magic_link"]
 
 INDENT = " " * 4
 DOUBLE_INDENT = " " * 8
@@ -234,9 +423,48 @@ DOUBLE_INDENT = " " * 8
 # Short values (e.g. "1", "No", "CA") cause too many false-positive replacements.
 MIN_PARAM_VALUE_LENGTH_FOR_PROMPT_SUB = 4
 
+# Maximum length. Prevents oversized values (multi-KB JSON payloads, long blobs)
+# from being scanned against every prompt; values longer than this would never
+# legitimately appear verbatim in a click prompt anyway.
+MAX_PARAM_VALUE_LENGTH_FOR_PROMPT_SUB = 500
+
+
+def _has_multi_field_totp_action(actions: list[dict[str, Any]]) -> bool:
+    return any(
+        isinstance(action.get("totp_timing_info"), dict) and action["totp_timing_info"].get("is_totp_sequence") is True
+        for action in actions
+    )
+
+
+def _has_unsupported_close_page_action(actions: list[dict[str, Any]]) -> bool:
+    return any(
+        action.get("action_type") == ActionType.CLOSE_PAGE and not action.get("is_internal_recovery")
+        for action in actions
+    )
+
+
+def _actions_support_cached_scripts(actions: list[dict[str, Any]]) -> bool:
+    return not (
+        _has_multi_field_totp_action(actions)
+        or _has_unsupported_close_page_action(actions)
+        or any(action.get("action_type") == ActionType.PASTE_TEXT for action in actions)
+    )
+
+
+def _ensure_actions_support_cached_scripts(actions: list[dict[str, Any]]) -> None:
+    if not _actions_support_cached_scripts(actions):
+        if _has_multi_field_totp_action(actions):
+            raise ValueError("Multi-field TOTP has no cached-script representation")
+        if _has_unsupported_close_page_action(actions):
+            raise ValueError("CLOSE_PAGE has no cached-script representation")
+        raise ValueError("PASTE_TEXT has no cached-script representation")
+
 
 def _build_value_to_param_lookup(
     actions_by_task: dict[str, list[dict[str, Any]]],
+    workflow_parameters: dict[str, Any] | None = None,
+    declared_keys: frozenset[str] | None = None,
+    secret_param_keys: frozenset[str] | None = None,
 ) -> dict[str, str]:
     """Build a mapping from literal action values to their parameter field names.
 
@@ -246,10 +474,30 @@ def _build_value_to_param_lookup(
     that click-prompt generation can replace matching literals with
     ``context.parameters['field_name']`` f-string references.
 
-    The returned dict is sorted by *descending value length* so that callers who
-    iterate in order will replace longer matches first, avoiding partial collisions.
+    When ``workflow_parameters`` is provided (the run's workflow-level input params),
+    its values are also added to the lookup keyed by the parameter name. This catches
+    run-specific values that the agent embedded directly in click prompts (e.g.
+    ``"Should I download the invoice for account 51410020?"`` where ``51410020``
+    came from the ``account_number`` parameter, not from an input_text action).
+
+    ``secret_param_keys`` (sourced from ``ParameterType.is_secret_or_credential`` and
+    ``WorkflowParameterType.is_credential_type``) filters out credential/secret param
+    keys structurally — substituting ``context.parameters['password']`` into a click
+    prompt would leak the indirection. ``declared_keys`` restricts emitted keys to
+    those declared in the workflow definition; an undeclared key would crash the
+    cached script at runtime when ``context.parameters[...]`` raises ``KeyError``.
+
+    First-writer-wins on duplicate values: action-level field_names are added first
+    (more specific — tied to a page interaction); workflow-param keys only fill gaps.
+    The rare case of two distinct keys legitimately sharing one value silently picks
+    the first writer; downstream reviewer flow re-validates and can correct if the
+    pick is wrong.
+
+    The returned dict is sorted by *descending value length* so callers who iterate
+    in order replace longer matches first, avoiding partial collisions.
     """
     raw: dict[str, str] = {}
+
     for _task_id, actions in actions_by_task.items():
         for action in actions:
             field_name = action.get("field_name")
@@ -264,14 +512,123 @@ def _build_value_to_param_lookup(
                 value = action.get("option", "")
             else:
                 continue
-            if value and len(value) >= MIN_PARAM_VALUE_LENGTH_FOR_PROMPT_SUB:
-                # First writer wins — the field-level name is more specific than a
-                # workflow-level parameter that may happen to share the same value.
-                if value not in raw:
-                    raw[value] = field_name
+            if not value:
+                continue
+            if len(value) < MIN_PARAM_VALUE_LENGTH_FOR_PROMPT_SUB or len(value) > MAX_PARAM_VALUE_LENGTH_FOR_PROMPT_SUB:
+                continue
+            if value.startswith("cred_"):
+                continue
+            raw.setdefault(value, field_name)
+
+    if workflow_parameters:
+        for param_key, param_value in workflow_parameters.items():
+            # Distinguish "no value" (None / empty string) from legitimate falsy
+            # values that could appear verbatim in a click prompt — e.g. a
+            # boolean param ``auto_renew=False`` referenced in a prompt like
+            # ``"Confirm auto-renew is False"``. ``0`` is still skipped by the
+            # min-length floor below (``str(0)`` is 1 char).
+            if param_value is None or param_value == "":
+                continue
+            if secret_param_keys and param_key in secret_param_keys:
+                continue
+            if declared_keys is not None and param_key not in declared_keys:
+                continue
+            value_str = str(param_value)
+            if (
+                len(value_str) < MIN_PARAM_VALUE_LENGTH_FOR_PROMPT_SUB
+                or len(value_str) > MAX_PARAM_VALUE_LENGTH_FOR_PROMPT_SUB
+            ):
+                continue
+            if value_str.startswith("cred_"):
+                continue
+            raw.setdefault(value_str, param_key)
 
     # Sort by descending value length so longer matches are attempted first.
     return dict(sorted(raw.items(), key=lambda kv: len(kv[0]), reverse=True))
+
+
+def _typed_value_param_lookup(
+    workflow: dict[str, Any], run_parameters: dict[str, Any] | None, secret_param_keys: frozenset[str]
+) -> dict[str, str]:
+    # Only declared string and file URL parameters: a reference is passed to the page unconverted.
+    text_types = {WorkflowParameterType.STRING, WorkflowParameterType.FILE_URL}
+    text_keys: set[str] = set()
+    declared_keys: set[str] = set()
+    defn = workflow.get("workflow_definition") or {}
+    for param in (defn.get("parameters") or []) if isinstance(defn, dict) else []:
+        if isinstance(param, dict) and param.get("key"):
+            declared_keys.add(param["key"])
+            if param.get("workflow_parameter_type") in text_types:
+                text_keys.add(param["key"])
+    lookup = _build_value_to_param_lookup(
+        {}, workflow_parameters=run_parameters, declared_keys=frozenset(text_keys), secret_param_keys=secret_param_keys
+    )
+    # A value shared by two declared parameters of any type could belong to either field, so it stays a literal.
+    owners = Counter(
+        str(run_parameters[key])
+        for key in declared_keys - secret_param_keys
+        if run_parameters and key in run_parameters
+    )
+    return {value: key for value, key in lookup.items() if owners[value] == 1}
+
+
+def _reused_cached_task_ids(
+    blocks: list[dict[str, Any]],
+    task_v2_child_blocks: dict[str, list[dict[str, Any]]],
+    cached_blocks: dict[str, ScriptBlockSource],
+    updated_block_labels: set[str],
+) -> frozenset[str]:
+    """Task ids whose actions belong to a block this generation reuses from the cache, labelled as the save sites do."""
+    reused: set[str] = set()
+
+    def walk(level: list[dict[str, Any]]) -> None:
+        for block in level:
+            if block.get("block_type") == "task_v2":
+                label = block.get("label") or f"task_v2_{block.get('workflow_run_block_id')}"
+                if label in cached_blocks and label not in updated_block_labels:
+                    reused.update(
+                        child["task_id"] for child in task_v2_child_blocks.get(label, []) if child.get("task_id")
+                    )
+            elif block.get("block_type") in SCRIPT_TASK_BLOCKS and (task_id := block.get("task_id")):
+                label = block.get("label") or block.get("title") or task_id
+                if label in cached_blocks and label not in updated_block_labels:
+                    reused.add(task_id)
+            nested = block.get("loop_blocks")
+            if isinstance(nested, list):
+                walk(nested)
+
+    walk(blocks)
+    return frozenset(reused)
+
+
+def _reference_typed_values(
+    actions_by_task: dict[str, list[dict[str, Any]]],
+    literal_to_param: dict[str, str],
+    filled_keys: frozenset[str],
+    reused_task_ids: frozenset[str],
+) -> None:
+    # A synthesized field holds "" at run time and an unnamed action stores its value in the script. When the value
+    # an action entered equals one declared parameter's value, the action reads that parameter instead. A block reused
+    # from the cache keeps its names, as its cached code reads them.
+    for task_id, actions in actions_by_task.items():
+        if task_id in reused_task_ids:
+            continue
+        for act in actions:
+            if act.get("field_name") in filled_keys:
+                continue
+            action_type = act.get("action_type")
+            if action_type == ActionType.INPUT_TEXT:
+                value = act.get("text")
+            elif action_type == ActionType.UPLOAD_FILE:
+                value = act.get("file_url")
+            elif action_type == ActionType.SELECT_OPTION:
+                option = act.get("option")
+                value = (option.get("value") or option.get("label")) if isinstance(option, dict) else None
+            else:
+                continue
+            key = literal_to_param.get(value) if isinstance(value, str) else None
+            if key:
+                act["field_name"] = key
 
 
 def _escape_for_fstring_text(text: str) -> str:
@@ -486,7 +843,7 @@ def _annotate_multi_field_totp_sequence(actions: list[dict[str, Any]]) -> list[d
     return actions
 
 
-def _safe_name(label: str) -> str:
+def safe_name(label: str) -> str:
     s = "".join(c if c.isalnum() else "_" for c in label).lower()
     if not s or s[0].isdigit() or keyword.iskeyword(s):
         s = f"_{s}"
@@ -495,8 +852,19 @@ def _safe_name(label: str) -> str:
     return s
 
 
+def _per_action_reasoning(act: dict) -> str:
+    """A v3 row's reasoning is the whole turn's text, shared across the round — never a per-action
+    prompt source. Only pre-v3 rows carry per-action reasoning."""
+    if reasoning_is_turn_scoped(act.get("description")):
+        return ""
+    return act.get("reasoning") or ""
+
+
 def _value(value: Any) -> cst.BaseExpression:
     """Convert simple Python objects to CST expressions."""
+    if isinstance(value, Enum):
+        # model_dump() hands over enum members, whose repr is not a literal.
+        value = value.value
     if isinstance(value, str):
         if "\n" in value:
             # For multi-line strings, use repr() which handles all escaping properly
@@ -529,7 +897,9 @@ def _render_value(
 ) -> cst.BaseExpression:
     """Create a prompt value with template rendering logic if needed."""
     if not prompt_text:
-        return cst.SimpleString("")
+        # Delegate to _value so empty/None inputs produce a valid CST node
+        # (libcst rejects SimpleString("") because it lacks enclosing quotes).
+        return _value(prompt_text)
     if "{{" in prompt_text and "}}" in prompt_text:
         args = [cst.Arg(value=_value(prompt_text))]
         if data_variable_name:
@@ -587,7 +957,7 @@ def _workflow_decorator(wf_req: dict[str, Any]) -> cst.Decorator:
     )
 
 
-def _make_decorator(block_label: str, block: dict[str, Any]) -> cst.Decorator:
+def make_decorator(block_label: str, block: dict[str, Any]) -> cst.Decorator:
     kwargs = [
         cst.Arg(
             keyword=cst.Name("cache_key"),
@@ -608,6 +978,9 @@ def _action_to_stmt(
     assign_to_output: bool = False,
     value_to_param: dict[str, str] | None = None,
     use_semantic_selectors: bool = False,
+    block_type: str | None = None,
+    goal_template: str = "",
+    credential_param_keys: frozenset[str] = frozenset(),
 ) -> cst.BaseStatement:
     """
     Turn one Action dict into:
@@ -621,10 +994,17 @@ def _action_to_stmt(
     When *value_to_param* is provided, click prompt strings that contain literal
     parameter values will be emitted as f-strings referencing
     ``context.parameters['field_name']`` instead of hardcoded text.
+
+    For ``page.fill``/``page.type`` inside a login block, credential fields are
+    detected via ``infer_credential_subscript_for_emit`` and emitted as nested
+    ``context.parameters[<root>][<sub>]``. Default args preserve existing
+    behavior at every call site that doesn't thread the credential context.
     """
     method = ACTION_MAP[act["action_type"]]
 
     args: list[cst.Arg] = []
+    selector_emitted = False
+    recoverable_marker_id: int | None = None
     if method in ACTIONS_WITH_XPATH:
         if use_semantic_selectors:
             semantic = _build_semantic_selector(act)
@@ -639,7 +1019,26 @@ def _action_to_stmt(
                         ),
                     )
                 )
-            # If no semantic selector, skip selector arg — ai with prompt= handles it
+                selector_emitted = True
+            # No semantic selector — caller downgrades to ai='proactive' so the
+            # runtime never sees selectorless ai='fallback' (which crashes with
+            # `selector: expected string, got undefined`). The marker_id is the
+            # stable join key so a future recovery loop can later upgrade this
+            # call back to fallback+selector once the AI's element pick is
+            # captured at runtime.
+            elif method in RECOVERABLE_MARKER_METHODS:
+                # crc32 is process-stable (built-in hash() is salted); action_id
+                # disambiguates duplicate xpath+intention pairs within a block;
+                # 31-bit mask keeps the value within PG signed INTEGER range.
+                # Both intention and reasoning are concatenated (not OR'd) so the marker
+                # stays stable if a regen flips which field is populated.
+                marker_seed = (
+                    f"{act.get('xpath', '')}|"
+                    f"{act.get('intention') or ''}|"
+                    f"{act.get('reasoning') or ''}|"
+                    f"{act.get('action_id', '')}"
+                )
+                recoverable_marker_id = (zlib.crc32(marker_seed.encode("utf-8")) & 0x7FFFFFFF) or 1
         else:
             args.append(
                 cst.Arg(
@@ -651,15 +1050,17 @@ def _action_to_stmt(
                     ),
                 )
             )
+            selector_emitted = True
 
     if method == "click":
+        click_context = act.get("click_context")
+        if not isinstance(click_context, dict):
+            click_context = {}
         if use_semantic_selectors:
-            # With semantic selectors, try selector first, AI only if miss
-            ai_mode = GENERATE_CODE_AI_MODE_FALLBACK
+            ai_mode = GENERATE_CODE_AI_MODE_FALLBACK if selector_emitted else GENERATE_CODE_AI_MODE_PROACTIVE
         else:
             ai_mode = GENERATE_CODE_AI_MODE_PROACTIVE
-            click_context = act.get("click_context")
-            if click_context and isinstance(click_context, dict) and click_context.get("single_option_click"):
+            if click_context.get("single_option_click"):
                 ai_mode = GENERATE_CODE_AI_MODE_FALLBACK
         args.append(
             cst.Arg(
@@ -671,6 +1072,19 @@ def _action_to_stmt(
                 ),
             )
         )
+
+        desired_state = click_context.get("desired_state")
+        if isinstance(desired_state, bool):
+            args.append(
+                cst.Arg(
+                    keyword=cst.Name("desired_state"),
+                    value=_value(desired_state),
+                    whitespace_after_arg=cst.ParenthesizedWhitespace(
+                        indent=True,
+                        last_line=cst.SimpleWhitespace(INDENT),
+                    ),
+                )
+            )
     elif method == "hover":
         hold_seconds = act.get("hold_seconds")
         if hold_seconds and hold_seconds > 0:
@@ -685,38 +1099,56 @@ def _action_to_stmt(
                 )
             )
     elif method in ["type", "fill"]:
-        # Use context.parameters if field_name is available, otherwise fallback to direct value
-        if act.get("field_name"):
-            # Check if this is a multi-field TOTP sequence that needs digit indexing
-            totp_info = act.get("totp_timing_info") or {}
-            if totp_info.get("is_totp_sequence") and "action_index" in totp_info:
-                # Generate: await page.get_totp_digit(context, 'field_name', digit_index)
-                # This method properly resolves the TOTP code from credentials and returns the specific digit
-                text_value = cst.Await(
-                    expression=cst.Call(
-                        func=cst.Attribute(
-                            value=cst.Name("page"),
-                            attr=cst.Name("get_totp_digit"),
-                        ),
-                        args=[
-                            cst.Arg(value=cst.Name("context")),
-                            cst.Arg(value=_value(act["field_name"])),
-                            cst.Arg(value=_value(totp_info["action_index"])),
-                        ],
-                    )
+        # Dispatch: TOTP sequence → credential subscript → flat field_name → literal.
+        # Credential subscript intentionally precedes field_name — the picker has no
+        # concept of nested credentials and assigns a flat name even for credential
+        # fields, so the emitter overrides it when a credential pick fires.
+        totp_info = act.get("totp_timing_info") or {}
+        if act.get("field_name") and totp_info.get("is_totp_sequence") and "action_index" in totp_info:
+            text_value = cst.Await(
+                expression=cst.Call(
+                    func=cst.Attribute(
+                        value=cst.Name("page"),
+                        attr=cst.Name("get_totp_digit"),
+                    ),
+                    args=[
+                        cst.Arg(value=cst.Name("context")),
+                        cst.Arg(value=_value(act["field_name"])),
+                        cst.Arg(value=_value(totp_info["action_index"])),
+                    ],
                 )
-            else:
-                text_value = cst.Subscript(
+            )
+        elif (
+            cred_pick := infer_credential_subscript_for_emit(
+                action=act,
+                goal_template=goal_template,
+                block_type=block_type,
+                credential_param_keys=credential_param_keys,
+            )
+        ) is not None:
+            cred_root, cred_sub = cred_pick
+            text_value = cst.Subscript(
+                value=cst.Subscript(
                     value=cst.Attribute(
                         value=cst.Name("context"),
                         attr=cst.Name("parameters"),
                     ),
-                    slice=[cst.SubscriptElement(slice=cst.Index(value=_value(act["field_name"])))],
-                )
+                    slice=[cst.SubscriptElement(slice=cst.Index(value=_value(cred_root)))],
+                ),
+                slice=[cst.SubscriptElement(slice=cst.Index(value=_value(cred_sub)))],
+            )
+        elif act.get("field_name"):
+            text_value = cst.Subscript(
+                value=cst.Attribute(
+                    value=cst.Name("context"),
+                    attr=cst.Name("parameters"),
+                ),
+                slice=[cst.SubscriptElement(slice=cst.Index(value=_value(act["field_name"])))],
+            )
         else:
             text_value = _value(act["text"])
 
-        ai_mode = GENERATE_CODE_AI_MODE_FALLBACK
+        ai_mode = GENERATE_CODE_AI_MODE_FALLBACK if selector_emitted else GENERATE_CODE_AI_MODE_PROACTIVE
         if _requires_mini_agent(act):
             ai_mode = GENERATE_CODE_AI_MODE_PROACTIVE
 
@@ -752,7 +1184,38 @@ def _action_to_stmt(
                         ),
                     )
                 )
-            if task.get("totp_url"):
+            elif (
+                not task.get("totp_verification_url")
+                and not (act.get("totp_timing_info") or {}).get("is_totp_sequence")
+                and (
+                    credential_key := pick_credential_root_for_block(
+                        goal_template=goal_template,
+                        credential_param_keys=credential_param_keys,
+                    )
+                )
+            ):
+                # Mirrors BaseTaskBlock.format_potential_template_parameters: emit a
+                # runtime credential lookup so the cached script resolves the
+                # totp_identifier per run instead of hard-coding it. Skipped for
+                # is_totp_sequence — runtime poll would overwrite each single-digit
+                # input with the full code.
+                args.append(
+                    cst.Arg(
+                        keyword=cst.Name("totp_identifier"),
+                        value=cst.Call(
+                            func=cst.Attribute(
+                                value=cst.Name("context"),
+                                attr=cst.Name("credential_totp_identifier"),
+                            ),
+                            args=[cst.Arg(value=_value(credential_key))],
+                        ),
+                        whitespace_after_arg=cst.ParenthesizedWhitespace(
+                            indent=True,
+                            last_line=cst.SimpleWhitespace(INDENT),
+                        ),
+                    )
+                )
+            if task.get("totp_verification_url"):
                 args.append(
                     cst.Arg(
                         keyword=cst.Name("totp_url"),
@@ -768,11 +1231,27 @@ def _action_to_stmt(
         value = option.get("value")
         label = option.get("label")
         value = value or label
+        if not value and use_semantic_selectors and (act.get("intention") or _per_action_reasoning(act)):
+            args.append(
+                cst.Arg(
+                    keyword=cst.Name("ai"),
+                    value=_value(GENERATE_CODE_AI_MODE_PROACTIVE),
+                    whitespace_after_arg=cst.ParenthesizedWhitespace(
+                        indent=True,
+                        last_line=cst.SimpleWhitespace(INDENT),
+                    ),
+                )
+            )
         if value:
-            # TODO: consider supporting fallback mode for select_option actions
-            # ai_mode = GENERATE_CODE_AI_MODE_FALLBACK
-            # if _requires_mini_agent(act):
-            ai_mode = GENERATE_CODE_AI_MODE_PROACTIVE
+            # Mirror the click branch: with semantic selectors we have a real
+            # CSS selector + value, so try the selector path first and fall
+            # back to AI only if it misses.  Without semantic selectors the
+            # selector is an xpath harvested from iteration 0 and unlikely to
+            # be reliable, so go straight to AI.
+            if use_semantic_selectors:
+                ai_mode = GENERATE_CODE_AI_MODE_FALLBACK if selector_emitted else GENERATE_CODE_AI_MODE_PROACTIVE
+            else:
+                ai_mode = GENERATE_CODE_AI_MODE_PROACTIVE
             if act.get("field_name"):
                 option_value = cst.Subscript(
                     value=cst.Attribute(
@@ -900,11 +1379,64 @@ def _action_to_stmt(
                     ),
                 )
             )
+    elif method == "goto":
+        if act.get("is_magic_link"):
+            # The recorded URL is single-use and already spent by replay time, so the cached
+            # script re-requests a link instead of navigating to the captured value.
+            method = "magic_link"
+            magic_link_identifier: cst.BaseExpression | None = None
+            if task.get("totp_identifier"):
+                magic_link_identifier = _value(task.get("totp_identifier"))
+            elif credential_key := pick_credential_root_for_block(
+                goal_template=goal_template,
+                credential_param_keys=credential_param_keys,
+            ):
+                magic_link_identifier = cst.Call(
+                    func=cst.Attribute(
+                        value=cst.Name("context"),
+                        attr=cst.Name("credential_totp_identifier"),
+                    ),
+                    args=[cst.Arg(value=_value(credential_key))],
+                )
+            if magic_link_identifier is not None:
+                args.append(
+                    cst.Arg(
+                        keyword=cst.Name("totp_identifier"),
+                        value=magic_link_identifier,
+                        whitespace_after_arg=cst.ParenthesizedWhitespace(
+                            indent=True,
+                            last_line=cst.SimpleWhitespace(INDENT),
+                        ),
+                    )
+                )
+            if task.get("totp_verification_url"):
+                args.append(
+                    cst.Arg(
+                        keyword=cst.Name("totp_url"),
+                        value=_value(task.get("totp_verification_url")),
+                        whitespace_after_arg=cst.ParenthesizedWhitespace(
+                            indent=True,
+                            last_line=cst.SimpleWhitespace(INDENT),
+                        ),
+                    )
+                )
+        elif act.get("url"):
+            args.append(
+                cst.Arg(
+                    keyword=cst.Name("url"),
+                    value=_value(act.get("url")),
+                    whitespace_after_arg=cst.ParenthesizedWhitespace(
+                        indent=True,
+                        last_line=cst.SimpleWhitespace(INDENT),
+                    ),
+                )
+            )
+
     elif method == "extract":
         args.append(
             cst.Arg(
                 keyword=cst.Name("prompt"),
-                value=_value(act["data_extraction_goal"]),
+                value=_render_value(act["data_extraction_goal"]),
                 whitespace_after_arg=cst.ParenthesizedWhitespace(
                     indent=True,
                     last_line=cst.SimpleWhitespace(INDENT),
@@ -938,7 +1470,7 @@ def _action_to_stmt(
             )
         )
 
-    intention = act.get("intention") or act.get("reasoning") or ""
+    intention = act.get("intention") or _per_action_reasoning(act) or ""
     if intention and method not in ACTIONS_OPT_OUT_INTENTION_FOR_PROMPT:
         # Try to parameterize the prompt for click actions so cached scripts
         # don't embed recording-specific values (e.g. a patient ID).
@@ -948,15 +1480,35 @@ def _action_to_stmt(
         if prompt_value is None:
             prompt_value = _value(intention)
 
+        # When a marker arg follows the prompt, prompt's last_line must point
+        # at the inner indent so the marker lines up with sibling args (libcst
+        # uses the *previous* arg's last_line to position the next arg).
+        prompt_trailing = (
+            cst.ParenthesizedWhitespace(indent=True, last_line=cst.SimpleWhitespace(INDENT))
+            if recoverable_marker_id is not None
+            else cst.ParenthesizedWhitespace(indent=True)
+        )
         args.extend(
             [
                 cst.Arg(
                     keyword=cst.Name("prompt"),
                     value=prompt_value,
-                    whitespace_after_arg=cst.ParenthesizedWhitespace(indent=True),
+                    whitespace_after_arg=prompt_trailing,
                     comma=cst.Comma(),
                 ),
             ]
+        )
+    if recoverable_marker_id is not None:
+        args.append(
+            cst.Arg(
+                keyword=cst.Name("recoverable_marker_id"),
+                value=_value(recoverable_marker_id),
+                whitespace_after_arg=cst.ParenthesizedWhitespace(
+                    indent=True,
+                    last_line=cst.SimpleWhitespace(INDENT),
+                ),
+                comma=cst.Comma(),
+            )
         )
     _mark_last_arg_as_comma(args)
 
@@ -1019,127 +1571,32 @@ def _collect_block_input_fields(
     return all_fields
 
 
-def _is_form_filling_block(
-    actions: list[dict[str, Any]],
-) -> bool:
-    """Check if a block's actions indicate a form-filling pattern (4+ input/select actions)."""
-    form_action_count = sum(
-        1 for a in actions if a.get("action_type") in (ActionType.INPUT_TEXT, ActionType.SELECT_OPTION)
-    )
-    return form_action_count >= 4
+def _detect_block_ats_platform(block: dict[str, Any], all_blocks: list[dict[str, Any]] | None = None) -> str | None:
+    """Check if a block belongs to a known platform with optimized scripts.
 
+    Checks the block's own URL first.  If the block has no URL (common for
+    continuation blocks that share the previous block's page), checks all
+    other blocks in the workflow for a URL match.
 
-def _build_form_filling_block_fn(
-    block: dict[str, Any],
-    actions: list[dict[str, Any]],
-    value_to_param: dict[str, str] | None = None,
-) -> FunctionDef:
-    """Generate a FIELD_MAP-based block function from V1 actions.
-
-    Instead of procedural page.fill()/page.select_option() calls, produces a
-    FIELD_MAP dictionary + page.fill_form() call for dynamic form filling.
+    Delegates to app.AGENT_FUNCTION which is overridden in cloud builds.
+    Returns None in OSS (no detection).
     """
-    name = _safe_name(block.get("label") or block.get("title") or f"block_{block.get('workflow_run_block_id')}")
-    cache_key = block.get("label") or block.get("title") or f"block_{block.get('workflow_run_block_id')}"
+    # Check block URL first
+    result = app.AGENT_FUNCTION.detect_ats_platform(block.get("url") or "")
+    if result:
+        return result
 
-    # Build FIELD_MAP entries from actions
-    field_map_lines: list[str] = []
-    seen_keys: set[str] = set()
+    # Fall back: check any sibling block's URL (all blocks in the same
+    # workflow share the same site context)
+    if all_blocks:
+        for sibling in all_blocks:
+            sibling_url = sibling.get("url") or ""
+            if sibling_url:
+                result = app.AGENT_FUNCTION.detect_ats_platform(sibling_url)
+                if result:
+                    return result
 
-    navigation_goal = block.get("navigation_goal") or "Fill out the form"
-
-    for act in actions:
-        action_type = act.get("action_type")
-        if action_type not in (ActionType.INPUT_TEXT, ActionType.SELECT_OPTION):
-            continue
-
-        intention = act.get("intention") or act.get("reasoning") or ""
-        # field_name is set by hydrate_input_text_actions_with_field_names()
-        # but may not match actual workflow parameter keys. Use value_to_param
-        # to look up the real parameter key from the literal value.
-        field_name = act.get("field_name")
-
-        # Look up the actual workflow parameter key via the literal action value
-        actual_param: str | None = None
-        if value_to_param:
-            if action_type == ActionType.INPUT_TEXT:
-                literal_value = act.get("text", "")
-            elif action_type == ActionType.SELECT_OPTION:
-                option = act.get("option", {})
-                literal_value = option.get("value") or option.get("label") or ""
-            else:
-                literal_value = ""
-            if literal_value and literal_value in value_to_param:
-                actual_param = value_to_param[literal_value]
-
-        # Determine the snake_case key for this field
-        if field_name:
-            key = sanitize_variable_name(field_name)
-        elif intention:
-            key = sanitize_variable_name(intention[:40])
-        else:
-            continue
-
-        if key in seen_keys:
-            continue
-        seen_keys.add(key)
-
-        # Determine action type for FIELD_MAP
-        if action_type == ActionType.SELECT_OPTION:
-            fm_action = "select"
-        else:
-            fm_action = "fill"
-
-        # Build the label from intention/reasoning
-        label = intention.lower().strip() if intention else key.replace("_", " ")
-        if len(label) > 60:
-            label = label[:60]
-
-        # Use actual_param (from value_to_param lookup) if found, else fall back to field_name.
-        # If neither exists, this field has no parameter → use ai='proactive'.
-        param = actual_param or field_name
-        param_str = repr(param) if param else "None"
-        ai_str = repr("proactive") if not param else repr("fallback")
-        prompt = intention or f"Fill the {key.replace('_', ' ')} field"
-
-        entry = (
-            f"        {repr(key)}: {{\n"
-            f'            "param": {param_str},\n'
-            f'            "action": {repr(fm_action)},\n'
-            f'            "ai": {ai_str},\n'
-            f'            "labels": [{repr(label)}],\n'
-            f'            "prompt": {repr(prompt)},\n'
-            f"        }},"
-        )
-        field_map_lines.append(entry)
-
-    # Build the function body as a string, then parse it
-    field_map_body = "\n".join(field_map_lines)
-
-    # Include page.goto(url) if the block has a URL, just like _build_block_fn does
-    goto_line = ""
-    if block.get("url"):
-        goto_line = f"    await page.goto({repr(block['url'])})\n"
-
-    func_code = (
-        f"async def {name}(page: SkyvernPage, context: RunContext):\n"
-        f"{goto_line}"
-        f"    FIELD_MAP = {{\n"
-        f"{field_map_body}\n"
-        f"    }}\n"
-        f"    await page.fill_form(FIELD_MAP, context, navigation_goal={repr(navigation_goal)})\n"
-        f"    if not await page.structural_validate():\n"
-        f"        await page.complete()\n"
-    )
-
-    # Parse and add decorator
-    parsed = cst.parse_module(func_code)
-    func_def = parsed.body[0]
-    assert isinstance(func_def, FunctionDef)
-
-    # Add the @skyvern.cached decorator
-    decorated = func_def.with_changes(decorators=[_make_decorator(cache_key, block)])
-    return decorated
+    return None
 
 
 def _build_block_fn(
@@ -1147,43 +1604,99 @@ def _build_block_fn(
     actions: list[dict[str, Any]],
     value_to_param: dict[str, str] | None = None,
     use_semantic_selectors: bool = False,
+    is_in_for_loop: bool = False,
+    all_blocks: list[dict[str, Any]] | None = None,
+    credential_param_keys: frozenset[str] = frozenset(),
 ) -> FunctionDef:
-    # Check if this block is form-filling (4+ input_text/select actions)
-    if use_semantic_selectors and _is_form_filling_block(actions):
-        return _build_form_filling_block_fn(block, actions, value_to_param)
+    _ensure_actions_support_cached_scripts(actions)
 
-    name = _safe_name(block.get("label") or block.get("title") or f"block_{block.get('workflow_run_block_id')}")
+    # Check for platform-specific pipeline (cloud-only; returns None in OSS)
+    if use_semantic_selectors:
+        ats_platform = _detect_block_ats_platform(block, all_blocks=all_blocks)
+        if ats_platform:
+            pipeline_fn = app.AGENT_FUNCTION.build_ats_pipeline_block_fn(block, ats_platform)
+            if pipeline_fn:
+                LOG.info(
+                    "Code 2.0: platform detected, generating optimized pipeline",
+                    ats_platform=ats_platform,
+                    block_label=block.get("label"),
+                    block_url=block.get("url"),
+                )
+                return pipeline_fn
+
+    # NOTE: page.fill_form() is intentionally NOT generated here.  fill_form
+    # delegates entirely to AI at runtime, defeating the purpose of caching.
+    # ATS workflows use their own optimized pipeline via the
+    # _detect_block_ats_platform → build_ats_pipeline_block_fn path above.
+    # See PR #10043 (reviewer restriction) and PR #10195 (this change).
+
+    name = safe_name(block.get("label") or block.get("title") or f"block_{block.get('workflow_run_block_id')}")
     cache_key = block.get("label") or block.get("title") or f"block_{block.get('workflow_run_block_id')}"
     body_stmts: list[cst.BaseStatement] = []
+
+    # Restrict credentials to those bound to THIS block's parameters — matches
+    # BaseTaskBlock.get_all_parameters (block.py:872-883), which returns the
+    # block's own `self.parameters`. Workflow-wide keys would conflate
+    # credentials from unrelated blocks in multi-login flows.
+    block_parameter_keys: frozenset[str] = frozenset(
+        p["key"] for p in block.get("parameters") or [] if isinstance(p, dict) and isinstance(p.get("key"), str)
+    )
+    block_credential_param_keys = credential_param_keys & block_parameter_keys
 
     # Detect and annotate multi-field TOTP sequences so each fill gets the correct digit index
     actions = _annotate_multi_field_totp_sequence(actions)
 
     if block.get("url"):
-        body_stmts.append(cst.parse_statement(f"await page.goto({repr(block['url'])})"))
+        # Use skyvern.render_template() when the URL contains a Jinja expression
+        # (e.g. {{ outer_page_loop.current_value.url }}) so it resolves at runtime
+        # against workflow_run_context.values populated by skyvern.loop().
+        url_str = block["url"]
+        if isinstance(url_str, str) and "{{" in url_str and "}}" in url_str:
+            body_stmts.append(cst.parse_statement(f"await page.goto(skyvern.render_template({repr(url_str)}))"))
+        else:
+            body_stmts.append(cst.parse_statement(f"await page.goto({repr(url_str)})"))
 
-    for act in actions:
-        if act["action_type"] in [
-            ActionType.COMPLETE,
-            ActionType.TERMINATE,
-            ActionType.NULL_ACTION,
-        ]:
-            continue
-
-        # For extraction blocks, assign extract action results to output variable
-        assign_to_output = act["action_type"] == "extract"
+    # For blocks inside for-loops that click on loop items, generate a dynamic click
+    # that uses per-iteration context instead of hardcoded xpath/prompt from iteration 0.
+    # loop_item_selector() builds a selector from the current loop value at runtime:
+    # URL path matching (a[href*="path-segment"]) or text matching (a:has-text("title")).
+    block_type = block.get("block_type")
+    if is_in_for_loop and block_type in ("file_download", "navigation"):
         body_stmts.append(
-            _action_to_stmt(
-                act,
-                block,
-                assign_to_output=assign_to_output,
-                value_to_param=value_to_param,
-                use_semantic_selectors=use_semantic_selectors,
+            cst.parse_statement(
+                'await page.click(selector=context.loop_item_selector(), prompt=context.prompt, ai="fallback")'
             )
         )
+    else:
+        for act in actions:
+            if act["action_type"] in [
+                ActionType.COMPLETE,
+                ActionType.TERMINATE,
+                ActionType.NULL_ACTION,
+                # Tab management has no ACTION_MAP representation. Ordinary closes are rejected
+                # by the support check above; only internal-recovery closes are skipped here.
+                ActionType.NEW_TAB,
+                ActionType.SWITCH_TAB,
+                ActionType.CLOSE_PAGE,
+            ]:
+                continue
+
+            # For extraction blocks, assign extract action results to output variable
+            assign_to_output = act["action_type"] == "extract"
+            body_stmts.append(
+                _action_to_stmt(
+                    act,
+                    block,
+                    assign_to_output=assign_to_output,
+                    value_to_param=value_to_param,
+                    use_semantic_selectors=use_semantic_selectors,
+                    block_type=block_type,
+                    goal_template=block.get("navigation_goal") or block.get("data_extraction_goal") or "",
+                    credential_param_keys=block_credential_param_keys,
+                )
+            )
 
     # add complete action
-    block_type = block.get("block_type")
     if block_type in SCRIPT_TASK_BLOCKS_WITH_COMPLETE_ACTION:
         complete_action = {"action_type": "complete"}
         body_stmts.append(_action_to_stmt(complete_action, block))
@@ -1206,7 +1719,7 @@ def _build_block_fn(
                 Param(name=Name("context"), annotation=cst.Annotation(cst.Name("RunContext"))),
             ]
         ),
-        decorators=[_make_decorator(cache_key, block)],
+        decorators=[make_decorator(cache_key, block)],
         body=cst.IndentedBlock(body_stmts),
         returns=None,
         asynchronous=cst.Asynchronous(),
@@ -1216,7 +1729,7 @@ def _build_block_fn(
 def _build_task_v2_block_fn(block: dict[str, Any], child_blocks: list[dict[str, Any]]) -> FunctionDef:
     """Build a cached function for task_v2 blocks that calls child workflow sub-tasks."""
     cache_key = block.get("label") or block.get("title") or f"block_{block.get('workflow_run_block_id')}"
-    name = _safe_name(block.get("label") or block.get("title") or f"block_{block.get('workflow_run_block_id')}")
+    name = safe_name(block.get("label") or block.get("title") or f"block_{block.get('workflow_run_block_id')}")
     body_stmts: list[cst.BaseStatement] = []
 
     # Add calls to child workflow sub-tasks
@@ -1241,7 +1754,7 @@ def _build_task_v2_block_fn(block: dict[str, Any], child_blocks: list[dict[str, 
                 Param(name=Name("context"), annotation=cst.Annotation(cst.Name("RunContext"))),
             ]
         ),
-        decorators=[_make_decorator(cache_key, block)],
+        decorators=[make_decorator(cache_key, block)],
         body=cst.IndentedBlock(body_stmts),
         returns=None,
         asynchronous=cst.Asynchronous(),
@@ -1331,6 +1844,78 @@ def _build_download_statement(
 ) -> cst.SimpleStatementLine:
     """Build a skyvern.download statement."""
     args = __build_base_task_statement(block_title, block, data_variable_name, value_to_param=value_to_param)
+    download_target = str(block.get("download_target") or "")
+    destination_fields_by_target = {
+        "s3": ["s3_bucket", "aws_access_key_id", "aws_secret_access_key", "region_name", "endpoint_url"],
+        "azure": ["azure_storage_account_name", "azure_storage_account_key", "azure_blob_container_name"],
+        "google_drive": ["google_credential_id", "google_drive_folder_id"],
+        "sftp": [
+            "sftp_host",
+            "sftp_port",
+            "sftp_username",
+            "sftp_password",
+            "sftp_private_key",
+            "sftp_private_key_passphrase",
+            "sftp_remote_path",
+            "sftp_host_key",
+        ],
+    }
+    destination_fields = destination_fields_by_target.get(download_target)
+    source_fields = (
+        [
+            "sftp_source_path",
+            "sftp_host",
+            "sftp_port",
+            "sftp_username",
+            "sftp_password",
+            "sftp_private_key",
+            "sftp_private_key_passphrase",
+            "sftp_host_key",
+        ]
+        if block.get("sftp_source_path")
+        else []
+    )
+    if destination_fields is not None and block.get("prompt") is not None:
+        args[0] = args[0].with_changes(keyword=cst.Name("navigation_goal"))
+
+    if destination_fields is not None:
+        args.append(
+            cst.Arg(
+                keyword=cst.Name("download_target"),
+                value=_value(download_target),
+                whitespace_after_arg=cst.ParenthesizedWhitespace(
+                    indent=True,
+                    last_line=cst.SimpleWhitespace(INDENT),
+                ),
+            )
+        )
+        for key in [*destination_fields, "prompt", "path", "continue_on_empty"]:
+            if block.get(key) is not None:
+                args.append(
+                    cst.Arg(
+                        keyword=cst.Name(key),
+                        value=_value(block.get(key, "")),
+                        whitespace_after_arg=cst.ParenthesizedWhitespace(
+                            indent=True,
+                            last_line=cst.SimpleWhitespace(INDENT),
+                        ),
+                    )
+                )
+    for key in source_fields:
+        if destination_fields is not None and key in destination_fields:
+            continue
+        if block.get(key) is not None:
+            args.append(
+                cst.Arg(
+                    keyword=cst.Name(key),
+                    value=_value(block.get(key, "")),
+                    whitespace_after_arg=cst.ParenthesizedWhitespace(
+                        indent=True,
+                        last_line=cst.SimpleWhitespace(INDENT),
+                    ),
+                )
+            )
+    _mark_last_arg_as_comma(args)
     call = cst.Call(
         func=cst.Attribute(value=cst.Name("skyvern"), attr=cst.Name("download")),
         args=args,
@@ -1422,7 +2007,7 @@ def _build_extract_statement(
     args = [
         cst.Arg(
             keyword=cst.Name("prompt"),
-            value=_value(block.get("data_extraction_goal", "")),
+            value=_render_value(block.get("data_extraction_goal", ""), data_variable_name),
             whitespace_after_arg=cst.ParenthesizedWhitespace(
                 indent=True,
                 last_line=cst.SimpleWhitespace(INDENT),
@@ -1430,6 +2015,8 @@ def _build_extract_statement(
         ),
         cst.Arg(
             keyword=cst.Name("schema"),
+            # data_schema is a dict/object, not a string template — _render_value only
+            # handles strings, so we intentionally keep _value here.
             value=_value(block.get("data_schema", "")),
             whitespace_after_arg=cst.ParenthesizedWhitespace(
                 indent=True,
@@ -1437,6 +2024,20 @@ def _build_extract_statement(
             ),
         ),
     ]
+    # Emit url so the extraction block navigates to the right page on cache hit.
+    # Uses _render_value so Jinja refs like {{ outer_page_loop.current_value.url }}
+    # resolve at runtime from workflow_run_context.values (populated by skyvern.loop()).
+    if block.get("url"):
+        args.append(
+            cst.Arg(
+                keyword=cst.Name("url"),
+                value=_render_value(block.get("url", ""), data_variable_name),
+                whitespace_after_arg=cst.ParenthesizedWhitespace(
+                    indent=True,
+                    last_line=cst.SimpleWhitespace(INDENT),
+                ),
+            )
+        )
     if block.get("model"):
         args.append(
             cst.Arg(
@@ -1503,8 +2104,46 @@ def _build_navigate_statement(
     return cst.SimpleStatementLine([cst.Expr(cst.Await(call))])
 
 
+def _build_gmail_send_email_statement(block: dict[str, Any]) -> cst.SimpleStatementLine:
+    # Only the label and the connection are emitted: the cached call is logged, and the helper reads the
+    # recipients, subject and body from the workflow definition by label.
+    fields: list[tuple[str, Any]] = [("transport", block["transport"])]
+    if block.get("credential_id"):
+        fields.append(("credential_id", block["credential_id"]))
+    args = [
+        cst.Arg(
+            keyword=cst.Name(field),
+            value=_value(value),
+            whitespace_after_arg=cst.ParenthesizedWhitespace(
+                indent=True,
+                last_line=cst.SimpleWhitespace(INDENT),
+            ),
+        )
+        for field, value in fields
+    ]
+    args.append(
+        cst.Arg(
+            keyword=cst.Name("label"),
+            value=_value(block.get("label", "")),
+            whitespace_after_arg=cst.ParenthesizedWhitespace(indent=True),
+            comma=cst.Comma(),
+        )
+    )
+    call = cst.Call(
+        func=cst.Attribute(value=cst.Name("skyvern"), attr=cst.Name("send_email")),
+        args=args,
+        whitespace_before_args=cst.ParenthesizedWhitespace(
+            indent=True,
+            last_line=cst.SimpleWhitespace(INDENT),
+        ),
+    )
+    return cst.SimpleStatementLine([cst.Expr(cst.Await(call))])
+
+
 def _build_send_email_statement(block: dict[str, Any]) -> cst.SimpleStatementLine:
     """Build a skyvern.send_email statement."""
+    if block.get("transport") in ("gmail", "outlook"):
+        return _build_gmail_send_email_statement(block)
     args = [
         cst.Arg(
             keyword=cst.Name("sender"),
@@ -1546,6 +2185,31 @@ def _build_send_email_statement(block: dict[str, Any]) -> cst.SimpleStatementLin
                 last_line=cst.SimpleWhitespace(INDENT),
             ),
         ),
+    ]
+
+    body_format = block.get("body_format")
+    optional_fields: list[tuple[str, Any]] = [
+        ("custom_smtp_host", block.get("custom_smtp_host")),
+        ("custom_smtp_port", block.get("custom_smtp_port")),
+        ("custom_smtp_username", block.get("custom_smtp_username")),
+        ("custom_smtp_password", block.get("custom_smtp_password")),
+        ("body_format", None if body_format in (None, "", "text") else body_format),
+    ]
+    for field, value in optional_fields:
+        if value is None or value == "":
+            continue
+        args.append(
+            cst.Arg(
+                keyword=cst.Name(field),
+                value=_value(value),
+                whitespace_after_arg=cst.ParenthesizedWhitespace(
+                    indent=True,
+                    last_line=cst.SimpleWhitespace(INDENT),
+                ),
+            )
+        )
+
+    args.append(
         cst.Arg(
             keyword=cst.Name("label"),
             value=_value(block.get("label", "")),
@@ -1553,8 +2217,8 @@ def _build_send_email_statement(block: dict[str, Any]) -> cst.SimpleStatementLin
                 indent=True,
             ),
             comma=cst.Comma(),
-        ),
-    ]
+        )
+    )
 
     call = cst.Call(
         func=cst.Attribute(value=cst.Name("skyvern"), attr=cst.Name("send_email")),
@@ -1802,9 +2466,21 @@ def _build_file_upload_statement(block: dict[str, Any]) -> cst.SimpleStatementLi
         "aws_access_key_id",
         "aws_secret_access_key",
         "region_name",
+        "endpoint_url",
         "azure_storage_account_name",
         "azure_storage_account_key",
         "azure_blob_container_name",
+        "google_credential_id",
+        "google_drive_folder_id",
+        "sftp_host",
+        "sftp_port",
+        "sftp_username",
+        "sftp_password",
+        "sftp_private_key",
+        "sftp_private_key_passphrase",
+        "sftp_remote_path",
+        "sftp_host_key",
+        "prompt",
         "path",
     ]:
         if block.get(key) is not None:
@@ -1939,6 +2615,30 @@ def _build_file_url_parser_statement(block: dict[str, Any]) -> cst.SimpleStateme
             )
         )
 
+    if block.get("worksheet"):
+        args.append(
+            cst.Arg(
+                keyword=cst.Name("worksheet"),
+                value=_value(block.get("worksheet")),
+                whitespace_after_arg=cst.ParenthesizedWhitespace(
+                    indent=True,
+                    last_line=cst.SimpleWhitespace(INDENT),
+                ),
+            )
+        )
+
+    if block.get("force_ocr"):
+        args.append(
+            cst.Arg(
+                keyword=cst.Name("force_ocr"),
+                value=_value(True),
+                whitespace_after_arg=cst.ParenthesizedWhitespace(
+                    indent=True,
+                    last_line=cst.SimpleWhitespace(INDENT),
+                ),
+            )
+        )
+
     if block.get("label") is not None:
         args.append(
             cst.Arg(
@@ -2003,6 +2703,18 @@ def _build_http_request_statement(block: dict[str, Any]) -> cst.SimpleStatementL
             cst.Arg(
                 keyword=cst.Name("body"),
                 value=_value(block.get("body")),
+                whitespace_after_arg=cst.ParenthesizedWhitespace(
+                    indent=True,
+                    last_line=cst.SimpleWhitespace(INDENT),
+                ),
+            )
+        )
+
+    if block.get("secret_response_paths") is not None:
+        args.append(
+            cst.Arg(
+                keyword=cst.Name("secret_response_paths"),
+                value=_value(block.get("secret_response_paths")),
                 whitespace_after_arg=cst.ParenthesizedWhitespace(
                     indent=True,
                     last_line=cst.SimpleWhitespace(INDENT),
@@ -2137,6 +2849,204 @@ def _build_prompt_statement(block: dict[str, Any]) -> cst.SimpleStatementLine:
     return cst.SimpleStatementLine([cst.Expr(cst.Await(call))])
 
 
+def _build_conditional_statement(
+    block: dict[str, Any],
+    blocks_by_label: dict[str, dict[str, Any]],
+    consumed_labels: set[str],
+) -> list[cst.BaseStatement]:
+    """
+    Build if/elif/else statements for a conditional block.
+
+    Returns a list of statements:
+      1. result = await skyvern.conditional(label='...')
+      2. if/elif/else block with branch child blocks nested inside
+
+    An example:
+    ```
+    result = await skyvern.conditional(label='block_2')
+    if result.get('branch_index') == 0:
+        await skyvern.prompt(prompt='output: "expression 1 successful."', label='block_3')
+    else:
+        await skyvern.prompt(prompt='output: "expression 1 failed"', label='block_4')
+    ```
+    """
+    label = block.get("label", "conditional")
+    branches = block.get("branch_conditions") or block.get("branches") or block.get("ordered_branches") or []
+    merge_label = block.get("next_block_label")
+
+    # Separate non-default branches from the default (else) branch
+    non_default_branches: list[tuple[int, dict[str, Any]]] = []
+    default_branch: tuple[int, dict[str, Any]] | None = None
+    for i, branch in enumerate(branches):
+        if branch.get("is_default"):
+            default_branch = (i, branch)
+        else:
+            non_default_branches.append((i, branch))
+
+    def _collect_branch_body(start_label: str | None) -> list[cst.BaseStatement]:
+        """Follow next_block_label chain to collect all blocks in a branch.
+
+        Note: mutates ``consumed_labels`` (from enclosing scope) as a side effect
+        so the top-level iteration in _build_run_fn skips blocks already nested here.
+
+        Limitation: nested conditional blocks inside a branch are rendered via
+        _build_block_statement which falls through to the comment-string codepath.
+        Supporting recursive conditionals would require calling
+        _build_conditional_statement here, which is left for a future change.
+        """
+        stmts: list[cst.BaseStatement] = []
+        current = start_label
+        while current and current != merge_label:
+            b = blocks_by_label.get(current)
+            if b:
+                consumed_labels.add(current)
+                stmts.append(_build_block_statement(b, assign_output=False))
+                current = b.get("next_block_label")
+            else:
+                break
+        if not stmts:
+            stmts.append(cst.parse_statement("pass"))
+        return stmts
+
+    # Build the else clause (default branch) — only when there are non-default
+    # branches to form the if/elif chain. When only a default branch exists,
+    # we emit the body directly (handled below) and skip the orelse node.
+    orelse: cst.If | cst.Else | None = None
+    if default_branch and non_default_branches:
+        _, d_branch = default_branch
+        d_body = _collect_branch_body(d_branch.get("next_block_label"))
+        orelse = cst.Else(
+            body=cst.IndentedBlock(body=d_body),
+        )
+
+    # Build elif chain from bottom up (last non-default branch first)
+    for idx in range(len(non_default_branches) - 1, 0, -1):
+        branch_index, branch = non_default_branches[idx]
+        branch_body = _collect_branch_body(branch.get("next_block_label"))
+        orelse = cst.If(
+            test=cst.parse_expression(f"result.get('branch_index') == {branch_index}"),
+            body=cst.IndentedBlock(body=branch_body),
+            orelse=orelse,
+            leading_lines=[],
+            whitespace_before_test=cst.SimpleWhitespace(" "),
+        )
+
+    # Build the top-level if statement (first non-default branch)
+    # Return both the conditional call and the if/else block
+    conditional_call = cst.parse_statement(f"result = await skyvern.conditional(label='{label}')")
+
+    if non_default_branches:
+        first_index, first_branch = non_default_branches[0]
+        first_body = _collect_branch_body(first_branch.get("next_block_label"))
+        if_stmt = cst.If(
+            test=cst.parse_expression(f"result.get('branch_index') == {first_index}"),
+            body=cst.IndentedBlock(body=first_body),
+            orelse=orelse,
+            leading_lines=[],
+            whitespace_before_test=cst.SimpleWhitespace(" "),
+        )
+        return [conditional_call, if_stmt]
+
+    # Only a default branch exists — emit the conditional call and default body
+    # directly without an if/else wrapper (there's nothing to branch on).
+    if default_branch:
+        _, d_branch = default_branch
+        d_body = _collect_branch_body(d_branch.get("next_block_label"))
+        return [conditional_call, *d_body]
+
+    # No branches at all — just the conditional call
+    return [conditional_call]
+
+
+def _build_workflow_trigger_statement(block: dict[str, Any]) -> cst.SimpleStatementLine:
+    """Build a skyvern.trigger_workflow statement.
+
+    WorkflowTriggerBlock makes zero LLM calls — it's pure orchestration
+    (template resolution, workflow dispatch, output collection). Executed
+    as-is during cached script runs.
+    """
+    args = [
+        cst.Arg(
+            keyword=cst.Name("workflow_permanent_id"),
+            value=_value(block.get("workflow_permanent_id", "")),
+            whitespace_after_arg=cst.ParenthesizedWhitespace(
+                indent=True,
+                last_line=cst.SimpleWhitespace(INDENT),
+            ),
+        ),
+    ]
+
+    if block.get("payload") is not None:
+        args.append(
+            cst.Arg(
+                keyword=cst.Name("payload"),
+                value=_value(block.get("payload")),
+                whitespace_after_arg=cst.ParenthesizedWhitespace(
+                    indent=True,
+                    last_line=cst.SimpleWhitespace(INDENT),
+                ),
+            )
+        )
+
+    if block.get("wait_for_completion") is not None:
+        args.append(
+            cst.Arg(
+                keyword=cst.Name("wait_for_completion"),
+                value=_value(block.get("wait_for_completion")),
+                whitespace_after_arg=cst.ParenthesizedWhitespace(
+                    indent=True,
+                    last_line=cst.SimpleWhitespace(INDENT),
+                ),
+            )
+        )
+
+    if block.get("use_parent_browser_session"):
+        args.append(
+            cst.Arg(
+                keyword=cst.Name("use_parent_browser_session"),
+                value=_value(True),
+                whitespace_after_arg=cst.ParenthesizedWhitespace(
+                    indent=True,
+                    last_line=cst.SimpleWhitespace(INDENT),
+                ),
+            )
+        )
+
+    if block.get("browser_session_id"):
+        args.append(
+            cst.Arg(
+                keyword=cst.Name("browser_session_id"),
+                value=_value(block.get("browser_session_id")),
+                whitespace_after_arg=cst.ParenthesizedWhitespace(
+                    indent=True,
+                    last_line=cst.SimpleWhitespace(INDENT),
+                ),
+            )
+        )
+
+    args.append(
+        cst.Arg(
+            keyword=cst.Name("label"),
+            value=_value(block.get("label", "")),
+            whitespace_after_arg=cst.ParenthesizedWhitespace(
+                indent=True,
+            ),
+        ),
+    )
+
+    _mark_last_arg_as_comma(args)
+    call = cst.Call(
+        func=cst.Attribute(value=cst.Name("skyvern"), attr=cst.Name("trigger_workflow")),
+        args=args,
+        whitespace_before_args=cst.ParenthesizedWhitespace(
+            indent=True,
+            last_line=cst.SimpleWhitespace(INDENT),
+        ),
+    )
+
+    return cst.SimpleStatementLine([cst.Expr(cst.Await(call))])
+
+
 def _build_for_loop_statement(block_title: str, block: dict[str, Any]) -> cst.For:
     """
     Build a for loop statement.
@@ -2167,17 +3077,22 @@ def _build_for_loop_statement(block_title: str, block: dict[str, Any]) -> cst.Fo
         )
     ```
     """
-    # Extract loop configuration
-    loop_over_parameter_key = block.get("loop_variable_reference", "")
+    # Extract loop configuration.
+    # For loops can reference values in two ways:
+    # 1. loop_variable_reference — references another block's output (e.g., "extract_rows")
+    # 2. loop_over — a workflow parameter object with a "key" field (e.g., {"key": "items", ...})
+    # The script passes this to skyvern.loop(values=...) which resolves it at runtime.
+    loop_over_parameter_key = block.get("loop_variable_reference") or ""
+    if not loop_over_parameter_key:
+        loop_over = block.get("loop_over")
+        if isinstance(loop_over, dict) and loop_over.get("key"):
+            loop_over_parameter_key = loop_over["key"]
     loop_blocks = block.get("loop_blocks", [])
 
     # Create the for loop target (current_value)
     target = cst.Name("current_value")
 
-    # Build body statements from loop_blocks
     body_statements = []
-
-    # Add loop_data assignment as the first statement
     for loop_block in loop_blocks:
         stmt = _build_block_statement(loop_block)
         body_statements.append(stmt)
@@ -2207,6 +3122,87 @@ def _build_for_loop_statement(block_title: str, block: dict[str, Any]) -> cst.Fo
     )
 
     return for_loop
+
+
+def _while_loop_condition_expression(block: dict[str, Any]) -> str:
+    cond = block.get("condition")
+    if isinstance(cond, dict):
+        return str(cond.get("expression") or "")
+    return ""
+
+
+def _while_loop_condition_criteria_type(block: dict[str, Any]) -> str:
+    """Discriminator for while-loop condition; must match script_service.while_loop(replay)."""
+    cond = block.get("condition")
+    if isinstance(cond, dict):
+        ct = cond.get("criteria_type")
+        if ct is None or ct == "jinja2_template":
+            return "jinja2_template"
+        if ct == "prompt":
+            return "prompt"
+        raise ValueError(
+            f"while_loop codegen: unsupported condition criteria_type {ct!r} (expected 'jinja2_template' or 'prompt')"
+        )
+    return "jinja2_template"
+
+
+def _build_while_loop_statement(block_title: str, block: dict[str, Any]) -> cst.For:
+    """Build `async for ... in skyvern.while_loop(condition=..., criteria_type=..., label=...):`."""
+    loop_blocks = block.get("loop_blocks", [])
+    body_statements = [_build_block_statement(loop_block) for loop_block in loop_blocks]
+    condition_expr = _while_loop_condition_expression(block)
+    criteria_type = _while_loop_condition_criteria_type(block)
+    while_call = cst.Call(
+        func=cst.Attribute(value=cst.Name("skyvern"), attr=cst.Name("while_loop")),
+        args=[
+            cst.Arg(keyword=cst.Name("condition"), value=_value(condition_expr)),
+            cst.Arg(keyword=cst.Name("criteria_type"), value=_value(criteria_type)),
+            cst.Arg(keyword=cst.Name("label"), value=_value(block_title)),
+        ],
+    )
+    return cst.For(
+        target=cst.Name("current_value"),
+        iter=while_call,
+        body=cst.IndentedBlock(body=body_statements),
+        asynchronous=cst.Asynchronous(),
+        whitespace_after_for=cst.SimpleWhitespace(" "),
+        whitespace_before_in=cst.SimpleWhitespace(" "),
+        whitespace_after_in=cst.SimpleWhitespace(" "),
+        whitespace_before_colon=cst.SimpleWhitespace(""),
+    )
+
+
+_FOR_LOOP_CACHED_CODE_RE = re.compile(r"^async for\b.*\bin\s+skyvern\.loop\s*\(")
+_WHILE_LOOP_CACHED_CODE_RE = re.compile(r"^async for\b.*\bin\s+skyvern\.while_loop\s*\(")
+
+
+def _is_for_loop_cached_code(code: str) -> bool:
+    """Return True if *code* is a bare `async for ... in skyvern.loop(...):` block.
+
+    for_loop block_code is only valid inside the async run_workflow body — appending it
+    at module level (as the preserve-cached-blocks loop otherwise does) produces
+    'async for outside async function' SyntaxError (SKY-9180).
+    """
+    for line in code.splitlines():
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        return _FOR_LOOP_CACHED_CODE_RE.match(stripped) is not None
+    return False
+
+
+def _is_while_loop_cached_code(code: str) -> bool:
+    """True if *code* is a bare `async for ... in skyvern.while_loop(...):` (module-invalid)."""
+    for line in code.splitlines():
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        return _WHILE_LOOP_CACHED_CODE_RE.match(stripped) is not None
+    return False
+
+
+def _is_inline_only_loop_cached_code(code: str) -> bool:
+    return _is_for_loop_cached_code(code) or _is_while_loop_cached_code(code)
 
 
 def _mark_last_arg_as_comma(args: list[cst.Arg]) -> None:
@@ -2250,7 +3246,14 @@ def __build_base_task_statement(
     if value_to_param and prompt:
         prompt_value = _build_parameterized_prompt_cst(prompt, value_to_param)
     if prompt_value is None:
-        prompt_value = _value(prompt)
+        if prompt:
+            # Use _render_value so Jinja refs (e.g. {{ current_value }},
+            # {{ outer_loop.current_value.url }}) are resolved at runtime via
+            # skyvern.render_template() instead of emitted as Python literals.
+            prompt_value = _render_value(prompt, data_variable_name)
+        else:
+            # Preserve old behavior for None/empty prompts (emits `None` vs `""`).
+            prompt_value = _value(prompt)
 
     args = [
         cst.Arg(
@@ -2266,7 +3269,10 @@ def __build_base_task_statement(
         args.append(
             cst.Arg(
                 keyword=cst.Name("url"),
-                value=_value(block.get("url", "")),
+                # Use _render_value so Jinja refs (e.g. {{ current_value }},
+                # {{ outer_loop.current_value.url }}) resolve at runtime via
+                # skyvern.render_template() instead of being emitted as literals.
+                value=_render_value(block.get("url", ""), data_variable_name),
                 whitespace_after_arg=cst.ParenthesizedWhitespace(
                     indent=True,
                     last_line=cst.SimpleWhitespace(INDENT),
@@ -2410,6 +3416,8 @@ def _build_block_statement(
         stmt = _build_wait_statement(block)
     elif block_type == "for_loop":
         stmt = _build_for_loop_statement(block_title, block)
+    elif block_type == "while_loop":
+        stmt = _build_while_loop_statement(block_title, block)
     elif block_type == "goto_url":
         stmt = _build_goto_statement(block, data_variable_name)
     elif block_type == "code":
@@ -2422,6 +3430,8 @@ def _build_block_statement(
         stmt = _build_http_request_statement(block)
     elif block_type == "pdf_parser":
         stmt = _build_pdf_parser_statement(block)
+    elif block_type == "workflow_trigger":
+        stmt = _build_workflow_trigger_statement(block)
     elif block_type == "conditional":
         # Conditional blocks are evaluated at runtime by the workflow engine.
         # Generate a descriptive comment showing this is a runtime branch point.
@@ -2451,16 +3461,41 @@ def _build_block_statement(
 
 
 def _build_run_fn(blocks: list[dict[str, Any]], wf_req: dict[str, Any]) -> FunctionDef:
-    body = [
+    body: list[cst.BaseStatement] = []
+    # Loop code cannot run an engine-only child (a conditional would run every branch), so refuse before setup.
+    held = ", ".join(
+        f"{block.get('label')!r} ({', '.join(sorted(child_type.value for child_type in child_types))})"
+        for block in blocks
+        if (child_types := engine_only_loop_child_types(block))
+    )
+    if held:
+        message = (
+            "This script cannot run end to end because these loops hold blocks that only a workflow run "
+            f"executes: {held}. Run it as a workflow run instead."
+        )
+        body.append(cst.parse_statement(f"raise RuntimeError({message!r})"))
+    body += [
         cst.parse_statement(
             "parameters = parameters.model_dump() if isinstance(parameters, WorkflowParameters) else parameters"
         ),
         cst.parse_statement("page, context = await skyvern.setup(parameters, GeneratedWorkflowParameters)"),
     ]
 
+    # Build lookup for conditional branch resolution
+    blocks_by_label: dict[str, dict[str, Any]] = {label: b for b in blocks if (label := b.get("label")) is not None}
+    consumed_labels: set[str] = set()
+
     for block in blocks:
-        stmt = _build_block_statement(block, assign_output=False)
-        body.append(stmt)
+        label = block.get("label")
+        if label and label in consumed_labels:
+            continue
+
+        if block.get("block_type") == "conditional":
+            stmts = _build_conditional_statement(block, blocks_by_label, consumed_labels)
+            body.extend(stmts)
+        else:
+            stmt = _build_block_statement(block, assign_output=False)
+            body.append(stmt)
 
     params = cst.Parameters(
         params=[
@@ -2528,15 +3563,19 @@ async def generate_workflow_script_python_code(
     updated_block_labels: set[str] | None = None,
     use_semantic_selectors: bool = False,
     adaptive_caching: bool = False,
-) -> str:
+) -> CodeGenResult:
     """
     Build a LibCST Module and emit .code (PEP-8-formatted source).
 
     Cached script blocks can be reused by providing them via `cached_blocks`. Any labels present in
     `updated_block_labels` will be regenerated from the latest workflow run execution data.
+
+    Returns a CodeGenResult containing the source code and block-creation success/failure counts.
     """
     cached_blocks = cached_blocks or {}
     updated_block_labels = set(updated_block_labels or [])
+    blocks_created = 0
+    blocks_failed = 0
 
     # Drop cached entries that do not have usable source
     cached_blocks = {label: source for label, source in cached_blocks.items() if source.code}
@@ -2593,14 +3632,42 @@ async def generate_workflow_script_python_code(
         cached_blocks=cached_blocks,
         updated_block_labels=updated_block_labels,
     )
+    # SKY-8965 Phase 2: pass declared-param and upstream-schema keys so the
+    # deterministic picker can match actions to known fields instead of the
+    # LLM inventing names.
+    declared_keys = _collect_declared_param_keys(workflow)
+    upstream_keys = _collect_upstream_schema_keys(blocks)
+    secret_param_keys = _collect_secret_param_keys(workflow)
+    credential_param_keys = _collect_credential_param_keys(workflow)
+    goal_template_by_task = _collect_goal_templates(blocks)
     generated_schema, field_mappings = await generate_workflow_parameters_schema(
-        actions_by_task, existing_field_assignments
+        actions_by_task,
+        existing_field_assignments,
+        declared_param_keys=declared_keys,
+        upstream_schema_keys=upstream_keys,
+        goal_template_by_task=goal_template_by_task,
     )
     actions_by_task = hydrate_input_text_actions_with_field_names(actions_by_task, field_mappings)
+    _reference_typed_values(
+        actions_by_task,
+        _typed_value_param_lookup(
+            workflow, workflow_run_request.get("parameters") if workflow_run_request else None, secret_param_keys
+        ),
+        declared_keys | upstream_keys | {sanitize_intention_to_field_name(key, fallback=key) for key in upstream_keys},
+        _reused_cached_task_ids(blocks, task_v2_child_blocks, cached_blocks, updated_block_labels),
+    )
 
     # Build a lookup from literal parameter values to field names so that click
     # prompt strings can be parameterized (e.g. patient ID → context.parameters[...]).
-    value_to_param = _build_value_to_param_lookup(actions_by_task)
+    # Pass the run's workflow-level input parameters too so click-prompt literals
+    # like "for account 51410020" get substituted with context.parameters[...]
+    # references at generation time, not baked in run-specifically.
+    value_to_param = _build_value_to_param_lookup(
+        actions_by_task,
+        workflow_parameters=workflow_run_request.get("parameters") if workflow_run_request else None,
+        declared_keys=declared_keys,
+        secret_param_keys=secret_param_keys,
+    )
 
     # --- class + cached params -----------------------------------------
     model_cls = _build_model(workflow)
@@ -2611,13 +3678,20 @@ async def generate_workflow_script_python_code(
     task_v1_blocks = [block for block in blocks if block["block_type"] in SCRIPT_TASK_BLOCKS]
     task_v2_blocks = [block for block in blocks if block["block_type"] == "task_v2"]
 
-    def append_block_code(block_code: str) -> None:
+    # Source of the blocks this run actually generated, kept apart from blocks
+    # reused verbatim from the cache so the parameter-reference guard only sees
+    # code this run is responsible for (SKY-13946).
+    generated_block_code: list[str] = []
+
+    def append_block_code(block_code: str, *, carried_forward: bool = False) -> None:
         nonlocal block_fns
         parsed = cst.parse_module(block_code)
         if block_fns:
             block_fns.append(cst.EmptyLine())
             block_fns.append(cst.EmptyLine())
         block_fns.extend(parsed.body)
+        if not carried_forward:
+            generated_block_code.append(block_code)
 
     # Handle task v1 blocks (excluding child blocks of task_v2)
     for idx, task in enumerate(task_v1_blocks):
@@ -2625,6 +3699,17 @@ async def generate_workflow_script_python_code(
             continue
 
         block_name = task.get("label") or task.get("title") or task.get("task_id") or f"task_{idx}"
+        task_id = task.get("task_id", "")
+        block_actions = actions_by_task.get(task_id, [])
+        if not _actions_support_cached_scripts(block_actions):
+            LOG.warning(
+                "Skipping cached script generation for block with unsupported actions",
+                block_label=block_name,
+                script_id=script_id,
+            )
+            blocks_failed += 1
+            continue
+
         cached_source = cached_blocks.get(block_name)
         use_cached = cached_source is not None and block_name not in updated_block_labels
         input_fields = _collect_block_input_fields(task, actions_by_task)
@@ -2638,11 +3723,28 @@ async def generate_workflow_script_python_code(
             block_workflow_run_id = cached_source.workflow_run_id
             block_workflow_run_block_id = cached_source.workflow_run_block_id
         else:
+            # Skip blocks that have no actions AND no task_id — they haven't executed yet.
+            # Creating script_block entries for actionless blocks causes a permanent
+            # stuck state where generate_script_if_needed thinks they're cached but
+            # the Python file has no code for them. (SKY-8443)
+            # Note: a block WITH task_id but zero actions is valid — it means the block
+            # executed but completed immediately (e.g., page.complete() with no interaction).
+            # _build_block_fn handles this correctly by generating a minimal function.
+            if not block_actions and not task_id:
+                LOG.debug(
+                    "Skipping block with no actions and no task_id — not yet executed",
+                    block_label=block_name,
+                    script_id=script_id,
+                )
+                continue
+
             block_fn_def = _build_block_fn(
                 task,
-                actions_by_task.get(task.get("task_id", ""), []),
+                block_actions,
                 value_to_param=value_to_param,
                 use_semantic_selectors=use_semantic_selectors,
+                all_blocks=task_v1_blocks,
+                credential_param_keys=credential_param_keys,
             )
             temp_module = cst.Module(body=[block_fn_def])
             block_code = temp_module.code
@@ -2657,28 +3759,40 @@ async def generate_workflow_script_python_code(
             block_workflow_run_block_id = task.get("workflow_run_block_id")
 
         if script_id and script_revision_id and organization_id:
-            try:
-                await create_or_update_script_block(
-                    block_code=block_code,
-                    script_revision_id=script_revision_id,
-                    script_id=script_id,
-                    organization_id=organization_id,
-                    block_label=block_name,
-                    update=pending,
-                    run_signature=run_signature,
-                    workflow_run_id=block_workflow_run_id,
-                    workflow_run_block_id=block_workflow_run_block_id,
-                    input_fields=input_fields,
-                )
-            except Exception as e:
-                LOG.error("Failed to create script block", error=str(e), exc_info=True)
+            ok = await create_or_update_script_block(
+                block_code=block_code,
+                script_revision_id=script_revision_id,
+                script_id=script_id,
+                organization_id=organization_id,
+                block_label=block_name,
+                update=pending,
+                run_signature=run_signature,
+                workflow_run_id=block_workflow_run_id,
+                workflow_run_block_id=block_workflow_run_block_id,
+                input_fields=input_fields,
+            )
+            if ok:
+                blocks_created += 1
+            else:
+                blocks_failed += 1
 
-        append_block_code(block_code)
+        append_block_code(block_code, carried_forward=use_cached)
 
     # Handle task_v2 blocks
     for task_v2 in task_v2_blocks:
         task_v2_label = task_v2.get("label") or f"task_v2_{task_v2.get('workflow_run_block_id')}"
         child_blocks = task_v2_child_blocks.get(task_v2_label, [])
+        if any(
+            not _actions_support_cached_scripts(actions_by_task.get(child_block.get("task_id", ""), []))
+            for child_block in child_blocks
+        ):
+            LOG.warning(
+                "Skipping cached script generation for task v2 block with unsupported child actions",
+                block_label=task_v2_label,
+                script_id=script_id,
+            )
+            blocks_failed += 1
+            continue
 
         cached_source = cached_blocks.get(task_v2_label)
         use_cached = cached_source is not None and task_v2_label not in updated_block_labels
@@ -2698,6 +3812,16 @@ async def generate_workflow_script_python_code(
             block_workflow_run_id = cached_source.workflow_run_id
             block_workflow_run_block_id = cached_source.workflow_run_block_id
         else:
+            # Skip task_v2 blocks that haven't executed (no child workflow run).
+            # Same rationale as task_v1 guard — prevents phantom script_block entries. (SKY-8443)
+            if not child_blocks and not task_v2.get("block_workflow_run_id"):
+                LOG.debug(
+                    "Skipping task_v2 block with no child blocks — not yet executed",
+                    block_label=task_v2_label,
+                    script_id=script_id,
+                )
+                continue
+
             task_v2_fn_def = _build_task_v2_block_fn(task_v2, child_blocks)
             task_v2_block_body: list[cst.CSTNode] = [task_v2_fn_def]
 
@@ -2708,6 +3832,7 @@ async def generate_workflow_script_python_code(
                         actions_by_task.get(child_block.get("task_id", ""), []),
                         value_to_param=value_to_param,
                         use_semantic_selectors=use_semantic_selectors,
+                        credential_param_keys=credential_param_keys,
                     )
                     task_v2_block_body.append(cst.EmptyLine())
                     task_v2_block_body.append(cst.EmptyLine())
@@ -2720,120 +3845,220 @@ async def generate_workflow_script_python_code(
             run_signature = cst.Module(body=[task_v2_stmt]).code.strip()
 
         if script_id and script_revision_id and organization_id:
-            try:
-                await create_or_update_script_block(
+            ok = await create_or_update_script_block(
+                block_code=block_code,
+                script_revision_id=script_revision_id,
+                script_id=script_id,
+                organization_id=organization_id,
+                block_label=task_v2_label,
+                update=pending,
+                run_signature=run_signature,
+                workflow_run_id=block_workflow_run_id,
+                workflow_run_block_id=block_workflow_run_block_id,
+                input_fields=input_fields,
+            )
+            if ok:
+                blocks_created += 1
+            else:
+                blocks_failed += 1
+
+        append_block_code(block_code, carried_forward=use_cached)
+
+    # Handle for_loop and while_loop blocks
+    _SCRIPT_LOOP_BUILDERS: list[tuple[str, Callable[[str, dict[str, Any]], cst.For]]] = [
+        ("for_loop", _build_for_loop_statement),
+        ("while_loop", _build_while_loop_statement),
+    ]
+    for sl_type, build_sl_stmt in _SCRIPT_LOOP_BUILDERS:
+        sl_typed_blocks = [block for block in blocks if block["block_type"] == sl_type]
+        sl_prefix = "for_loop" if sl_type == "for_loop" else "while_loop"
+        for sl_block in sl_typed_blocks:
+            sl_label = sl_block.get("label") or f"{sl_prefix}_{sl_block.get('workflow_run_block_id')}"
+
+            cached_source = cached_blocks.get(sl_label)
+            use_cached = cached_source is not None and sl_label not in updated_block_labels
+
+            block_workflow_run_id = sl_block.get("workflow_run_id") or run_id
+            block_workflow_run_block_id = sl_block.get("workflow_run_block_id")
+
+            if use_cached:
+                assert cached_source is not None
+                block_code = cached_source.code
+                run_signature = cached_source.run_signature
+                block_workflow_run_id = cached_source.workflow_run_id
+                block_workflow_run_block_id = cached_source.workflow_run_block_id
+            else:
+                sl_stmt = build_sl_stmt(sl_label, sl_block)
+                temp_module = cst.Module(body=[sl_stmt])
+                block_code = temp_module.code
+                run_signature = block_code.strip()
+
+            if script_id and script_revision_id and organization_id:
+                ok = await create_or_update_script_block(
                     block_code=block_code,
                     script_revision_id=script_revision_id,
                     script_id=script_id,
                     organization_id=organization_id,
-                    block_label=task_v2_label,
-                    update=pending,
-                    run_signature=run_signature,
-                    workflow_run_id=block_workflow_run_id,
-                    workflow_run_block_id=block_workflow_run_block_id,
-                    input_fields=input_fields,
-                )
-            except Exception as e:
-                LOG.error("Failed to create task_v2 script block", error=str(e), exc_info=True)
-
-        append_block_code(block_code)
-
-    # Handle for_loop blocks
-    # ForLoop blocks need script_block entries with run_signature so they can be executed via cached scripts
-    for_loop_blocks = [block for block in blocks if block["block_type"] == "for_loop"]
-    for for_loop_block in for_loop_blocks:
-        for_loop_label = for_loop_block.get("label") or f"for_loop_{for_loop_block.get('workflow_run_block_id')}"
-
-        cached_source = cached_blocks.get(for_loop_label)
-        use_cached = cached_source is not None and for_loop_label not in updated_block_labels
-
-        block_workflow_run_id = for_loop_block.get("workflow_run_id") or run_id
-        block_workflow_run_block_id = for_loop_block.get("workflow_run_block_id")
-
-        if use_cached:
-            assert cached_source is not None
-            block_code = cached_source.code
-            run_signature = cached_source.run_signature
-            block_workflow_run_id = cached_source.workflow_run_id
-            block_workflow_run_block_id = cached_source.workflow_run_block_id
-        else:
-            # Build the for loop statement
-            for_loop_stmt = _build_for_loop_statement(for_loop_label, for_loop_block)
-            temp_module = cst.Module(body=[for_loop_stmt])
-            block_code = temp_module.code
-            run_signature = block_code.strip()
-
-        if script_id and script_revision_id and organization_id:
-            try:
-                await create_or_update_script_block(
-                    block_code=block_code,
-                    script_revision_id=script_revision_id,
-                    script_id=script_id,
-                    organization_id=organization_id,
-                    block_label=for_loop_label,
+                    block_label=sl_label,
                     update=pending,
                     run_signature=run_signature,
                     workflow_run_id=block_workflow_run_id,
                     workflow_run_block_id=block_workflow_run_block_id,
                     input_fields=None,
                 )
-            except Exception as e:
-                LOG.error("Failed to create for_loop script block", error=str(e), exc_info=True)
+                if ok:
+                    blocks_created += 1
+                else:
+                    blocks_failed += 1
 
-        # NOTE: Do NOT call append_block_code() for for_loop blocks.
-        # Unlike task blocks (which produce function definitions valid at module level),
-        # for_loop blocks produce bare `async for` statements that cause SyntaxError
-        # at module level ("async for outside async function"). The for-loop code is
-        # already correctly inlined inside run_workflow() via _build_block_statement().
+            # NOTE: Do NOT call append_block_code() for for_loop / while_loop blocks.
+            # Unlike task blocks (which produce function definitions valid at module level),
+            # loop blocks produce bare `async for` statements that cause SyntaxError
+            # at module level ("async for outside async function"). Loop code is
+            # already correctly inlined inside run_workflow() via _build_block_statement().
 
-        # Generate cached function bodies for for_loop inner blocks.
-        # Inner blocks (e.g. extraction inside a loop) are nested in loop_blocks and
-        # are NOT in the top-level blocks list, so they need separate processing here.
-        # This follows the same pattern as task_v2 child block handling (lines 2704-2714).
-        for loop_block in for_loop_block.get("loop_blocks", []):
-            if loop_block.get("block_type") not in SCRIPT_TASK_BLOCKS:
-                continue
-
-            inner_label = (
-                loop_block.get("label") or loop_block.get("title") or f"block_{loop_block.get('workflow_run_block_id')}"
+            # Generate cached function bodies for inner blocks nested in loop_blocks.
+            # Uses a BFS queue to recursively handle nested loops (SKY-8757).
+            loop_block_queue: deque[tuple[dict[str, Any], str]] = deque(
+                (lb, sl_label) for lb in sl_block.get("loop_blocks", [])
             )
+            while loop_block_queue:
+                loop_block, parent_fl_label = loop_block_queue.popleft()
+                loop_block_type = loop_block.get("block_type")
 
-            # Check if already cached (for progressive caching)
-            cached_inner = cached_blocks.get(inner_label)
-            use_inner_cached = cached_inner is not None and inner_label not in updated_block_labels
+                # block_type is a string here (from dict.get on model_dump output),
+                # not a BlockType enum — unlike transform_workflow_run.py which
+                # works with ORM objects. Both compare correctly to string literals.
+                #
+                # Nested for-loop: create script_block for the inner for-loop itself,
+                # then push its children onto the queue for processing.
+                # NOTE: Do NOT call append_block_code() for nested for_loop blocks
+                # (same as top-level for_loops) — they produce bare `async for`
+                # statements that cause SyntaxError at module level.
+                if loop_block_type in ("for_loop", "while_loop"):
+                    nested_prefix = "for_loop" if loop_block_type == "for_loop" else "while_loop"
+                    nested_label = (
+                        loop_block.get("label") or f"{nested_prefix}_{loop_block.get('workflow_run_block_id')}"
+                    )
+                    nested_build: Callable[[str, dict[str, Any]], cst.For] = (
+                        _build_for_loop_statement if loop_block_type == "for_loop" else _build_while_loop_statement
+                    )
 
-            if use_inner_cached:
-                assert cached_inner is not None
-                inner_block_code = cached_inner.code
-                inner_run_signature = cached_inner.run_signature
-                inner_wrbi = cached_inner.workflow_run_block_id
-                inner_wri = cached_inner.workflow_run_id
-            else:
-                inner_actions = actions_by_task.get(loop_block.get("task_id", ""), [])
-                if not inner_actions:
-                    continue  # No actions from agent run = can't generate cached function
+                    cached_nested = cached_blocks.get(nested_label)
+                    # Force rebuild when the nested label OR its immediate parent
+                    # loop is marked for regeneration (invalidation propagates
+                    # down at every nesting depth, not just from the top-level).
+                    use_nested_cached = (
+                        cached_nested is not None
+                        and nested_label not in updated_block_labels
+                        and parent_fl_label not in updated_block_labels
+                    )
 
-                inner_fn_def = _build_block_fn(
-                    loop_block,
-                    inner_actions,
-                    value_to_param=value_to_param,
-                    use_semantic_selectors=use_semantic_selectors,
+                    nested_wrbi = loop_block.get("workflow_run_block_id")
+                    nested_wri = loop_block.get("workflow_run_id") or run_id
+
+                    # use_nested_cached already guarantees cached_nested is not None;
+                    # the explicit check is retained only for mypy type narrowing.
+                    if (
+                        use_nested_cached
+                        and cached_nested is not None
+                        and cached_nested.code
+                        and cached_nested.run_signature
+                    ):
+                        nested_code = cached_nested.code
+                        nested_sig = cached_nested.run_signature
+                        nested_wrbi = cached_nested.workflow_run_block_id
+                        nested_wri = cached_nested.workflow_run_id
+                    else:
+                        # No usable cache entry (missing, incomplete, or needs update)
+                        # — rebuild from current run data. Mark this label as updated
+                        # so invalidation cascades to deeper descendants.
+                        updated_block_labels.add(nested_label)
+                        nested_stmt = nested_build(nested_label, loop_block)
+                        temp_mod = cst.Module(body=[nested_stmt])
+                        nested_code = temp_mod.code
+                        nested_sig = nested_code.strip()
+
+                    if script_id and script_revision_id and organization_id:
+                        ok = await create_or_update_script_block(
+                            block_code=nested_code,
+                            script_revision_id=script_revision_id,
+                            script_id=script_id,
+                            organization_id=organization_id,
+                            block_label=nested_label,
+                            update=pending,
+                            run_signature=nested_sig,
+                            workflow_run_id=nested_wri,
+                            workflow_run_block_id=nested_wrbi,
+                            input_fields=None,
+                        )
+                        if ok:
+                            blocks_created += 1
+                        else:
+                            blocks_failed += 1
+
+                    # Push nested loop's children with this loop as their parent
+                    loop_block_queue.extend((child, nested_label) for child in loop_block.get("loop_blocks", []))
+                    continue
+
+                if loop_block_type not in SCRIPT_TASK_BLOCKS:
+                    continue
+
+                inner_label = (
+                    loop_block.get("label")
+                    or loop_block.get("title")
+                    or f"block_{loop_block.get('workflow_run_block_id')}"
                 )
-                inner_block_code = cst.Module(body=[inner_fn_def]).code
+                inner_actions = actions_by_task.get(loop_block.get("task_id", ""), [])
+                if not _actions_support_cached_scripts(inner_actions):
+                    LOG.warning(
+                        "Skipping cached script generation for loop child block with unsupported actions",
+                        block_label=inner_label,
+                        script_id=script_id,
+                    )
+                    blocks_failed += 1
+                    continue
 
-                inner_stmt = _build_block_statement(loop_block, value_to_param=None)
-                inner_run_signature = cst.Module(body=[inner_stmt]).code.strip()
+                # Check if already cached (for progressive caching)
+                cached_inner = cached_blocks.get(inner_label)
+                use_inner_cached = cached_inner is not None and inner_label not in updated_block_labels
 
-                inner_wrbi = loop_block.get("workflow_run_block_id")
-                inner_wri = loop_block.get("workflow_run_id") or run_id
+                if use_inner_cached:
+                    assert cached_inner is not None
+                    inner_block_code = cached_inner.code
+                    inner_run_signature = cached_inner.run_signature
+                    inner_wrbi = cached_inner.workflow_run_block_id
+                    inner_wri = cached_inner.workflow_run_id
+                else:
+                    if not inner_actions:
+                        # No actions from agent run = can't generate cached function.
+                        # No script_block row is created; the block will be cached on
+                        # a future run when actions become available. This is intentional
+                        # — generating a stub would produce broken code.
+                        continue
 
-            # Create script_block entry for preservation across regenerations
-            if script_id and script_revision_id and organization_id:
-                try:
+                    inner_fn_def = _build_block_fn(
+                        loop_block,
+                        inner_actions,
+                        value_to_param=value_to_param,
+                        use_semantic_selectors=use_semantic_selectors,
+                        is_in_for_loop=True,
+                        credential_param_keys=credential_param_keys,
+                    )
+                    inner_block_code = cst.Module(body=[inner_fn_def]).code
+
+                    inner_stmt = _build_block_statement(loop_block, value_to_param=None)
+                    inner_run_signature = cst.Module(body=[inner_stmt]).code.strip()
+
+                    inner_wrbi = loop_block.get("workflow_run_block_id")
+                    inner_wri = loop_block.get("workflow_run_id") or run_id
+
+                # Create script_block entry for preservation across regenerations
+                if script_id and script_revision_id and organization_id:
                     inner_input_fields = _collect_block_input_fields(loop_block, actions_by_task)
                     if not inner_input_fields and cached_inner and cached_inner.input_fields:
                         inner_input_fields = cached_inner.input_fields
-                    await create_or_update_script_block(
+                    ok = await create_or_update_script_block(
                         block_code=inner_block_code,
                         script_revision_id=script_revision_id,
                         script_id=script_id,
@@ -2845,15 +4070,12 @@ async def generate_workflow_script_python_code(
                         workflow_run_block_id=inner_wrbi,
                         input_fields=inner_input_fields,
                     )
-                except Exception as e:
-                    LOG.error(
-                        "Failed to create for_loop inner block script block",
-                        error=str(e),
-                        block_label=inner_label,
-                        exc_info=True,
-                    )
+                    if ok:
+                        blocks_created += 1
+                    else:
+                        blocks_failed += 1
 
-            append_block_code(inner_block_code)
+                append_block_code(inner_block_code, carried_forward=use_inner_cached)
 
     # --- agent-required blocks (adaptive caching) -----------------------
     # Structural blocks (conditional, text_prompt, wait) can't be code-generated
@@ -2871,39 +4093,41 @@ async def generate_workflow_script_python_code(
             if cached_source and cached_source.run_signature and not cached_source.requires_agent:
                 # Reviewer upgraded this block to code — preserve it
                 if script_id and script_revision_id and organization_id:
-                    try:
-                        await create_or_update_script_block(
-                            block_code=cached_source.code,
-                            script_revision_id=script_revision_id,
-                            script_id=script_id,
-                            organization_id=organization_id,
-                            block_label=arb_label,
-                            update=pending,
-                            run_signature=cached_source.run_signature,
-                            workflow_run_id=cached_source.workflow_run_id,
-                            workflow_run_block_id=cached_source.workflow_run_block_id,
-                            requires_agent=False,
-                        )
-                    except Exception as e:
-                        LOG.error("Failed to preserve coded agent block", error=str(e), exc_info=True)
-                    append_block_code(cached_source.code)
+                    ok = await create_or_update_script_block(
+                        block_code=cached_source.code,
+                        script_revision_id=script_revision_id,
+                        script_id=script_id,
+                        organization_id=organization_id,
+                        block_label=arb_label,
+                        update=pending,
+                        run_signature=cached_source.run_signature,
+                        workflow_run_id=cached_source.workflow_run_id,
+                        workflow_run_block_id=cached_source.workflow_run_block_id,
+                        requires_agent=False,
+                    )
+                    if ok:
+                        blocks_created += 1
+                    else:
+                        blocks_failed += 1
+                    append_block_code(cached_source.code, carried_forward=True)
             else:
                 # Create a requires_agent entry (no code, no run_signature)
                 placeholder_code = f"# Block '{arb_label}' ({arb['block_type']}) — executed via agent"
                 if script_id and script_revision_id and organization_id:
-                    try:
-                        await create_or_update_script_block(
-                            block_code=placeholder_code,
-                            script_revision_id=script_revision_id,
-                            script_id=script_id,
-                            organization_id=organization_id,
-                            block_label=arb_label,
-                            update=pending,
-                            run_signature=None,
-                            requires_agent=True,
-                        )
-                    except Exception as e:
-                        LOG.error("Failed to create agent-required script block", error=str(e), exc_info=True)
+                    ok = await create_or_update_script_block(
+                        block_code=placeholder_code,
+                        script_revision_id=script_revision_id,
+                        script_id=script_id,
+                        organization_id=organization_id,
+                        block_label=arb_label,
+                        update=pending,
+                        run_signature=None,
+                        requires_agent=True,
+                    )
+                    if ok:
+                        blocks_created += 1
+                    else:
+                        blocks_failed += 1
 
     # --- preserve cached blocks from unexecuted branches ----------------
     # When a workflow has conditional blocks, not all branches execute in a single run.
@@ -2918,13 +4142,26 @@ async def generate_workflow_script_python_code(
     for task_v2 in task_v2_blocks:
         label = task_v2.get("label") or f"task_v2_{task_v2.get('workflow_run_block_id')}"
         processed_labels.add(label)
-    for flb in for_loop_blocks:
-        label = flb.get("label") or f"for_loop_{flb.get('workflow_run_block_id')}"
+    for slb in [b for b in blocks if b["block_type"] in ("for_loop", "while_loop")]:
+        slb_type = slb["block_type"]
+        label = slb.get("label") or (
+            f"for_loop_{slb.get('workflow_run_block_id')}"
+            if slb_type == "for_loop"
+            else f"while_loop_{slb.get('workflow_run_block_id')}"
+        )
         processed_labels.add(label)
-        # Also track inner block labels to prevent duplication in the
-        # "preserve unexecuted branch" section below
-        for lb in flb.get("loop_blocks", []):
-            inner_lbl = lb.get("label") or lb.get("title")
+        inner_queue: deque[dict[str, Any]] = deque(slb.get("loop_blocks", []))
+        while inner_queue:
+            lb = inner_queue.popleft()
+            lb_type = lb.get("block_type")
+            if lb_type == "for_loop":
+                inner_lbl = lb.get("label") or f"for_loop_{lb.get('workflow_run_block_id')}"
+                inner_queue.extend(lb.get("loop_blocks", []))
+            elif lb_type == "while_loop":
+                inner_lbl = lb.get("label") or f"while_loop_{lb.get('workflow_run_block_id')}"
+                inner_queue.extend(lb.get("loop_blocks", []))
+            else:
+                inner_lbl = lb.get("label") or lb.get("title") or f"block_{lb.get('workflow_run_block_id')}"
             if inner_lbl:
                 processed_labels.add(inner_lbl)
     if adaptive_caching:
@@ -2940,28 +4177,33 @@ async def generate_workflow_script_python_code(
             continue  # Skip entries without usable code/metadata
 
         if script_id and script_revision_id and organization_id:
-            try:
-                await create_or_update_script_block(
-                    block_code=cached_source.code,
-                    script_revision_id=script_revision_id,
-                    script_id=script_id,
-                    organization_id=organization_id,
-                    block_label=cached_label,
-                    update=pending,
-                    run_signature=cached_source.run_signature,
-                    workflow_run_id=cached_source.workflow_run_id,
-                    workflow_run_block_id=cached_source.workflow_run_block_id,
-                    input_fields=cached_source.input_fields,
-                )
-            except Exception as e:
-                LOG.error(
-                    "Failed to preserve cached script block from unexecuted branch",
-                    error=str(e),
-                    block_label=cached_label,
-                    exc_info=True,
-                )
+            ok = await create_or_update_script_block(
+                block_code=cached_source.code,
+                script_revision_id=script_revision_id,
+                script_id=script_id,
+                organization_id=organization_id,
+                block_label=cached_label,
+                update=pending,
+                run_signature=cached_source.run_signature,
+                workflow_run_id=cached_source.workflow_run_id,
+                workflow_run_block_id=cached_source.workflow_run_block_id,
+                input_fields=cached_source.input_fields,
+            )
+            if ok:
+                blocks_created += 1
+            else:
+                blocks_failed += 1
 
-        append_block_code(cached_source.code)
+        # SKY-9180: for_loop cached code is a bare `async for` statement, which is a
+        # SyntaxError at module level. The DB row stays (so the script_block cache
+        # entry is retained), but the code is only valid when inlined inside the
+        # async run_workflow body via _build_block_statement — which only happens
+        # for for_loops in the current run's `blocks`. Skip appending to main.py
+        # for for_loop cached code from unexecuted branches to avoid the error.
+        if _is_inline_only_loop_cached_code(cached_source.code):
+            continue
+
+        append_block_code(cached_source.code, carried_forward=True)
         preserved_count += 1
 
     if preserved_count > 0:
@@ -2970,8 +4212,11 @@ async def generate_workflow_script_python_code(
             preserved_count=preserved_count,
             preserved_labels=[
                 label
-                for label in cached_blocks
-                if label not in processed_labels and cached_blocks[label].code and cached_blocks[label].run_signature
+                for label, source in cached_blocks.items()
+                if label not in processed_labels
+                and source.code
+                and source.run_signature
+                and not _is_inline_only_loop_cached_code(source.code)
             ],
         )
 
@@ -3015,7 +4260,7 @@ async def generate_workflow_script_python_code(
             start_block_module = cst.Module(body=start_block_body)
             start_block_code = start_block_module.code
 
-            await create_or_update_script_block(
+            ok = await create_or_update_script_block(
                 block_code=start_block_code,
                 script_revision_id=script_revision_id,
                 script_id=script_id,
@@ -3023,9 +4268,13 @@ async def generate_workflow_script_python_code(
                 block_label=settings.WORKFLOW_START_BLOCK_LABEL,
                 update=pending,
             )
+            if ok:
+                blocks_created += 1
+            else:
+                blocks_failed += 1
         except Exception as e:
             LOG.error("Failed to create __start_block__", error=str(e), exc_info=True)
-            # Continue without script block creation if it fails
+            blocks_failed += 1
 
     # Build module body with the start block content and other blocks
     module_body = [
@@ -3034,7 +4283,87 @@ async def generate_workflow_script_python_code(
     ]
 
     module = cst.Module(body=module_body)
-    return module.code
+    source_code = module.code
+
+    # SKY-8965 Phase 2: validate `context.parameters[X]` references against the
+    # expanded valid-keys set (declared params ∪ upstream block schema keys ∪
+    # synthesized `GeneratedWorkflowParameters` fields). Phase 2 raises on
+    # violation, preventing phantom-parameter scripts from being cached.
+    # Phase 1 (now in prod) logged warnings; 13 violations in 7 days confirmed
+    # the bug is real and low-frequency (~0.05%), safe to enforce.
+    #
+    # SKY-13946: only the code this run generated is in scope. Blocks reused
+    # verbatim from the cache were validated when they were generated, and the
+    # schema this run synthesizes is derived from this run's actions — so a
+    # reference inside a carried-forward block can never enter the valid-keys
+    # set no matter how legitimate it is, and enforcing against it fails codegen
+    # on every replay with no path to recovery.
+    try:
+        guarded_source = "\n".join([cst.Module(body=start_block_body).code, *generated_block_code])
+        synthesized_keys = _collect_synthesized_field_keys(generated_schema)
+        guard_result = validate_context_parameter_refs(
+            code=guarded_source,
+            declared_param_keys=declared_keys,
+            upstream_schema_keys=upstream_keys,
+            synthesized_keys=synthesized_keys,
+        )
+        log_or_raise_guard_result(
+            guard_result,
+            raise_on_violation=True,
+            workflow_permanent_id=workflow.get("workflow_permanent_id"),
+            workflow_run_id=run_id,
+        )
+    except HallucinatedParameterError as hpe:
+        # Dedicated structured log so this is distinguishable from a codegen
+        # crash in Datadog. The broad except-Exception in the caller
+        # (workflow_script_service) would otherwise swallow the distinction
+        # (andrewneilson review feedback).
+        LOG.warning(
+            "parameter_reference_guard_rejected_script",
+            workflow_permanent_id=workflow.get("workflow_permanent_id"),
+            workflow_run_id=run_id,
+            undeclared_refs=sorted(r.key for r in hpe.result.undeclared_refs),
+            valid_keys=sorted(hpe.result.valid_keys),
+            sky_ticket="SKY-8965",
+        )
+        raise
+    except Exception:
+        LOG.warning("parameter_reference_guard_failed_to_run", exc_info=True)
+
+    _check_missing_selectors_and_warn(
+        source_code,
+        organization_id=organization_id,
+        workflow_permanent_id=workflow.get("workflow_permanent_id"),
+        workflow_run_id=run_id,
+    )
+
+    return CodeGenResult(source_code=source_code, blocks_created=blocks_created, blocks_failed=blocks_failed)
+
+
+def _check_missing_selectors_and_warn(
+    source_code: str,
+    *,
+    organization_id: str | None = None,
+    workflow_permanent_id: str | None,
+    workflow_run_id: str | None,
+) -> str | None:
+    # Returns the validator error string (or None) so tests can assert without
+    # capturing log output. Validator exceptions are swallowed so a parse crash
+    # never blocks codegen.
+    try:
+        selector_warning = validate_missing_selectors(source_code)
+    except Exception:
+        LOG.warning("script_generator_missing_selector_validator_failed_to_run", exc_info=True)
+        return None
+    if selector_warning:
+        LOG.warning(
+            "script_generator_emitted_selectorless_action",
+            organization_id=organization_id,
+            workflow_permanent_id=workflow_permanent_id,
+            workflow_run_id=workflow_run_id,
+            detail=selector_warning,
+        )
+    return selector_warning
 
 
 async def create_or_update_script_block(
@@ -3049,10 +4378,12 @@ async def create_or_update_script_block(
     workflow_run_block_id: str | None = None,
     input_fields: list[str] | None = None,
     requires_agent: bool | None = None,
-) -> None:
+) -> bool:
     """
     Create a script block in the database and save the block code to a script file.
     If update is True, the script block will be updated instead of created.
+
+    Returns True on success, False if an error occurred (logged but not raised).
 
     Args:
         block_code: The code to save
@@ -3068,15 +4399,17 @@ async def create_or_update_script_block(
         requires_agent: Whether this block must be executed via agent (None = don't change on update)
     """
     block_code_bytes = block_code if isinstance(block_code, bytes) else block_code.encode("utf-8")
+    content_hash = f"sha256:{hashlib.sha256(block_code_bytes).hexdigest()}"
+
     try:
-        # Step 3: Create script block in database
-        script_block = await app.DATABASE.get_script_block_by_label(
+        # Step 1: Get or create ScriptBlock record for this revision
+        script_block = await app.DATABASE.scripts.get_script_block_by_label(
             organization_id=organization_id,
             script_revision_id=script_revision_id,
             script_block_label=block_label,
         )
         if not script_block:
-            script_block = await app.DATABASE.create_script_block(
+            script_block = await app.DATABASE.scripts.create_script_block(
                 script_revision_id=script_revision_id,
                 script_id=script_id,
                 organization_id=organization_id,
@@ -3092,7 +4425,7 @@ async def create_or_update_script_block(
             for value in [run_signature, workflow_run_id, workflow_run_block_id, input_fields, requires_agent]
         ):
             # Update metadata when new values are provided
-            script_block = await app.DATABASE.update_script_block(
+            script_block = await app.DATABASE.scripts.update_script_block(
                 script_block_id=script_block.script_block_id,
                 organization_id=organization_id,
                 run_signature=run_signature,
@@ -3102,50 +4435,118 @@ async def create_or_update_script_block(
                 requires_agent=requires_agent,
             )
 
-        # Step 4: Create script file for the block
-        # Generate a unique filename for the block
+        # Step 2: Create or update ScriptFile with content deduplication
         file_name = f"{block_label}.skyvern"
         file_path = f"blocks/{file_name}"
 
-        # Create artifact and upload to S3
-        artifact_id = None
         if update and script_block.script_file_id:
-            script_file = await app.DATABASE.get_script_file_by_id(
+            # UPDATE path: block already has a ScriptFile in this revision
+            script_file = await app.DATABASE.scripts.get_script_file_by_id(
                 script_revision_id,
                 script_block.script_file_id,
                 organization_id,
             )
+            if script_file and script_file.content_hash == content_hash:
+                # Content unchanged — skip S3 upload entirely
+                LOG.info(
+                    "script_block_dedup_hit",
+                    script_id=script_id,
+                    block_label=block_label,
+                    content_hash=content_hash,
+                    dedup_type="update_same_revision",
+                )
+                return True
+
+            # Content changed — await S3 upload, then update hash only on success.
+            # Intentionally sequential (not fire-and-forget) so content_hash is never
+            # updated unless S3 write succeeds, preventing stale-artifact dedup hits.
             if script_file and script_file.artifact_id:
-                artifact = await app.DATABASE.get_artifact_by_id(script_file.artifact_id, organization_id)
+                artifact = await app.DATABASE.artifacts.get_artifact_by_id(script_file.artifact_id, organization_id)
                 if artifact:
-                    asyncio.create_task(app.STORAGE.store_artifact(artifact, block_code_bytes))
+                    await app.ARTIFACT_MANAGER.overwrite_artifact_data(artifact, block_code_bytes)
+                    await app.DATABASE.scripts.update_script_file(
+                        script_file_id=script_file.file_id,
+                        organization_id=organization_id,
+                        content_hash=content_hash,
+                    )
+                    LOG.info(
+                        "script_block_dedup_miss",
+                        script_id=script_id,
+                        block_label=block_label,
+                        content_hash=content_hash,
+                        dedup_type="update_content_changed",
+                    )
+                    return True
+                else:
+                    LOG.error(
+                        "Artifact not found, cannot update S3",
+                        artifact_id=script_file.artifact_id,
+                        script_file_id=script_file.file_id,
+                    )
+                    return False
             else:
                 LOG.error("Script file or artifact not found", script_file_id=script_block.script_file_id)
+                return False
         else:
-            artifact_id = await app.ARTIFACT_MANAGER.create_script_file_artifact(
-                organization_id=organization_id,
-                script_id=script_id,
-                script_version=1,  # Assuming version 1 for now
-                file_path=file_path,
-                data=block_code_bytes,
-            )
-
-            # Create script file record
-            script_file = await app.DATABASE.create_script_file(
-                script_revision_id=script_revision_id,
+            # CREATE path: check for existing ScriptFile with matching hash (cross-revision dedup)
+            existing_file = await app.DATABASE.scripts.get_script_file_by_content_hash(
                 script_id=script_id,
                 organization_id=organization_id,
-                file_path=file_path,
-                file_name=file_name,
-                file_type="file",
-                content_hash=f"sha256:{hashlib.sha256(block_code_bytes).hexdigest()}",
-                file_size=len(block_code_bytes),
-                mime_type="text/x-python",
-                artifact_id=artifact_id,
+                content_hash=content_hash,
             )
 
-            # update script block with script file id
-            await app.DATABASE.update_script_block(
+            if existing_file and existing_file.artifact_id:
+                # Content matches a previous version — reuse artifact, skip S3 upload
+                script_file = await app.DATABASE.scripts.create_script_file(
+                    script_revision_id=script_revision_id,
+                    script_id=script_id,
+                    organization_id=organization_id,
+                    file_path=file_path,
+                    file_name=file_name,
+                    file_type="file",
+                    content_hash=content_hash,
+                    file_size=len(block_code_bytes),
+                    mime_type="text/x-python",
+                    artifact_id=existing_file.artifact_id,
+                )
+                LOG.info(
+                    "script_block_dedup_hit",
+                    script_id=script_id,
+                    block_label=block_label,
+                    content_hash=content_hash,
+                    dedup_type="create_cross_revision",
+                )
+            else:
+                # No match — full S3 upload
+                artifact_id = await app.ARTIFACT_MANAGER.create_script_file_artifact(
+                    organization_id=organization_id,
+                    script_id=script_id,
+                    script_version=1,
+                    file_path=file_path,
+                    data=block_code_bytes,
+                )
+                script_file = await app.DATABASE.scripts.create_script_file(
+                    script_revision_id=script_revision_id,
+                    script_id=script_id,
+                    organization_id=organization_id,
+                    file_path=file_path,
+                    file_name=file_name,
+                    file_type="file",
+                    content_hash=content_hash,
+                    file_size=len(block_code_bytes),
+                    mime_type="text/x-python",
+                    artifact_id=artifact_id,
+                )
+                LOG.info(
+                    "script_block_dedup_miss",
+                    script_id=script_id,
+                    block_label=block_label,
+                    content_hash=content_hash,
+                    dedup_type="create_new_content",
+                )
+
+            # Link ScriptBlock to its ScriptFile
+            await app.DATABASE.scripts.update_script_block(
                 script_block_id=script_block.script_block_id,
                 organization_id=organization_id,
                 script_file_id=script_file.file_id,
@@ -3153,8 +4554,13 @@ async def create_or_update_script_block(
                 workflow_run_block_id=workflow_run_block_id,
             )
 
-    except Exception as e:
-        # Log error but don't fail the entire generation process
-        LOG.error("Failed to create script block", error=str(e), exc_info=True)
-        # For now, just log the error and continue
-        # In production, you might want to handle this differently
+        return True
+
+    except Exception:
+        LOG.exception(
+            "Failed to create or update script block — caller will track failure",
+            block_label=block_label,
+            script_id=script_id,
+            script_revision_id=script_revision_id,
+        )
+        return False

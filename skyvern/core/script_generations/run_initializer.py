@@ -5,11 +5,11 @@ import structlog
 from cachetools import TTLCache
 from pydantic import BaseModel
 
-from skyvern.core.script_generations.canonical_fields import CANONICAL_CATEGORIES
 from skyvern.core.script_generations.script_skyvern_page import ScriptSkyvernPage, script_run_context_manager
 from skyvern.core.script_generations.skyvern_page import RunContext, SkyvernPage
 from skyvern.forge import app
 from skyvern.forge.prompts import prompt_engine
+from skyvern.forge.sdk.api.llm.api_handler_factory import get_org_aware_secondary_llm_api_handler
 from skyvern.forge.sdk.core import skyvern_context
 from skyvern.forge.sdk.workflow.models.parameter import WorkflowParameterType
 
@@ -23,6 +23,9 @@ _extraction_cache: TTLCache[str, dict[str, str | None]] = TTLCache(maxsize=256, 
 async def _extract_canonical_values(parameters: dict[str, Any]) -> dict[str, str | None]:
     """Extract canonical field values from ALL parameters — no magic names.
 
+    Canonical categories are provided by cloud via AgentFunction. In OSS builds
+    this returns an empty dict (no categories registered).
+
     Strategy:
     1. Direct mapping: if a parameter key matches a canonical category's param
        name (e.g., "email" → email category), use the value directly. No LLM needed.
@@ -32,7 +35,7 @@ async def _extract_canonical_values(parameters: dict[str, Any]) -> dict[str, str
     Returns a dict keyed by canonical category name -> extracted value (or None).
     """
     result: dict[str, str | None] = {}
-    param_to_category = {c.param: c.name for c in CANONICAL_CATEGORIES if c.param}
+    param_to_category = {c.param: c.name for c in app.AGENT_FUNCTION.get_canonical_categories() if c.param}
     text_blobs: list[str] = []
 
     for key, value in parameters.items():
@@ -50,7 +53,7 @@ async def _extract_canonical_values(parameters: dict[str, Any]) -> dict[str, str
 
     # LLM extraction for remaining categories
     if text_blobs:
-        remaining_cats = [c for c in CANONICAL_CATEGORIES if c.name not in result]
+        remaining_cats = [c for c in app.AGENT_FUNCTION.get_canonical_categories() if c.name not in result]
         if remaining_cats:
             combined_text = "\n\n".join(text_blobs)
             llm_result = await _llm_extract_from_text(combined_text, remaining_cats)
@@ -97,7 +100,7 @@ async def _llm_extract_from_text(
     try:
         skyvern_ctx = skyvern_context.current()
         org_id = skyvern_ctx.organization_id if skyvern_ctx else None
-        result = await app.SECONDARY_LLM_API_HANDLER(
+        result = await get_org_aware_secondary_llm_api_handler(default=app.SECONDARY_LLM_API_HANDLER)(
             prompt=prompt_text,
             prompt_name="extract-applicant-parameters",
             organization_id=org_id,
@@ -119,6 +122,7 @@ async def setup(
     generated_parameter_cls: type[BaseModel] | None = None,
     browser_session_id: str | None = None,
     adaptive_caching: bool = False,
+    url: str | None = None,
 ) -> tuple[SkyvernPage, RunContext]:
     # transform any secrets/credential parameters. For example, if there's only one credential in the parameters: {"cred_12345": "cred_12345"},
     # it should be transformed to {"cred_12345": {"username": "secret_5fBoa_username", "password": "secret_5fBoa_password"}}
@@ -133,6 +137,9 @@ async def setup(
                 parameter = parameters_in_workflow_context[key]
                 if parameter.workflow_parameter_type == WorkflowParameterType.CREDENTIAL_ID:
                     parameters[key] = workflow_run_context.values[key]
+        # An absent at-will credential needs no backfill here: RunContext wraps parameters in
+        # SafeParameters, so generated code indexing context.parameters[key] already resolves a
+        # missing key to None without a KeyError.
         context.script_run_parameters.update(parameters)
 
     # Pre-extract structured values from all parameters (1 LLM call max, cached for entire run)
@@ -141,7 +148,7 @@ async def setup(
     else:
         extracted_params = {}
 
-    skyvern_page = await ScriptSkyvernPage.create(browser_session_id=browser_session_id)
+    skyvern_page = await ScriptSkyvernPage.create(browser_session_id=browser_session_id, url=url)
     run_context = RunContext(
         parameters=parameters,
         page=skyvern_page,

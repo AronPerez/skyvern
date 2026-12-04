@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -22,15 +22,20 @@ function CreateFolderDialog({ open, onOpenChange }: CreateFolderDialogProps) {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const createFolderMutation = useCreateFolderMutation();
+  const submitting = useRef(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim()) return;
-
-    await createFolderMutation.mutateAsync({
-      title: title.trim(),
-      description: description.trim() || null,
-    });
+    if (!title.trim() || submitting.current) return;
+    submitting.current = true;
+    try {
+      await createFolderMutation.mutateAsync({
+        title: title.trim(),
+        description: description.trim() || null,
+      });
+    } finally {
+      submitting.current = false;
+    }
 
     setTitle("");
     setDescription("");
@@ -51,7 +56,7 @@ function CreateFolderDialog({ open, onOpenChange }: CreateFolderDialogProps) {
         <DialogHeader>
           <DialogTitle>Create New Folder</DialogTitle>
           <DialogDescription>
-            Create a folder to organize your workflows.
+            Create a folder to organize your agents.
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit}>
@@ -62,7 +67,7 @@ function CreateFolderDialog({ open, onOpenChange }: CreateFolderDialogProps) {
                 id="folder-title"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g., Production Workflows"
+                placeholder="e.g., Production Agents"
                 autoFocus
               />
             </div>

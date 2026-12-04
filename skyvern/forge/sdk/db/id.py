@@ -3,6 +3,7 @@ import itertools
 import os
 import platform
 import random
+import re
 import time
 
 # 6/20/2022 12AM
@@ -41,9 +42,17 @@ CREDENTIAL_ONEPASSWORD_PARAMETER_PREFIX = "opp"
 CREDENTIAL_AZURE_VAULT_PARAMETER_PREFIX = "azcp"
 CREDENTIAL_PARAMETER_PREFIX = "cp"
 CREDENTIAL_PREFIX = "cred"
+CREDENTIAL_FOLDER_PREFIX = "cfld"
 DEBUG_SESSION_PREFIX = "ds"
 FOLDER_PREFIX = "fld"
 BROWSER_PROFILE_PREFIX = "bp"
+BROWSER_RECORDING_PREFIX = "br"
+GMAIL_SEND_DISPATCH_PREFIX = "gsd"
+GOOGLE_OAUTH_CREDENTIAL_PREFIX = "goac"
+MICROSOFT_OAUTH_CREDENTIAL_PREFIX = "moac"
+EMAIL_CONFIG_PREFIX = "emc"
+FORWARDING_ADDRESS_PREFIX = "fea"
+INBOUND_EMAIL_PREFIX = "ibe"
 ORGANIZATION_BITWARDEN_COLLECTION_PREFIX = "obc"
 TASK_V2_ID = "tsk_v2"
 THOUGHT_ID = "ot"
@@ -51,6 +60,7 @@ ORGANIZATION_AUTH_TOKEN_PREFIX = "oat"
 ORG_PREFIX = "o"
 OUTPUT_PARAMETER_PREFIX = "op"
 PERSISTENT_BROWSER_SESSION_ID = "pbs"
+PROXY_USAGE_PREFIX = "pxu"
 SCRIPT_FILE_PREFIX = "sf"
 SCRIPT_REVISION_PREFIX = "sr"
 SCRIPT_PREFIX = "s"
@@ -60,6 +70,8 @@ TASK_GENERATION_PREFIX = "tg"
 TASK_PREFIX = "tsk"
 TASK_RUN_PREFIX = "tr"
 TOTP_CODE_PREFIX = "totp"
+SMS_CONFIG_PREFIX = "smsc"
+PHONE_NUMBER_PREFIX = "pn"
 USER_PREFIX = "u"
 WORKFLOW_PARAMETER_PREFIX = "wp"
 WORKFLOW_PERMANENT_ID_PREFIX = "wpid"
@@ -69,14 +81,32 @@ WORKFLOW_RUN_PREFIX = "wr"
 WORKFLOW_SCRIPT_PREFIX = "ws"
 WORKFLOW_TEMPLATE_PREFIX = "wt"
 ORGANIZATION_BILLING_PREFIX = "ob"
-WORKFLOW_COPILOT_CHAT_PREFIX = "wcc"
-WORKFLOW_COPILOT_CHAT_MESSAGE_PREFIX = "wccm"
+EMBER_CHAT_PREFIX = "wcc"
+EMBER_CHAT_MESSAGE_PREFIX = "wccm"
+EMBER_COMPLETION_CRITERIA_SET_PREFIX = "wccs"
+WORKFLOW_RUN_CREDENTIAL_SELECTION_PREFIX = "wrcs"
 SCRIPT_FALLBACK_EPISODE_PREFIX = "sfe"
+HEAL_EPISODE_PREFIX = "he"
+HEAL_PROPOSAL_PREFIX = "hp"
+WORKFLOW_SCHEDULE_PREFIX = "wfs"
+WORKFLOW_RUN_GROUP_PREFIX = "wrg"
+TAG_EVENT_PREFIX = "tge"
+RUN_TAG_EVENT_PREFIX = "rtge"
+TAG_KEY_PREFIX = "tkey"
+TAG_VALUE_PREFIX = "tval"
+UPLOADED_FILE_PREFIX = "file"
+RUN_FEEDBACK_PREFIX = "fb"
+AGENT_FEEDBACK_PREFIX = "afb"
 
 
 def generate_workflow_id() -> str:
     int_id = generate_id()
     return f"{WORKFLOW_PREFIX}_{int_id}"
+
+
+def generate_browser_recording_id() -> str:
+    int_id = generate_id()
+    return f"{BROWSER_RECORDING_PREFIX}_{int_id}"
 
 
 def generate_workflow_permanent_id() -> str:
@@ -189,6 +219,31 @@ def generate_totp_code_id() -> str:
     return f"{TOTP_CODE_PREFIX}_{int_id}"
 
 
+def generate_email_config_id() -> str:
+    int_id = generate_id()
+    return f"{EMAIL_CONFIG_PREFIX}_{int_id}"
+
+
+def generate_forwarding_address_id() -> str:
+    int_id = generate_id()
+    return f"{FORWARDING_ADDRESS_PREFIX}_{int_id}"
+
+
+def generate_inbound_email_id() -> str:
+    int_id = generate_id()
+    return f"{INBOUND_EMAIL_PREFIX}_{int_id}"
+
+
+def generate_sms_config_id() -> str:
+    int_id = generate_id()
+    return f"{SMS_CONFIG_PREFIX}_{int_id}"
+
+
+def generate_phone_number_id() -> str:
+    int_id = generate_id()
+    return f"{PHONE_NUMBER_PREFIX}_{int_id}"
+
+
 def generate_action_id() -> str:
     int_id = generate_id()
     return f"{ACTION_PREFIX}_{int_id}"
@@ -207,6 +262,11 @@ def generate_thought_id() -> str:
 def generate_persistent_browser_session_id() -> str:
     int_id = generate_id()
     return f"{PERSISTENT_BROWSER_SESSION_ID}_{int_id}"
+
+
+def generate_proxy_usage_id() -> str:
+    int_id = generate_id()
+    return f"{PROXY_USAGE_PREFIX}_{int_id}"
 
 
 def generate_browser_profile_id() -> str:
@@ -239,6 +299,78 @@ def generate_folder_id() -> str:
     return f"{FOLDER_PREFIX}_{int_id}"
 
 
+def generate_credential_folder_id() -> str:
+    int_id = generate_id()
+    return f"{CREDENTIAL_FOLDER_PREFIX}_{int_id}"
+
+
+def generate_tag_event_id() -> str:
+    int_id = generate_id()
+    return f"{TAG_EVENT_PREFIX}_{int_id}"
+
+
+def generate_run_tag_event_id() -> str:
+    int_id = generate_id()
+    return f"{RUN_TAG_EVENT_PREFIX}_{int_id}"
+
+
+def generate_tag_key_id() -> str:
+    int_id = generate_id()
+    return f"{TAG_KEY_PREFIX}_{int_id}"
+
+
+def generate_tag_value_id() -> str:
+    int_id = generate_id()
+    return f"{TAG_VALUE_PREFIX}_{int_id}"
+
+
+def generate_uploaded_file_id() -> str:
+    int_id = generate_id()
+    return f"{UPLOADED_FILE_PREFIX}_{int_id}"
+
+
+# Ids are generated from a 64-bit int, so a real one never exceeds 20 digits.
+_UPLOADED_FILE_ID_PATTERN = re.compile(rf"^{UPLOADED_FILE_PREFIX}_[0-9]{{1,20}}$")
+
+
+def is_uploaded_file_id(value: str) -> bool:
+    """Whether a value names a file uploaded through ``POST /v1/upload_file``.
+
+    Distinguishable from a URL by construction: an id carries no scheme, and ``file_`` is not
+    a parsable URL scheme, so this can never shadow a ``file://`` path.
+    """
+    return bool(_UPLOADED_FILE_ID_PATTERN.match(value.strip()))
+
+
+def generate_run_feedback_id() -> str:
+    int_id = generate_id()
+    return f"{RUN_FEEDBACK_PREFIX}_{int_id}"
+
+
+def generate_agent_feedback_id() -> str:
+    int_id = generate_id()
+    return f"{AGENT_FEEDBACK_PREFIX}_{int_id}"
+
+
+def generate_gmail_send_dispatch_id() -> str:
+    int_id = generate_id()
+    return f"{GMAIL_SEND_DISPATCH_PREFIX}_{int_id}"
+
+
+def generate_outlook_send_dispatch_id() -> str:
+    return f"osd_{generate_id()}"
+
+
+def generate_google_oauth_credential_id() -> str:
+    int_id = generate_id()
+    return f"{GOOGLE_OAUTH_CREDENTIAL_PREFIX}_{int_id}"
+
+
+def generate_microsoft_oauth_credential_id() -> str:
+    int_id = generate_id()
+    return f"{MICROSOFT_OAUTH_CREDENTIAL_PREFIX}_{int_id}"
+
+
 def generate_organization_bitwarden_collection_id() -> str:
     int_id = generate_id()
     return f"{ORGANIZATION_BITWARDEN_COLLECTION_PREFIX}_{int_id}"
@@ -269,19 +401,49 @@ def generate_billing_id() -> str:
     return f"{ORGANIZATION_BILLING_PREFIX}_{int_id}"
 
 
-def generate_workflow_copilot_chat_id() -> str:
+def generate_ember_chat_id() -> str:
     int_id = generate_id()
-    return f"{WORKFLOW_COPILOT_CHAT_PREFIX}_{int_id}"
+    return f"{EMBER_CHAT_PREFIX}_{int_id}"
 
 
-def generate_workflow_copilot_chat_message_id() -> str:
+def generate_ember_chat_message_id() -> str:
     int_id = generate_id()
-    return f"{WORKFLOW_COPILOT_CHAT_MESSAGE_PREFIX}_{int_id}"
+    return f"{EMBER_CHAT_MESSAGE_PREFIX}_{int_id}"
+
+
+def generate_ember_completion_criteria_set_id() -> str:
+    int_id = generate_id()
+    return f"{EMBER_COMPLETION_CRITERIA_SET_PREFIX}_{int_id}"
+
+
+def generate_workflow_run_credential_selection_id() -> str:
+    int_id = generate_id()
+    return f"{WORKFLOW_RUN_CREDENTIAL_SELECTION_PREFIX}_{int_id}"
 
 
 def generate_script_fallback_episode_id() -> str:
     int_id = generate_id()
     return f"{SCRIPT_FALLBACK_EPISODE_PREFIX}_{int_id}"
+
+
+def generate_heal_episode_id() -> str:
+    int_id = generate_id()
+    return f"{HEAL_EPISODE_PREFIX}_{int_id}"
+
+
+def generate_heal_proposal_id() -> str:
+    int_id = generate_id()
+    return f"{HEAL_PROPOSAL_PREFIX}_{int_id}"
+
+
+def generate_workflow_schedule_id() -> str:
+    int_id = generate_id()
+    return f"{WORKFLOW_SCHEDULE_PREFIX}_{int_id}"
+
+
+def generate_workflow_run_group_id() -> str:
+    int_id = generate_id()
+    return f"{WORKFLOW_RUN_GROUP_PREFIX}_{int_id}"
 
 
 ############# Helper functions below ##############
@@ -344,4 +506,4 @@ def _get_worker_hash() -> int:
 
 def _generate_worker_hash() -> int:
     worker_identity = f"{platform.node()}:{os.getpid()}"
-    return int(hashlib.md5(worker_identity.encode()).hexdigest()[-15:], 16)
+    return int(hashlib.md5(worker_identity.encode(), usedforsecurity=False).hexdigest()[-15:], 16)

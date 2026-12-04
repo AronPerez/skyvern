@@ -1,5 +1,7 @@
 import { getClient } from "@/api/AxiosClient";
 import { Action, ActionTypes } from "@/api/types";
+import { BlockMarkdown } from "@/components/AgentMarkdown";
+import { StatusPill } from "@/components/ui/status-pill";
 import {
   Tooltip,
   TooltipContent,
@@ -45,6 +47,18 @@ function ScrollableActionList({
     Array.from({ length: data.length + 1 }),
   );
 
+  function prefetchStepArtifacts(stepId: string) {
+    queryClient.prefetchQuery({
+      queryKey: ["step", stepId, "artifacts"],
+      queryFn: async () => {
+        const client = await getClient(credentialGetter);
+        return client
+          .get(`/step/${stepId}/artifacts`)
+          .then((response) => response.data);
+      },
+    });
+  }
+
   function getReverseActions() {
     const elements: ReactNode[] = [];
     for (let i = data.length - 1; i >= 0; i--) {
@@ -68,17 +82,7 @@ function ScrollableActionList({
             },
           )}
           onClick={() => onActiveIndexChange(i)}
-          onMouseEnter={() => {
-            queryClient.prefetchQuery({
-              queryKey: ["step", action.stepId, "artifacts"],
-              queryFn: async () => {
-                const client = await getClient(credentialGetter);
-                return client
-                  .get(`/step/${action.stepId}/artifacts`)
-                  .then((response) => response.data);
-              },
-            });
-          }}
+          onMouseEnter={() => prefetchStepArtifacts(action.stepId)}
         >
           <div className="flex-1 space-y-2 p-4 pl-5">
             <div className="flex justify-between">
@@ -91,9 +95,11 @@ function ScrollableActionList({
                   <TooltipProvider>
                     <Tooltip delayDuration={300}>
                       <TooltipTrigger asChild>
-                        <div className="flex gap-1 rounded-sm bg-slate-elevation5 px-2 py-1">
-                          <LightningBoltIcon className="h-4 w-4 text-[gold]" />
-                        </div>
+                        <StatusPill
+                          icon={
+                            <LightningBoltIcon className="h-4 w-4 text-[gold]" />
+                          }
+                        />
                       </TooltipTrigger>
                       <TooltipContent className="max-w-[250px]">
                         Code Execution
@@ -102,21 +108,37 @@ function ScrollableActionList({
                   </TooltipProvider>
                 )}
                 {action.success ? (
-                  <div className="flex gap-1 rounded-sm bg-slate-elevation5 px-2 py-1">
-                    <CheckCircledIcon className="h-4 w-4 text-success" />
-                  </div>
+                  <StatusPill
+                    icon={<CheckCircledIcon className="h-4 w-4 text-success" />}
+                  />
                 ) : (
-                  <div className="flex gap-1 rounded-sm bg-slate-elevation5 px-2 py-1">
-                    <CrossCircledIcon className="h-4 w-4 text-destructive" />
-                  </div>
+                  <StatusPill
+                    icon={
+                      <CrossCircledIcon className="h-4 w-4 text-destructive" />
+                    }
+                  />
                 )}
               </div>
             </div>
-            <div className="text-xs text-slate-400">{action.reasoning}</div>
+            {action.summary?.body && (
+              <div className="break-words text-xs text-slate-400">
+                {action.summary.body.isProse ? (
+                  <BlockMarkdown text={action.summary.body.text} />
+                ) : (
+                  action.summary.body.text
+                )}
+              </div>
+            )}
+            {action.summary?.outcome && (
+              <div className="break-words text-xs text-slate-400">
+                <span className="text-slate-500">Result: </span>
+                {action.summary.outcome}
+              </div>
+            )}
             {action.type === ActionTypes.InputText && (
               <>
                 <Separator />
-                <div className="text-xs text-slate-400">
+                <div className="max-h-24 overflow-y-auto break-words text-xs text-slate-400">
                   Input: {action.input}
                 </div>
               </>
@@ -130,11 +152,11 @@ function ScrollableActionList({
 
   return (
     <div className="h-[40rem] w-1/3 rounded border bg-slate-elevation1">
-      <div className="grid grid-cols-2 gap-2 p-4">
-        <div className="flex h-8 items-center justify-center rounded-sm bg-slate-700 px-3 text-xs text-gray-50">
+      <div className="flex items-center gap-2 p-4">
+        <div className="flex h-8 flex-1 items-center justify-center rounded-sm bg-slate-700 px-3 text-xs text-gray-50">
           Actions: {taskDetails.actions}
         </div>
-        <div className="flex h-8 items-center justify-center rounded-sm bg-slate-700 px-3 text-xs text-gray-50">
+        <div className="flex h-8 flex-1 items-center justify-center rounded-sm bg-slate-700 px-3 text-xs text-gray-50">
           Steps: {taskDetails.steps}
         </div>
       </div>
@@ -158,7 +180,7 @@ function ScrollableActionList({
               >
                 <div className="flex items-center gap-2">
                   <DotFilledIcon className="h-6 w-6 text-destructive" />
-                  Live
+                  <span>Live</span>
                 </div>
               </div>
             )}

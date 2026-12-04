@@ -8,9 +8,7 @@ RUN_TASK_CODE_SAMPLE_TS = """import { SkyvernClient } from "@skyvern/client";
 
 const skyvern = new SkyvernClient({ apiKey: "YOUR_API_KEY" });
 await skyvern.runTask({
-    body: {
-        prompt: "Find the top 3 posts on Hacker News."
-    }
+    prompt: "Find the top 3 posts on Hacker News."
 })
 """
 RUN_WORKFLOW_CODE_SAMPLE_PYTHON = """from skyvern import Skyvern
@@ -22,10 +20,8 @@ RUN_WORKFLOW_CODE_SAMPLE_TS = """import { SkyvernClient } from "@skyvern/client"
 
 const skyvern = new SkyvernClient({ apiKey: "YOUR_API_KEY" });
 await skyvern.runWorkflow({
-    body: {
-        workflow_id: "wpid_123",
-        parameters: { parameter1: "value1", parameter2: "value2" }
-    }
+    agent_id: "wpid_123",
+    parameters: { parameter1: "value1", parameter2: "value2" }
 });
 """
 GET_RUN_CODE_SAMPLE_PYTHON = """from skyvern import Skyvern
@@ -49,6 +45,16 @@ CANCEL_RUN_CODE_SAMPLE_TS = """import { SkyvernClient } from "@skyvern/client";
 
 const skyvern = new SkyvernClient({ apiKey: "YOUR_API_KEY" });
 await skyvern.cancelRun("tsk_v2_123");
+"""
+BULK_CANCEL_RUNS_CODE_SAMPLE_PYTHON = """from skyvern import Skyvern
+
+skyvern = Skyvern(api_key="YOUR_API_KEY")
+await skyvern.bulk_cancel_runs(run_ids=["tsk_v2_123", "wr_456"])
+"""
+BULK_CANCEL_RUNS_CODE_SAMPLE_TS = """import { SkyvernClient } from "@skyvern/client";
+
+const skyvern = new SkyvernClient({ apiKey: "YOUR_API_KEY" });
+await skyvern.bulkCancelRuns({ run_ids: ["tsk_v2_123", "wr_456"] });
 """
 RETRY_RUN_WEBHOOK_CODE_SAMPLE_PYTHON = """from skyvern import Skyvern
 
@@ -223,7 +229,6 @@ workflow_definition:
       block_type: navigation
       url: "{{website_url}}"
       title: Fill_Out_Contact_Form
-      engine: skyvern-1.0
       navigation_goal: >-
         Find the contact form. Fill out the contact us form and submit it. Your
         goal is complete when the page says your message has been sent. In the
@@ -311,7 +316,6 @@ workflow_definition = {
                 "block_type": "navigation",
                 "url": "{{website_url}}",
                 "title": "Fill_Out_Contact_Form",
-                "engine": "skyvern-1.0",
                 "navigation_goal": "Find the contact form. Fill out the contact us form and submit it. Your goal is complete when the page says your message has been sent. In the case you can't find a contact us form, terminate.\n\nFill out required fields as best you can using the following information:\n{{name}}\n{{email}}\n{{additional_information}}",
                 "error_code_mapping": None,
                 "max_retries": 0,
@@ -395,7 +399,6 @@ const workflowDefinition = {
                 block_type: "navigation",
                 url: "{{website_url}}",
                 title: "Fill_Out_Contact_Form",
-                engine: "skyvern-1.0",
                 navigation_goal: "Find the contact form. Fill out the contact us form and submit it. Your goal is complete when the page says your message has been sent. In the case you can't find a contact us form, terminate.\\n\\nFill out required fields as best you can using the following information:\\n{{name}}\\n{{email}}\\n{{additional_information}}",
                 error_code_mapping: null,
                 max_retries: 0,
@@ -473,7 +476,6 @@ workflow_definition:
       block_type: navigation
       url: "{{website_url}}"
       title: Fill_Out_Contact_Form
-      engine: skyvern-1.0
       navigation_goal: >-
         Find the contact form. Fill out the contact us form and submit it. Your
         goal is complete when the page says your message has been sent. In the
@@ -560,7 +562,6 @@ updated_workflow_definition = {
                 "block_type": "navigation",
                 "url": "{{website_url}}",
                 "title": "Fill_Out_Contact_Form",
-                "engine": "skyvern-1.0",
                 "navigation_goal": "Find the contact form. Fill out the contact us form and submit it. Your goal is complete when the page says your message has been sent. In the case you can't find a contact us form, terminate.\n\nFill out required fields as best you can using the following information:\n{{name}}\n{{email}}\n{{additional_information}}",
                 "error_code_mapping": None,
                 "max_retries": 0,
@@ -643,7 +644,6 @@ const updatedWorkflowDefinition = {
                 block_type: "navigation",
                 url: "{{website_url}}",
                 title: "Fill_Out_Contact_Form",
-                engine: "skyvern-1.0",
                 navigation_goal: "Find the contact form. Fill out the contact us form and submit it. Your goal is complete when the page says your message has been sent. In the case you can't find a contact us form, terminate.\\n\\nFill out required fields as best you can using the following information:\\n{{name}}\\n{{email}}\\n{{additional_information}}",
                 error_code_mapping: null,
                 max_retries: 0,
@@ -749,6 +749,15 @@ await skyvern.create_credential(
         "card_exp_year": "2028",
         "card_brand": "visa",
         "card_holder_name": "John Doe",
+        "billing_address": {
+            "line1": "123 Main St",
+            "city": "San Francisco",
+            "state_code": "CA",
+            "postal_code": "94105",
+            "country_code": "US",
+        },
+        "billing_email": "billing@example.com",
+        "metadata": {"checkout_profile": "default"},
     },
 )
 """
@@ -764,9 +773,39 @@ await skyvern.createCredential({
         card_exp_month: "12",
         card_exp_year: "2028",
         card_brand: "visa",
-        card_holder_name: "John Doe"
+        card_holder_name: "John Doe",
+        billing_address: {
+            line1: "123 Main St",
+            city: "San Francisco",
+            state_code: "CA",
+            postal_code: "94105",
+            country_code: "US",
+        },
+        billing_email: "billing@example.com",
+        metadata: { checkout_profile: "default" }
     }
 });
+"""
+UPDATE_CREDENTIAL_CODE_SAMPLE_PYTHON = """from skyvern import Skyvern
+
+skyvern = Skyvern(api_key="YOUR_API_KEY")
+updated = await skyvern.update_credential(
+    credential_id="cred_123",
+    name="My Credential",
+    credential_type="password",
+    credential={"username": "user@example.com", "password": "newpassword123"},
+)
+print(updated)
+"""
+UPDATE_CREDENTIAL_CODE_SAMPLE_TS = """import { SkyvernClient } from "@skyvern/client";
+
+const skyvern = new SkyvernClient({ apiKey: "YOUR_API_KEY" });
+const updated = await skyvern.updateCredential("cred_123", {
+    name: "My Credential",
+    credential_type: "password",
+    credential: { username: "user@example.com", password: "newpassword123" }
+});
+console.log(updated);
 """
 DELETE_CREDENTIAL_CODE_SAMPLE_PYTHON = """from skyvern import Skyvern
 
@@ -829,6 +868,18 @@ CLOSE_BROWSER_SESSION_CODE_SAMPLE_TS = """import { SkyvernClient } from "@skyver
 const skyvern = new SkyvernClient({ apiKey: "YOUR_API_KEY" });
 await skyvern.closeBrowserSession("pbs_123");
 """
+EXTEND_BROWSER_SESSION_CODE_SAMPLE_PYTHON = """from skyvern import Skyvern
+
+skyvern = Skyvern(api_key="YOUR_API_KEY")
+browser_session = await skyvern.extend_browser_session(browser_session_id="pbs_123", additional_minutes=30)
+print(browser_session.timeout)  # the session's new total budget in minutes
+"""
+# No TypeScript sample until the Fern regen ships extendBrowserSession in @skyvern/client.
+EXTEND_BROWSER_SESSION_CODE_SAMPLE_CURL = """curl -X POST https://api.skyvern.com/v1/browser_sessions/pbs_123/extend \\
+  -H "x-api-key: YOUR_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"additional_minutes": 30}'
+"""
 GET_BROWSER_SESSION_CODE_SAMPLE_PYTHON = """from skyvern import Skyvern
 
 skyvern = Skyvern(api_key="YOUR_API_KEY")
@@ -858,6 +909,12 @@ console.log(browserSessions);
 CREATE_BROWSER_PROFILE_CODE_SAMPLE_PYTHON = """from skyvern import Skyvern
 
 skyvern = Skyvern(api_key="YOUR_API_KEY")
+# Create a blank browser profile for future runs
+blank_profile = await skyvern.browser_profiles.create_browser_profile(
+    name="Fresh Profile",
+)
+print(blank_profile)
+
 # Create a browser profile from a persistent browser session
 browser_profile = await skyvern.browser_profiles.create_browser_profile(
     name="My Profile",
@@ -865,7 +922,7 @@ browser_profile = await skyvern.browser_profiles.create_browser_profile(
 )
 print(browser_profile)
 
-# Or create from a workflow run with persist_browser_session=True
+# Or create from any workflow run that saved a browser (has a persisted archive)
 browser_profile = await skyvern.browser_profiles.create_browser_profile(
     name="My Profile",
     workflow_run_id="wr_123",
@@ -875,6 +932,12 @@ print(browser_profile)
 CREATE_BROWSER_PROFILE_CODE_SAMPLE_TS = """import { SkyvernClient } from "@skyvern/client";
 
 const skyvern = new SkyvernClient({ apiKey: "YOUR_API_KEY" });
+// Create a blank browser profile for future runs
+const blankProfile = await skyvern.browserProfiles.createBrowserProfile({
+    name: "Fresh Profile",
+});
+console.log(blankProfile);
+
 // Create a browser profile from a persistent browser session
 const browserProfile = await skyvern.browserProfiles.createBrowserProfile({
     name: "My Profile",
@@ -882,7 +945,7 @@ const browserProfile = await skyvern.browserProfiles.createBrowserProfile({
 });
 console.log(browserProfile);
 
-// Or create from a workflow run with persist_browser_session=True
+// Or create from any workflow run that saved a browser (has a persisted archive)
 const browserProfile2 = await skyvern.browserProfiles.createBrowserProfile({
     name: "My Profile",
     workflow_run_id: "wr_123",
@@ -922,4 +985,23 @@ DELETE_BROWSER_PROFILE_CODE_SAMPLE_TS = """import { SkyvernClient } from "@skyve
 
 const skyvern = new SkyvernClient({ apiKey: "YOUR_API_KEY" });
 await skyvern.browserProfiles.deleteBrowserProfile("bp_123");
+"""
+UPDATE_BROWSER_PROFILE_CODE_SAMPLE_PYTHON = """from skyvern import Skyvern
+
+skyvern = Skyvern(api_key="YOUR_API_KEY")
+browser_profile = await skyvern.browser_profiles.update_browser_profile(
+    "bp_123",
+    name="Renamed Profile",
+    description="Updated description",
+)
+print(browser_profile)
+"""
+UPDATE_BROWSER_PROFILE_CODE_SAMPLE_TS = """import { SkyvernClient } from "@skyvern/client";
+
+const skyvern = new SkyvernClient({ apiKey: "YOUR_API_KEY" });
+const browserProfile = await skyvern.browserProfiles.updateBrowserProfile("bp_123", {
+    name: "Renamed Profile",
+    description: "Updated description",
+});
+console.log(browserProfile);
 """

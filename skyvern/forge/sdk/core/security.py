@@ -1,13 +1,43 @@
 import hashlib
 import hmac
 import json
+import time
+import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 from typing import Any, Union
 
-from jose import jwt
+import jwt
+from jwt.exceptions import InvalidKeyError, PyJWTError
 
 from skyvern.config import settings
+
+API_KEY_LIFETIME = timedelta(days=365 * 2)
+_API_KEY_LOOKUP_DIGEST_CONTEXT = b"skyvern-api-key-lookup-v1\0"
+
+
+class ApiKeyGeneration(StrEnum):
+    legacy = "legacy"
+    v2 = "v2"
+
+
+def api_key_generation(payload: Mapping[str, object]) -> ApiKeyGeneration:
+    return ApiKeyGeneration.v2 if isinstance(payload.get("jti"), str) and payload["jti"] else ApiKeyGeneration.legacy
+
+
+def api_key_generation_from_token(token: str) -> ApiKeyGeneration | None:
+    try:
+        payload = jwt.decode(
+            token,
+            settings.SECRET_KEY,
+            algorithms=[settings.SIGNATURE_ALGORITHM],
+            options={"verify_exp": False},
+        )
+    except PyJWTError:
+        return None
+    return api_key_generation(payload)
 
 
 def _normalize_numbers(x: Any) -> Any:
@@ -24,23 +54,69 @@ def _normalize_json_dumps(payload: dict) -> str:
     return json.dumps(_normalize_numbers(payload), separators=(",", ":"), ensure_ascii=False)
 
 
+def assert_signing_key_usable() -> None:
+    # PyJWT >= 2.14 refuses HMAC keys shaped like PEM, SSH or JWK material. Fail at boot
+    # rather than rejecting every API key at request time.
+    try:
+        jwt.encode({"sub": "startup-check"}, settings.SECRET_KEY, algorithm=settings.SIGNATURE_ALGORITHM)
+    except InvalidKeyError as e:
+        raise RuntimeError("SECRET_KEY looks like asymmetric key material; use a plain random string") from e
+
+
 def create_access_token(
     subject: Union[str, Any],
     expires_delta: timedelta | None = None,
+    token_type: str | None = None,
 ) -> str:
-    if expires_delta:
+    if expires_delta is not None:
         expire = datetime.utcnow() + expires_delta
     else:
         expire = datetime.utcnow() + timedelta(
             minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES,
         )
-    to_encode = {"exp": expire, "sub": str(subject)}
+    # jti keeps two keys minted for the same subject in the same second distinct.
+    to_encode = {"exp": expire, "sub": str(subject), "jti": uuid.uuid4().hex}
+    if token_type is not None:
+        to_encode["token_type"] = token_type
     encoded_jwt = jwt.encode(
         to_encode,
         settings.SECRET_KEY,
         algorithm=settings.SIGNATURE_ALGORITHM,
     )
     return encoded_jwt
+
+
+def api_key_lookup_digest(api_key: str) -> str:
+    return hmac.new(
+        settings.SECRET_KEY.encode(),
+        _API_KEY_LOOKUP_DIGEST_CONTEXT + api_key.encode(),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def api_key_lifecycle(api_key: str) -> tuple[datetime, str] | None:
+    """Return persisted lifecycle fields for a signed v2 API key."""
+    try:
+        payload = jwt.decode(
+            api_key,
+            settings.SECRET_KEY,
+            algorithms=[settings.SIGNATURE_ALGORITHM],
+            options={"verify_exp": False},
+        )
+    except PyJWTError:
+        return None
+    expires_at = payload.get("exp")
+    if (
+        api_key_generation(payload) is not ApiKeyGeneration.v2
+        or isinstance(expires_at, bool)
+        or not isinstance(expires_at, (int, float))
+    ):
+        return None
+    try:
+        stored_expiry = datetime.fromtimestamp(expires_at, UTC).replace(tzinfo=None)
+    except (OverflowError, OSError, ValueError):
+        return None
+    return stored_expiry, api_key_lookup_digest(api_key)
 
 
 def generate_skyvern_signature(
@@ -59,29 +135,19 @@ def generate_skyvern_signature(
     return hash_obj.hexdigest()
 
 
-MAX_WEBHOOK_PAYLOAD_LOG_SIZE = 8000  # ~8KB – keeps Datadog log entries manageable
-
-
 @dataclass
 class WebhookSignature:
     timestamp: str
     signature: str
     signed_payload: str
     headers: dict[str, str]
-    # Truncated version of signed_payload safe for logging
-    payload_for_log: str
 
 
 def generate_skyvern_webhook_signature(payload: dict, api_key: str) -> WebhookSignature:
     payload_str = _normalize_json_dumps(payload)
     signature = generate_skyvern_signature(payload=payload_str, api_key=api_key)
-    timestamp = str(int(datetime.utcnow().timestamp()))
-    if len(payload_str) > MAX_WEBHOOK_PAYLOAD_LOG_SIZE:
-        payload_for_log = (
-            payload_str[:MAX_WEBHOOK_PAYLOAD_LOG_SIZE] + f"... (truncated, original size: {len(payload_str)})"
-        )
-    else:
-        payload_for_log = payload_str
+    # Not datetime.utcnow().timestamp(): .timestamp() reads a naive datetime as local time, hours off outside UTC.
+    timestamp = str(int(time.time()))
     return WebhookSignature(
         timestamp=timestamp,
         signature=signature,
@@ -91,5 +157,4 @@ def generate_skyvern_webhook_signature(payload: dict, api_key: str) -> WebhookSi
             "x-skyvern-signature": signature,
             "Content-Type": "application/json",
         },
-        payload_for_log=payload_for_log,
     )

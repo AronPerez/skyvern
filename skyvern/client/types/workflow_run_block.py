@@ -8,6 +8,7 @@ from ..core.pydantic_utilities import IS_PYDANTIC_V2, UniversalBaseModel
 from .action import Action
 from .block_type import BlockType
 from .run_engine import RunEngine
+from .script_run_response import ScriptRunResponse
 from .workflow_run_block_data_schema import WorkflowRunBlockDataSchema
 from .workflow_run_block_navigation_payload import WorkflowRunBlockNavigationPayload
 from .workflow_run_block_output import WorkflowRunBlockOutput
@@ -26,6 +27,7 @@ class WorkflowRunBlock(UniversalBaseModel):
     output: typing.Optional[WorkflowRunBlockOutput] = None
     continue_on_failure: typing.Optional[bool] = None
     failure_reason: typing.Optional[str] = None
+    error_codes: typing.Optional[typing.List[str]] = None
     engine: typing.Optional[RunEngine] = None
     task_id: typing.Optional[str] = None
     url: typing.Optional[str] = None
@@ -39,6 +41,7 @@ class WorkflowRunBlock(UniversalBaseModel):
     created_at: dt.datetime
     modified_at: dt.datetime
     include_action_history_in_verification: typing.Optional[bool] = None
+    include_extracted_text: typing.Optional[bool] = None
     duration: typing.Optional[float] = None
     loop_values: typing.Optional[typing.List[typing.Optional[typing.Any]]] = None
     current_value: typing.Optional[str] = None
@@ -47,6 +50,7 @@ class WorkflowRunBlock(UniversalBaseModel):
     attachments: typing.Optional[typing.List[str]] = None
     subject: typing.Optional[str] = None
     body: typing.Optional[str] = None
+    prompt: typing.Optional[str] = None
     instructions: typing.Optional[str] = None
     positive_descriptor: typing.Optional[str] = None
     negative_descriptor: typing.Optional[str] = None
@@ -54,6 +58,8 @@ class WorkflowRunBlock(UniversalBaseModel):
     executed_branch_expression: typing.Optional[str] = None
     executed_branch_result: typing.Optional[bool] = None
     executed_branch_next_block: typing.Optional[str] = None
+    script_run: typing.Optional[ScriptRunResponse] = None
+    downloaded_file_count: typing.Optional[int] = None
 
     if IS_PYDANTIC_V2:
         model_config: typing.ClassVar[pydantic.ConfigDict] = pydantic.ConfigDict(extra="allow", frozen=True)  # type: ignore # Pydantic v2

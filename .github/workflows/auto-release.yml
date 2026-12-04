@@ -16,9 +16,10 @@ jobs:
       new_version: ${{ steps.check.outputs.new_version }}
       previous_version: ${{ steps.check.outputs.previous_version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           fetch-depth: 2
+          persist-credentials: false
       - name: Check if version changed
         id: check
         run: |
@@ -32,7 +33,13 @@ jobs:
           # Return to current commit
           git checkout -
 
-          if [ "$CURRENT_VERSION" != "$PREVIOUS_VERSION" ]; then
+          if [ "$CURRENT_VERSION" != "$PREVIOUS_VERSION" ] && git ls-remote --exit-code --tags origin "refs/tags/v$CURRENT_VERSION" > /dev/null; then
+            # A sync can move main back to an older version and later forward again; both land on a released tag.
+            echo "Version changed from $PREVIOUS_VERSION to $CURRENT_VERSION, but v$CURRENT_VERSION is already tagged; not a release"
+            echo "version_changed=false" >> $GITHUB_OUTPUT
+            echo "new_version=$CURRENT_VERSION" >> $GITHUB_OUTPUT
+            echo "previous_version=$PREVIOUS_VERSION" >> $GITHUB_OUTPUT
+          elif [ "$CURRENT_VERSION" != "$PREVIOUS_VERSION" ]; then
             echo "Version changed from $PREVIOUS_VERSION to $CURRENT_VERSION"
             echo "version_changed=true" >> $GITHUB_OUTPUT
             echo "new_version=$CURRENT_VERSION" >> $GITHUB_OUTPUT
@@ -49,11 +56,13 @@ jobs:
     if: needs.check-version-change.outputs.version_changed == 'true'
     permissions:
       contents: write
+      actions: write
     steps:
       - name: Check out Git repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Generate release notes
         id: release_notes
         run: |
@@ -84,7 +93,7 @@ jobs:
           echo "Release notes generated"
           cat release_notes.md
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@153bb8e04406b158c6c84fc1615b65b24149a1fe # v2
         with:
           tag_name: v${{ needs.check-version-change.outputs.new_version }}
           name: Release v${{ needs.check-version-change.outputs.new_version }}
@@ -92,7 +101,17 @@ jobs:
           draft: false
           prerelease: false
           generate_release_notes: true
+      - name: Trigger Docker image build
+        # The release above is created with the built-in GITHUB_TOKEN, and events
+        # raised by GITHUB_TOKEN don't trigger other workflows (e.g. build-docker-image's
+        # `release: published`). workflow_dispatch is the documented exception, so we
+        # dispatch the build explicitly instead of relying on a separate PAT that has to
+        # be kept rotated (see SKY-10674).
         env:
-          # Using PAT instead of GITHUB_TOKEN to trigger downstream workflows (e.g., build-docker-image)
-          # GITHUB_TOKEN events don't trigger other workflows to prevent infinite loops
-          GITHUB_TOKEN: ${{ secrets.SKYVERN_OSS_GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          NEW_VERSION: ${{ needs.check-version-change.outputs.new_version }}
+        run: |
+          gh workflow run build-docker-image.yml \
+            --repo "$GITHUB_REPOSITORY" \
+            --ref main \
+            -f tag_name="v${NEW_VERSION}"

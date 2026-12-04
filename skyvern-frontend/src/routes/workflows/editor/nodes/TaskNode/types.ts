@@ -3,6 +3,7 @@ import { NodeBaseData } from "../types";
 import { RunEngine } from "@/api/types";
 import { debuggableWorkflowBlockTypes } from "@/routes/workflows/types/workflowTypes";
 export type TaskNodeData = NodeBaseData & {
+  completeVerification?: boolean;
   url: string;
   navigationGoal: string;
   dataExtractionGoal: string;
@@ -45,8 +46,9 @@ export const taskNodeDefaultData: TaskNodeData = {
   continueOnFailure: false,
   disableCache: false,
   includeActionHistoryInVerification: false,
-  engine: RunEngine.SkyvernV1,
+  engine: null,
   model: null,
+  ignoreWorkflowSystemPrompt: false,
 } as const;
 
 export function isTaskNode(node: Node): node is TaskNode {

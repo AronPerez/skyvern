@@ -3,11 +3,10 @@ import {
   useNotificationStream,
   type VerificationRequest,
 } from "@/hooks/useNotificationStream";
-import { enable2faNotifications } from "@/util/env";
 
 function notificationLabel(req: VerificationRequest): string {
   if (req.task_id) return `Task "${req.task_id}"`;
-  if (req.workflow_run_id) return `Workflow run "${req.workflow_run_id}"`;
+  if (req.workflow_run_id) return `Agent run "${req.workflow_run_id}"`;
   return "Run";
 }
 
@@ -35,11 +34,6 @@ function VerificationCodeHandler({ req }: { req: VerificationRequest }) {
 }
 
 function GlobalNotificationListener() {
-  if (!enable2faNotifications) return null;
-  return <GlobalNotificationListenerInner />;
-}
-
-function GlobalNotificationListenerInner() {
   const { verificationRequests } = useNotificationStream();
 
   if (verificationRequests.length === 0) return null;

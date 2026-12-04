@@ -2,9 +2,12 @@ import { GlobeIcon, PlusIcon, ReloadIcon } from "@radix-ui/react-icons";
 import { useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 
-import { ProxyLocation } from "@/api/types";
+import {
+  BROWSER_SESSION_MAX_TIMEOUT_MINUTES,
+  BROWSER_SESSION_MIN_TIMEOUT_MINUTES,
+  ProxyLocation,
+} from "@/api/types";
 
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -14,17 +17,14 @@ import {
   DrawerHeader,
   DrawerTitle,
 } from "@/components/ui/drawer";
+import { CreatorDirectoryBoundary } from "@/components/CreatorDirectoryBoundary";
+import { WorkflowCreatorLabel } from "@/routes/workflows/components/WorkflowCreatorLabel";
+import { useCreatorColumnEnabled } from "@/store/WorkflowCreatorContext";
 import { HelpTooltip } from "@/components/HelpTooltip";
+import { Pill } from "@/components/StatusBadge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Pagination,
-  PaginationContent,
-  PaginationItem,
-  PaginationLink,
-  PaginationNext,
-  PaginationPrevious,
-} from "@/components/ui/pagination";
+import { SimplePagination } from "@/components/ui/pagination";
 import { ProxySelector } from "@/components/ProxySelector";
 import {
   Select,
@@ -39,6 +39,7 @@ import {
   TableCell,
   TableHead,
   TableHeader,
+  TableMessageRow,
   TableRow,
 } from "@/components/ui/table";
 import { useBrowserSessionsQuery } from "@/routes/browserSessions/hooks/useBrowserSessionsQuery";
@@ -48,7 +49,7 @@ import {
   type BrowserSessionExtension,
   type BrowserSessionType,
 } from "@/routes/workflows/types/browserSessionTypes";
-import { CopyText } from "@/routes/workflows/editor/Workspace";
+import { CopyButton } from "@/components/CopyButton";
 import { basicTimeFormat } from "@/util/timeFormat";
 import { cn, formatMs, toDate } from "@/util/utils";
 
@@ -58,17 +59,9 @@ function sessionIsOpen(browserSession: BrowserSession): boolean {
   );
 }
 
-const No = () => (
-  <Badge className="flex h-7 w-12 justify-center bg-gray-800 text-orange-50 hover:bg-gray-900">
-    No
-  </Badge>
-);
+const No = () => <Pill tone="neutral">No</Pill>;
 
-const Yes = () => (
-  <Badge className="flex h-7 w-12 justify-center bg-green-900 text-green-50 hover:bg-green-900/80">
-    Yes
-  </Badge>
-);
+const Yes = () => <Pill tone="success">Yes</Pill>;
 
 const BROWSER_TYPE_OPTIONS: Array<{
   value: BrowserSessionType;
@@ -76,12 +69,14 @@ const BROWSER_TYPE_OPTIONS: Array<{
 }> = [
   { value: "msedge", label: "Microsoft Edge" },
   { value: "chrome", label: "Google Chrome" },
+  { value: "stealth-chromium", label: "Stealth Chromium" },
 ];
 
 const EXTENSION_OPTIONS: Array<{
   value: BrowserSessionExtension;
   label: string;
   description: string;
+  enterprise?: boolean;
 }> = [
   {
     value: "ad-blocker",
@@ -92,13 +87,16 @@ const EXTENSION_OPTIONS: Array<{
     value: "captcha-solver",
     label: "Captcha Solver",
     description: "Enables automated captcha solving when available.",
+    enterprise: true,
   },
 ];
 
-function BrowserSessions() {
+function BrowserSessionsContent() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const showCreator = useCreatorColumnEnabled();
+  const columnCount = showCreator ? 7 : 6;
   const [sessionOptions, setSessionOptions] = useState<{
     proxyLocation: ProxyLocation;
     timeoutMinutes: number | null;
@@ -120,16 +118,6 @@ function BrowserSessions() {
     const params = new URLSearchParams(searchParams);
     Object.entries(patch).forEach(([k, v]) => params.set(k, v));
     setSearchParams(params, { replace: true });
-  }
-
-  function handlePreviousPage() {
-    if (page === 1) return;
-    setParamPatch({ page: String(page - 1) });
-  }
-
-  function handleNextPage() {
-    if (isNextDisabled) return;
-    setParamPatch({ page: String(page + 1) });
   }
 
   const createBrowserSessionMutation = useCreateBrowserSessionMutation();
@@ -177,21 +165,20 @@ function BrowserSessions() {
   }
 
   return (
-    <div className="px-8">
-      {/* header */}
-      <div className="space-y-5">
+    <div className="container mx-auto space-y-6">
+      <div className="space-y-2">
         <div className="flex items-center gap-2">
           <GlobeIcon className="size-6" />
           <h1 className="text-2xl">Browsers</h1>
         </div>
-        <p className="text-slate-300">
-          Create your own live browsers to interact with websites, or run
-          workflows in.
+        <p className="text-sm leading-6 text-muted-foreground">
+          Live browser instances you can drive interactively or attach to agent
+          runs. They stay warm between runs — best for fast, back-to-back runs
+          as the same user. You're billed while a browser is alive.
         </p>
       </div>
 
-      {/* browsers */}
-      <div className="mt-6 space-y-4">
+      <div className="space-y-4">
         <div className="flex justify-end">
           <div className="flex gap-4">
             <Button
@@ -209,43 +196,52 @@ function BrowserSessions() {
             </Button>
           </div>
         </div>
-        <div className="rounded-lg border">
-          <Table className="w-full table-fixed">
-            <TableHeader className="rounded-t-lg bg-slate-elevation2">
+        <div className="overflow-hidden rounded-lg border border-border">
+          <Table className="min-w-[960px] table-fixed">
+            <TableHeader>
               <TableRow>
-                <TableHead className="w-1/4 truncate rounded-tl-lg text-slate-400">
+                <TableHead
+                  className={cn(
+                    "truncate",
+                    showCreator ? "w-[25%]" : "w-[31%]",
+                  )}
+                >
                   ID
                 </TableHead>
-                <TableHead className="w-1/12 truncate text-slate-400">
-                  Open
+                <TableHead className="w-[8%] truncate">Open</TableHead>
+                <TableHead className="w-[15%]">
+                  <span className="inline-flex items-center gap-1.5">
+                    Occupied
+                    <HelpTooltip
+                      className="inline"
+                      content="Browser is busy running a task or agent"
+                    />
+                  </span>
                 </TableHead>
-                <TableHead className="w-1/6 truncate text-slate-400">
-                  <span className="mr-2">Occupied</span>
-                  <HelpTooltip
-                    className="inline"
-                    content="Browser is busy running a task or workflow"
-                  />
-                </TableHead>
-                <TableHead className="w-1/6 truncate text-slate-400">
-                  Started
-                </TableHead>
-                <TableHead className="w-1/6 truncate text-slate-400">
-                  Timeout
-                </TableHead>
-                <TableHead className="w-1/2 truncate text-slate-400">
+                {showCreator && (
+                  <TableHead className="w-[14%] truncate">Created By</TableHead>
+                )}
+                <TableHead className="w-[12%] truncate">Started</TableHead>
+                <TableHead className="w-[12%] truncate">Timeout</TableHead>
+                <TableHead
+                  className={cn(
+                    "truncate",
+                    showCreator ? "w-[14%]" : "w-[22%]",
+                  )}
+                >
                   CDP Url
                 </TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {isLoading ? (
-                <TableRow>
-                  <TableCell colSpan={6}>Loading...</TableCell>
-                </TableRow>
+                <TableMessageRow colSpan={columnCount}>
+                  Loading browsers…
+                </TableMessageRow>
               ) : browserSessions?.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={6}>No browser sessions found</TableCell>
-                </TableRow>
+                <TableMessageRow colSpan={columnCount}>
+                  No browser sessions found
+                </TableMessageRow>
               ) : (
                 browserSessions?.map((browserSession) => {
                   const isOpen = sessionIsOpen(browserSession);
@@ -263,19 +259,20 @@ function BrowserSessions() {
                   return (
                     <TableRow
                       key={browserSession.browser_session_id}
-                      className="cursor-pointer hover:bg-slate-elevation2"
+                      className="cursor-pointer"
                       onClick={(e) => {
                         handleRowClick(e, browserSession.browser_session_id);
                       }}
                     >
                       <TableCell>
-                        <div className="flex items-center font-mono text-sm">
-                          <div className="truncate opacity-75">
+                        <div className="flex items-center font-mono text-xs">
+                          <div className="truncate text-muted-foreground">
                             {browserSession.browser_session_id}
                           </div>
-                          <CopyText
-                            className="opacity-75 hover:opacity-100"
-                            text={browserSession.browser_session_id}
+                          <CopyButton
+                            className="opacity-60 hover:opacity-100"
+                            value={browserSession.browser_session_id}
+                            ariaLabel="Copy session ID"
                           />
                         </div>
                       </TableCell>
@@ -283,7 +280,15 @@ function BrowserSessions() {
                       <TableCell>
                         {browserSession.runnable_id ? <Yes /> : <No />}
                       </TableCell>
+                      {showCreator && (
+                        <TableCell>
+                          <WorkflowCreatorLabel
+                            createdBy={browserSession.created_by}
+                          />
+                        </TableCell>
+                      )}
                       <TableCell
+                        className="text-muted-foreground"
                         title={
                           browserSession.started_at
                             ? basicTimeFormat(browserSession.started_at)
@@ -292,18 +297,21 @@ function BrowserSessions() {
                       >
                         {ago}
                       </TableCell>
-                      <TableCell>
+                      <TableCell className="tabular-nums text-muted-foreground">
                         {browserSession.timeout
                           ? `${browserSession.timeout}m`
                           : "-"}
                       </TableCell>
                       <TableCell>
-                        <div className="flex items-center font-mono text-sm">
-                          <div className="truncate opacity-75">{cdpUrl}</div>
+                        <div className="flex items-center font-mono text-xs">
+                          <div className="truncate text-muted-foreground">
+                            {cdpUrl}
+                          </div>
                           {cdpUrl !== "-" ? (
-                            <CopyText
+                            <CopyButton
                               className="opacity-75 hover:opacity-100"
-                              text={cdpUrl}
+                              value={cdpUrl}
+                              ariaLabel="Copy CDP URL"
                             />
                           ) : null}
                         </div>
@@ -314,57 +322,37 @@ function BrowserSessions() {
               )}
             </TableBody>
           </Table>
-          <div className="relative px-3 py-3">
-            <div className="absolute left-3 top-1/2 flex -translate-y-1/2 items-center gap-2 text-sm">
+          <div className="relative flex flex-col items-center gap-2 px-3 py-3 sm:block">
+            <div className="flex items-center gap-2 text-sm sm:absolute sm:left-3 sm:top-1/2 sm:-translate-y-1/2">
               <span className="text-slate-400">Items per page</span>
-              <select
-                className="h-9 rounded-md border border-slate-300 bg-background"
-                value={itemsPerPage}
-                onChange={(e) => {
-                  const next = Number(e.target.value);
+              <Select
+                value={String(itemsPerPage)}
+                onValueChange={(size) => {
                   const params = new URLSearchParams(searchParams);
-                  params.set("page_size", String(next));
+                  params.set("page_size", size);
                   params.set("page", "1");
                   setSearchParams(params, { replace: true });
                 }}
               >
-                <option className="px-3" value={5}>
-                  5
-                </option>
-                <option className="px-3" value={10}>
-                  10
-                </option>
-                <option className="px-3" value={20}>
-                  20
-                </option>
-                <option className="px-3" value={50}>
-                  50
-                </option>
-              </select>
+                <SelectTrigger className="w-[65px]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="5">5</SelectItem>
+                  <SelectItem value="10">10</SelectItem>
+                  <SelectItem value="20">20</SelectItem>
+                  <SelectItem value="50">50</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
-            <Pagination className="pt-0">
-              <PaginationContent>
-                <PaginationItem>
-                  <PaginationPrevious
-                    className={cn({
-                      "cursor-not-allowed opacity-50": page === 1,
-                    })}
-                    onClick={handlePreviousPage}
-                  />
-                </PaginationItem>
-                <PaginationItem>
-                  <PaginationLink>{page}</PaginationLink>
-                </PaginationItem>
-                <PaginationItem>
-                  <PaginationNext
-                    className={cn({
-                      "cursor-not-allowed opacity-50": isNextDisabled,
-                    })}
-                    onClick={handleNextPage}
-                  />
-                </PaginationItem>
-              </PaginationContent>
-            </Pagination>
+            <SimplePagination
+              className="pt-0"
+              page={page}
+              hasNext={!isNextDisabled}
+              onPageChange={(nextPage) =>
+                setParamPatch({ page: String(nextPage) })
+              }
+            />
           </div>
         </div>
       </div>
@@ -380,7 +368,7 @@ function BrowserSessions() {
             <DrawerTitle>Create Browser Session</DrawerTitle>
             <DrawerDescription>
               Create a new browser session to interact with websites, or run
-              workflows in.
+              agents in.
               <div className="mt-8 flex flex-col gap-4">
                 <div className="space-y-2">
                   <div className="flex gap-2">
@@ -406,8 +394,8 @@ function BrowserSessions() {
                   </div>
                   <Input
                     type="number"
-                    min={5}
-                    max={1440}
+                    min={BROWSER_SESSION_MIN_TIMEOUT_MINUTES}
+                    max={BROWSER_SESSION_MAX_TIMEOUT_MINUTES}
                     value={sessionOptions.timeoutMinutes ?? ""}
                     placeholder="timeout (minutes)"
                     onChange={(event) => {
@@ -443,9 +431,7 @@ function BrowserSessions() {
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="default">
-                        Default (Microsoft Edge)
-                      </SelectItem>
+                      <SelectItem value="default">Default</SelectItem>
                       {BROWSER_TYPE_OPTIONS.map((browserType) => (
                         <SelectItem
                           key={browserType.value}
@@ -482,7 +468,14 @@ function BrowserSessions() {
                             htmlFor={`extension-${extension.value}`}
                             className="font-medium"
                           >
-                            {extension.label}
+                            <span className="inline-flex items-center gap-2">
+                              <span>{extension.label}</span>
+                              {extension.enterprise ? (
+                                <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-400">
+                                  Enterprise
+                                </span>
+                              ) : null}
+                            </span>
                           </Label>
                           <p className="text-xs text-muted-foreground">
                             {extension.description}
@@ -497,8 +490,10 @@ function BrowserSessions() {
                     createBrowserSessionMutation.isPending ||
                     sessionOptions.timeoutMinutes === null ||
                     Number.isNaN(sessionOptions.timeoutMinutes) ||
-                    sessionOptions.timeoutMinutes < 5 ||
-                    sessionOptions.timeoutMinutes > 1440
+                    sessionOptions.timeoutMinutes <
+                      BROWSER_SESSION_MIN_TIMEOUT_MINUTES ||
+                    sessionOptions.timeoutMinutes >
+                      BROWSER_SESSION_MAX_TIMEOUT_MINUTES
                   }
                   className="mt-6 w-full"
                   onClick={() => {
@@ -523,6 +518,14 @@ function BrowserSessions() {
         </DrawerContent>
       </Drawer>
     </div>
+  );
+}
+
+function BrowserSessions() {
+  return (
+    <CreatorDirectoryBoundary>
+      <BrowserSessionsContent />
+    </CreatorDirectoryBoundary>
   );
 }
 

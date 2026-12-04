@@ -10,6 +10,7 @@ import structlog
 from cachetools import TTLCache
 
 from skyvern.experimentation.wait_config import WaitConfig, get_wait_config_from_experiment
+from skyvern.forge import app
 
 LOG = structlog.get_logger()
 
@@ -35,18 +36,13 @@ async def get_or_create_wait_config(
         organization_id: Organization ID for experiment properties
 
     Returns None if:
-    - ENABLE_WAIT_TIME_OPTIMIZATION_EXPERIMENT is False (killswitch activated)
+    - the wait-time optimization killswitch is off (cloud setting; always off in OSS)
     - organization_id is None
     - No experiment is active for this task/workflow
     """
-    # KILLSWITCH: Check if experiment is disabled globally (lazy import to avoid circular dependency)
-    try:
-        from cloud.config import settings as cloud_settings  # noqa: PLC0415
-
-        if not cloud_settings.ENABLE_WAIT_TIME_OPTIMIZATION_EXPERIMENT:
-            return None
-    except ImportError:
-        # If cloud.config isn't available (OSS), experiment is disabled by default
+    # KILLSWITCH: consult the cloud setting through the AgentFunction seam so
+    # skyvern/ never imports cloud.* (OSS default is disabled).
+    if not app.AGENT_FUNCTION.is_wait_time_optimization_enabled():
         return None
 
     if not organization_id:
@@ -105,12 +101,20 @@ async def scroll_into_view_wait(
     """
     Wait after scrolling element into view.
 
-    Note: This is called from low-level DOM utilities (SkyvernElement.scroll_into_view)
-    which don't have task context available. Threading context through would require
-    invasive changes to many call sites. Defaults are reasonable for this utility function.
+    Uses explicit task/workflow/org IDs when provided; otherwise reads from the
+    current SkyvernContext so PostHog wait-time experiments apply during agent runs.
     """
+    if task_id is None or workflow_run_id is None or organization_id is None:
+        from skyvern.forge.sdk.core import skyvern_context  # noqa: PLC0415
+
+        context = skyvern_context.current()
+        if context is not None:
+            task_id = task_id or context.task_id
+            workflow_run_id = workflow_run_id or context.workflow_run_id
+            organization_id = organization_id or context.organization_id
+
     wait_config = await get_or_create_wait_config(task_id, workflow_run_id, organization_id)
-    wait_seconds = get_wait_time(wait_config, "scroll_into_view_wait", default=2.0)
+    wait_seconds = get_wait_time(wait_config, "scroll_into_view_wait", default=0.3)
     await asyncio.sleep(wait_seconds)
 
 

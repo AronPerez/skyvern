@@ -1,8 +1,11 @@
 from datetime import datetime
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from skyvern.forge.sdk.db.models import TOTPCodeModel
+from skyvern.forge.sdk.encrypt.totp_fields import decrypt_totp_field
 from skyvern.forge.sdk.utils.sanitization import sanitize_postgres_text
 
 
@@ -28,6 +31,16 @@ class TOTPCodeBase(BaseModel):
         default=None,
         description="The workflow run id that the TOTP code is for. It can be the workflow run id of the workflow run that the TOTP code is for.",
         examples=["wr_123456"],
+    )
+    otp_request_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=255,
+        pattern=r"^otpr_[A-Za-z0-9_-]+$",
+        description=(
+            "Explicit request marker for strict run-bound delivery. Omit this field to retain legacy behavior."
+        ),
+        examples=["otpr_example"],
     )
     source: str | None = Field(
         default=None,
@@ -65,8 +78,9 @@ class TOTPCodeCreate(TOTPCodeBase):
     )
     type: OTPType | None = Field(
         default=None,
-        description="Optional. If provided, forces extraction of this specific OTP type (totp or magic_link). Use this when the content contains multiple OTP types and you want to specify which one to extract.",
+        description="Deprecated compatibility field. Skyvern auto-detects the OTP type from content, so this value does not constrain extraction.",
         examples=["totp", "magic_link"],
+        deprecated=True,
     )
 
     @field_validator("content")
@@ -83,3 +97,59 @@ class TOTPCode(TOTPCodeCreate):
     created_at: datetime = Field(..., description="The timestamp when the TOTP code was created.")
     modified_at: datetime = Field(..., description="The timestamp when the TOTP code was modified.")
     otp_type: OTPType | None = Field(None, description="The type of the OTP code.")
+    claimed_by_task_id: str | None = None
+    claimed_by_workflow_run_id: str | None = None
+    claimed_at: datetime | None = None
+    rejected_at: datetime | None = None
+
+
+class RawTOTPCode(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    totp_code_id: str
+    totp_identifier: str
+    organization_id: str
+    content: str
+    task_id: str | None
+    workflow_id: str | None
+    workflow_run_id: str | None
+    otp_request_id: str | None = None
+    source: str | None
+    created_at: datetime
+    expired_at: datetime | None
+
+
+async def totp_code_from_row(row: TOTPCodeModel) -> TOTPCode:
+    totp_code = TOTPCode.model_validate(row)
+    if row.fields_encrypted:
+        totp_code.code = await decrypt_totp_field(totp_code.code)
+        totp_code.content = await decrypt_totp_field(totp_code.content)
+    return totp_code
+
+
+async def raw_totp_code_from_row(row: TOTPCodeModel) -> RawTOTPCode:
+    raw_code = RawTOTPCode.model_validate(row)
+    if row.fields_encrypted:
+        raw_code.content = await decrypt_totp_field(raw_code.content)
+    return raw_code
+
+
+class RawTOTPCodeAccepted(TOTPCode):
+    status: Literal["raw_pending"] = "raw_pending"
+
+    @classmethod
+    def from_raw_row(cls, raw_row: RawTOTPCode) -> "RawTOTPCodeAccepted":
+        return cls(
+            totp_code_id=raw_row.totp_code_id,
+            totp_identifier=raw_row.totp_identifier,
+            organization_id=raw_row.organization_id,
+            content=raw_row.content,
+            code="",
+            task_id=raw_row.task_id,
+            workflow_id=raw_row.workflow_id,
+            workflow_run_id=raw_row.workflow_run_id,
+            source=raw_row.source,
+            created_at=raw_row.created_at,
+            modified_at=raw_row.created_at,
+            expired_at=raw_row.expired_at,
+        )

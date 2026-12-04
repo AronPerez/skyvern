@@ -25,6 +25,8 @@ export const ProxyLocation = {
     ResidentialIt: "RESIDENTIAL_IT",
     ResidentialNl: "RESIDENTIAL_NL",
     ResidentialPh: "RESIDENTIAL_PH",
+    ResidentialKr: "RESIDENTIAL_KR",
+    ResidentialSa: "RESIDENTIAL_SA",
     ResidentialIsp: "RESIDENTIAL_ISP",
     None: "NONE",
 } as const;

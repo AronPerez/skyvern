@@ -5,7 +5,9 @@ import typing
 import pydantic
 from ..core.pydantic_utilities import IS_PYDANTIC_V2, UniversalBaseModel
 from .credential_response_credential import CredentialResponseCredential
+from .credential_response_proxy_location import CredentialResponseProxyLocation
 from .credential_type_output import CredentialTypeOutput
+from .credential_vault_type import CredentialVaultType
 
 
 class CredentialResponse(UniversalBaseModel):
@@ -33,6 +35,11 @@ class CredentialResponse(UniversalBaseModel):
     Name of the credential
     """
 
+    vault_type: typing.Optional[CredentialVaultType] = pydantic.Field(default=None)
+    """
+    Which vault stores this credential (e.g., 'skyvern', 'bitwarden', 'azure_vault', 'custom')
+    """
+
     browser_profile_id: typing.Optional[str] = pydantic.Field(default=None)
     """
     Browser profile ID linked to this credential
@@ -41,6 +48,31 @@ class CredentialResponse(UniversalBaseModel):
     tested_url: typing.Optional[str] = pydantic.Field(default=None)
     """
     Login page URL used during the credential test
+    """
+
+    user_context: typing.Optional[str] = pydantic.Field(default=None)
+    """
+    User-provided context describing the login sequence (e.g., 'click SSO button first')
+    """
+
+    save_browser_session_intent: typing.Optional[bool] = pydantic.Field(default=None)
+    """
+    Whether the user intends to save a browser session, regardless of test outcome
+    """
+
+    folder_id: typing.Optional[str] = pydantic.Field(default=None)
+    """
+    ID of the credential folder this credential belongs to, if any
+    """
+
+    proxy_location: typing.Optional[CredentialResponseProxyLocation] = pydantic.Field(default=None)
+    """
+    Optional proxy location used for the credential's pinned proxy identity.
+    """
+
+    proxy_session_id: typing.Optional[str] = pydantic.Field(default=None)
+    """
+    Opaque Skyvern-managed proxy sticky-session id.
     """
 
     if IS_PYDANTIC_V2:

@@ -3,6 +3,7 @@
 export const ActionType = {
     Click: "click",
     InputText: "input_text",
+    PasteText: "paste_text",
     UploadFile: "upload_file",
     DownloadFile: "download_file",
     SelectOption: "select_option",
@@ -15,13 +16,18 @@ export const ActionType = {
     Complete: "complete",
     ReloadPage: "reload_page",
     ClosePage: "close_page",
+    NewTab: "new_tab",
+    SwitchTab: "switch_tab",
     Extract: "extract",
     VerificationCode: "verification_code",
     GotoUrl: "goto_url",
+    GoBack: "go_back",
+    GoForward: "go_forward",
     Scroll: "scroll",
     Keypress: "keypress",
     Move: "move",
     Drag: "drag",
     LeftMouse: "left_mouse",
+    ExecuteJs: "execute_js",
 } as const;
 export type ActionType = (typeof ActionType)[keyof typeof ActionType];

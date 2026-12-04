@@ -2,57 +2,39 @@
 
 from __future__ import annotations
 
-import asyncio
-import json
-import sys
-from typing import Any, Callable, Coroutine
+from typing import Any
 
 import typer
-from dotenv import load_dotenv
 
-from skyvern.config import settings
-from skyvern.utils.env_paths import resolve_backend_env_path
+from skyvern._cli_bootstrap import prepare_cli_runtime
+from skyvern.utils.env_paths import EnvIntent
 
-from .commands._output import output, output_error
-from .mcp_tools.credential import skyvern_credential_delete as tool_credential_delete
-from .mcp_tools.credential import skyvern_credential_get as tool_credential_get
-from .mcp_tools.credential import skyvern_credential_list as tool_credential_list
+from .commands._output import run_tool
+from .lazy import SkyvernTyperGroup
 
 credential_app = typer.Typer(
+    cls=SkyvernTyperGroup,
     help="MCP-parity credential commands (list/get/delete). Use `skyvern credentials add` for secure creation.",
     no_args_is_help=True,
 )
 
 
-def _emit_tool_result(result: dict[str, Any], *, json_output: bool) -> None:
-    if json_output:
-        json.dump(result, sys.stdout, indent=2, default=str)
-        sys.stdout.write("\n")
-        if not result.get("ok", False):
-            raise SystemExit(1)
-        return
+async def tool_credential_list(**kwargs: Any) -> dict[str, Any]:
+    from .mcp_tools.credential import skyvern_credential_list  # noqa: PLC0415
 
-    if result.get("ok", False):
-        output(result.get("data"), action=str(result.get("action", "")), json_mode=False)
-        return
-
-    err = result.get("error") or {}
-    output_error(str(err.get("message") or "Unknown error"), hint=str(err.get("hint") or ""), json_mode=False)
+    return await skyvern_credential_list(**kwargs)
 
 
-def _run_tool(
-    runner: Callable[[], Coroutine[Any, Any, dict[str, Any]]],
-    *,
-    json_output: bool,
-    hint_on_exception: str,
-) -> None:
-    try:
-        result: dict[str, Any] = asyncio.run(runner())
-        _emit_tool_result(result, json_output=json_output)
-    except typer.BadParameter:
-        raise
-    except Exception as e:
-        output_error(str(e), hint=hint_on_exception, json_mode=json_output)
+async def tool_credential_get(**kwargs: Any) -> dict[str, Any]:
+    from .mcp_tools.credential import skyvern_credential_get  # noqa: PLC0415
+
+    return await skyvern_credential_get(**kwargs)
+
+
+async def tool_credential_delete(**kwargs: Any) -> dict[str, Any]:
+    from .mcp_tools.credential import skyvern_credential_delete  # noqa: PLC0415
+
+    return await skyvern_credential_delete(**kwargs)
 
 
 @credential_app.callback()
@@ -65,8 +47,10 @@ def credential_callback(
     ),
 ) -> None:
     """Load environment and optional API key override."""
-    load_dotenv(resolve_backend_env_path())
+    prepare_cli_runtime(intent=EnvIntent.CLOUD)
     if api_key:
+        from skyvern.config import settings  # noqa: PLC0415
+
         settings.SKYVERN_API_KEY = api_key
 
 
@@ -81,7 +65,12 @@ def credential_list(
     async def _run() -> dict[str, Any]:
         return await tool_credential_list(page=page, page_size=page_size)
 
-    _run_tool(_run, json_output=json_output, hint_on_exception="Check your API key and Skyvern connection.")
+    run_tool(
+        _run,
+        json_output=json_output,
+        hint_on_exception="Check your API key and Skyvern connection.",
+        action="skyvern_credential_list",
+    )
 
 
 @credential_app.command("get")
@@ -94,7 +83,12 @@ def credential_get(
     async def _run() -> dict[str, Any]:
         return await tool_credential_get(credential_id=credential_id)
 
-    _run_tool(_run, json_output=json_output, hint_on_exception="Check your API key and credential ID.")
+    run_tool(
+        _run,
+        json_output=json_output,
+        hint_on_exception="Check your API key and credential ID.",
+        action="skyvern_credential_get",
+    )
 
 
 @credential_app.command("delete")
@@ -107,4 +101,9 @@ def credential_delete(
     async def _run() -> dict[str, Any]:
         return await tool_credential_delete(credential_id=credential_id)
 
-    _run_tool(_run, json_output=json_output, hint_on_exception="Check your API key and credential ID.")
+    run_tool(
+        _run,
+        json_output=json_output,
+        hint_on_exception="Check your API key and credential ID.",
+        action="skyvern_credential_delete",
+    )

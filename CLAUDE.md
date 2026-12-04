@@ -35,26 +35,30 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Skyvern is a browser automation platform that uses LLMs and computer vision to interact with websites. The architecture consists of:
 
 ### Core Components
-- **Agent System** (`skyvern/agent/`): Multi-agent system for web navigation and task execution
+- **Agent System** (`skyvern/forge/agent.py`): LLM-powered agent loop for web navigation and task execution
+- **Public Library** (`skyvern/library/`): User-facing `from skyvern import Skyvern` interface and SDK-style page/browser/locator wrappers
 - **Browser Engine** (`skyvern/webeye/`): Playwright-based browser automation with computer vision
 - **Workflow Engine** (`skyvern/services/`): Orchestrates complex multi-step workflows
 - **API Layer** (`skyvern/forge/`): FastAPI-based REST API and WebSocket support
 
 ### Key Directories
-- `skyvern/forge/agent.py`: ForgeAgent class - main execution loop for tasks
+- `skyvern/forge/agent.py` + `skyvern/forge/agent_functions.py`: LLM-powered agent loop for web interaction
+- `skyvern/library/`: Public `Skyvern` class and library-facing SDK wrappers
 - `skyvern/webeye/`: Browser automation, DOM scraping, action execution
     - `actions/`: Action types (click, fill, extract, etc.) and execution handlers
     - `scraper/`: DOM scraping and element tree building
-- `skyvern/forge/sdk/`: Core SDK components
+- `skyvern/forge/`: FastAPI server, API endpoints, request handling
+- `skyvern/forge/sdk/`: Internal SDK — DB, routes, schemas, workflow, copilot, executor, cache
     - `workflow/`: Workflow definitions, blocks, context management
     - `routes/`: API endpoints
     - `db/`: Database models and ORM client
     - `api/llm/`: Multi-provider LLM integration
     - `artifact/`: Artifact storage abstraction (local/S3/Azure)
-- `skyvern/services/`: Business logic services
+- `skyvern/services/`: Business logic for tasks, workflows, and browser sessions
     - `task_v2_service.py`: TaskV2 execution (preferred for new tasks)
     - `workflow_service.py`: Workflow orchestration
     - `script_service.py`: Script generation and execution
+- `skyvern/cli/`: Command-line interface
 - `skyvern/client/`: Generated Python client SDK
 - `skyvern-frontend/`: React-based UI for task management and monitoring
 - `alembic/`: Database migrations
@@ -213,13 +217,13 @@ Invocation examples (by tool):
 - Browser dependencies installed via Playwright
 
 ### LLM Configuration
-Configure via environment variables or `skyvern init llm`:
+Configure via environment variables or the interactive `skyvern init` wizard:
 - Supports OpenAI, Anthropic, Azure OpenAI, AWS Bedrock, Gemini, Ollama
 - Uses `LLM_KEY` to specify which model to use
 - `SECONDARY_LLM_KEY` for lightweight agent operations
 
 ### Testing Strategy
-- Unit tests in `tests/unit_tests/`
+- Unit tests in `tests/unit/`
 - Integration tests require browser automation setup
 - Use `pytest` with async support for testing
 

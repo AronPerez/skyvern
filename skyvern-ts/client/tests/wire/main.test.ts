@@ -14,9 +14,17 @@ describe("SkyvernClient", () => {
             status: "created",
             output: { key: "value" },
             downloaded_files: [
-                { url: "url", checksum: "checksum", filename: "filename", modified_at: "2024-01-15T09:30:00Z" },
+                {
+                    url: "url",
+                    checksum: "checksum",
+                    filename: "filename",
+                    file_size: 1,
+                    modified_at: "2024-01-15T09:30:00Z",
+                    artifact_id: "artifact_id",
+                },
             ],
             recording_url: "recording_url",
+            recording_archived: true,
             screenshot_urls: ["screenshot_urls"],
             failure_reason: "failure_reason",
             created_at: "2025-01-01T00:00:00Z",
@@ -28,7 +36,11 @@ describe("SkyvernClient", () => {
             browser_session_id: "browser_session_id",
             browser_profile_id: "browser_profile_id",
             max_screenshot_scrolls: 1,
-            script_run: { ai_fallback_triggered: true },
+            script_run: {
+                ai_fallback_triggered: true,
+                script_id: "script_id",
+                script_revision_id: "script_revision_id",
+            },
             errors: [{ key: "value" }],
             step_count: 1,
             run_request: {
@@ -46,7 +58,7 @@ describe("SkyvernClient", () => {
                 browser_session_id: "browser_session_id",
                 model: { key: "value" },
                 extra_http_headers: { key: "value" },
-                publish_workflow: true,
+                cdp_connect_headers: { key: "value" },
                 include_action_history_in_verification: true,
                 max_screenshot_scrolls: 1,
                 browser_address: "browser_address",
@@ -65,9 +77,7 @@ describe("SkyvernClient", () => {
 
         const response = await client.runTask({
             "x-user-agent": "x-user-agent",
-            body: {
-                prompt: "Find the top 3 posts on Hacker News.",
-            },
+            prompt: "Find the top 3 posts on Hacker News.",
         });
         expect(response).toEqual({
             run_id: "tsk_123",
@@ -80,10 +90,13 @@ describe("SkyvernClient", () => {
                     url: "url",
                     checksum: "checksum",
                     filename: "filename",
+                    file_size: 1,
                     modified_at: "2024-01-15T09:30:00Z",
+                    artifact_id: "artifact_id",
                 },
             ],
             recording_url: "recording_url",
+            recording_archived: true,
             screenshot_urls: ["screenshot_urls"],
             failure_reason: "failure_reason",
             created_at: "2025-01-01T00:00:00Z",
@@ -97,6 +110,8 @@ describe("SkyvernClient", () => {
             max_screenshot_scrolls: 1,
             script_run: {
                 ai_fallback_triggered: true,
+                script_id: "script_id",
+                script_revision_id: "script_revision_id",
             },
             errors: [
                 {
@@ -127,7 +142,9 @@ describe("SkyvernClient", () => {
                 extra_http_headers: {
                     key: "value",
                 },
-                publish_workflow: true,
+                cdp_connect_headers: {
+                    key: "value",
+                },
                 include_action_history_in_verification: true,
                 max_screenshot_scrolls: 1,
                 browser_address: "browser_address",
@@ -139,11 +156,11 @@ describe("SkyvernClient", () => {
     test("run_task (2)", async () => {
         const server = mockServerPool.createServer();
         const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
-        const rawRequestBody = { prompt: "prompt" };
+        const rawRequestBody = { prompt: "prompt", otp_request_id: "otpr_sdk_test" };
         const rawResponseBody = { key: "value" };
         server
             .mockEndpoint()
-            .post("/v1/run/tasks")
+            .post("/v1/otp-bound/run/tasks")
             .jsonBody(rawRequestBody)
             .respondWith()
             .statusCode(400)
@@ -152,9 +169,8 @@ describe("SkyvernClient", () => {
 
         await expect(async () => {
             return await client.runTask({
-                body: {
-                    prompt: "prompt",
-                },
+                prompt: "prompt",
+                otp_request_id: "otpr_sdk_test",
             });
         }).rejects.toThrow(Skyvern.BadRequestError);
     });
@@ -175,9 +191,7 @@ describe("SkyvernClient", () => {
 
         await expect(async () => {
             return await client.runTask({
-                body: {
-                    prompt: "prompt",
-                },
+                prompt: "prompt",
             });
         }).rejects.toThrow(Skyvern.UnprocessableEntityError);
     });
@@ -185,82 +199,23 @@ describe("SkyvernClient", () => {
     test("run_workflow (1)", async () => {
         const server = mockServerPool.createServer();
         const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
-        const rawRequestBody = { workflow_id: "wpid_123" };
+        const rawRequestBody = { agent_id: "wpid_123" };
         const rawResponseBody = {
             run_id: "tsk_123",
             status: "created",
             output: { key: "value" },
             downloaded_files: [
-                { url: "url", checksum: "checksum", filename: "filename", modified_at: "2024-01-15T09:30:00Z" },
-            ],
-            recording_url: "recording_url",
-            screenshot_urls: ["screenshot_urls"],
-            failure_reason: "failure_reason",
-            created_at: "2025-01-01T00:00:00Z",
-            modified_at: "2025-01-01T00:05:00Z",
-            queued_at: "2024-01-15T09:30:00Z",
-            started_at: "2024-01-15T09:30:00Z",
-            finished_at: "2024-01-15T09:30:00Z",
-            app_url: "app_url",
-            browser_session_id: "browser_session_id",
-            browser_profile_id: "browser_profile_id",
-            max_screenshot_scrolls: 1,
-            script_run: { ai_fallback_triggered: true },
-            errors: [{ key: "value" }],
-            step_count: 1,
-            run_with: "run_with",
-            ai_fallback: true,
-            run_request: {
-                workflow_id: "wpid_123",
-                parameters: { key: "value" },
-                title: "title",
-                proxy_location: "RESIDENTIAL",
-                webhook_url: "webhook_url",
-                totp_url: "totp_url",
-                totp_identifier: "totp_identifier",
-                browser_session_id: "browser_session_id",
-                browser_profile_id: "browser_profile_id",
-                max_screenshot_scrolls: 1,
-                extra_http_headers: { key: "value" },
-                browser_address: "browser_address",
-                ai_fallback: true,
-                run_with: "run_with",
-            },
-        };
-        server
-            .mockEndpoint()
-            .post("/v1/run/workflows")
-            .header("x-max-steps-override", "1")
-            .header("x-user-agent", "x-user-agent")
-            .jsonBody(rawRequestBody)
-            .respondWith()
-            .statusCode(200)
-            .jsonBody(rawResponseBody)
-            .build();
-
-        const response = await client.runWorkflow({
-            "x-max-steps-override": 1,
-            "x-user-agent": "x-user-agent",
-            template: true,
-            body: {
-                workflow_id: "wpid_123",
-            },
-        });
-        expect(response).toEqual({
-            run_id: "tsk_123",
-            status: "created",
-            output: {
-                key: "value",
-            },
-            downloaded_files: [
                 {
                     url: "url",
                     checksum: "checksum",
                     filename: "filename",
+                    file_size: 1,
                     modified_at: "2024-01-15T09:30:00Z",
+                    artifact_id: "artifact_id",
                 },
             ],
             recording_url: "recording_url",
+            recording_archived: true,
             screenshot_urls: ["screenshot_urls"],
             failure_reason: "failure_reason",
             created_at: "2025-01-01T00:00:00Z",
@@ -274,6 +229,84 @@ describe("SkyvernClient", () => {
             max_screenshot_scrolls: 1,
             script_run: {
                 ai_fallback_triggered: true,
+                script_id: "script_id",
+                script_revision_id: "script_revision_id",
+            },
+            errors: [{ key: "value" }],
+            step_count: 1,
+            run_with: "agent",
+            ai_fallback: true,
+            script_id: "script_id",
+            run_request: {
+                workflow_id: "wpid_123",
+                parameters: { key: "value" },
+                title: "title",
+                proxy_location: "RESIDENTIAL",
+                webhook_url: "webhook_url",
+                totp_url: "totp_url",
+                totp_identifier: "totp_identifier",
+                browser_session_id: "browser_session_id",
+                browser_profile_id: "browser_profile_id",
+                max_screenshot_scrolls: 1,
+                max_elapsed_time_minutes: 1,
+                extra_http_headers: { key: "value" },
+                cdp_connect_headers: { key: "value" },
+                browser_address: "browser_address",
+                ai_fallback: true,
+                run_with: "run_with",
+                run_metadata: { key: "value" },
+            },
+        };
+        server
+            .mockEndpoint()
+            .post("/v1/run/agents")
+            .header("x-max-steps-override", "1")
+            .header("x-user-agent", "x-user-agent")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(200)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        const response = await client.runWorkflow({
+            "x-max-steps-override": 1,
+            "x-user-agent": "x-user-agent",
+            template: true,
+            agent_id: "wpid_123",
+        });
+        expect(response).toEqual({
+            run_id: "tsk_123",
+            status: "created",
+            output: {
+                key: "value",
+            },
+            downloaded_files: [
+                {
+                    url: "url",
+                    checksum: "checksum",
+                    filename: "filename",
+                    file_size: 1,
+                    modified_at: "2024-01-15T09:30:00Z",
+                    artifact_id: "artifact_id",
+                },
+            ],
+            recording_url: "recording_url",
+            recording_archived: true,
+            screenshot_urls: ["screenshot_urls"],
+            failure_reason: "failure_reason",
+            created_at: "2025-01-01T00:00:00Z",
+            modified_at: "2025-01-01T00:05:00Z",
+            queued_at: "2024-01-15T09:30:00Z",
+            started_at: "2024-01-15T09:30:00Z",
+            finished_at: "2024-01-15T09:30:00Z",
+            app_url: "app_url",
+            browser_session_id: "browser_session_id",
+            browser_profile_id: "browser_profile_id",
+            max_screenshot_scrolls: 1,
+            script_run: {
+                ai_fallback_triggered: true,
+                script_id: "script_id",
+                script_revision_id: "script_revision_id",
             },
             errors: [
                 {
@@ -281,8 +314,9 @@ describe("SkyvernClient", () => {
                 },
             ],
             step_count: 1,
-            run_with: "run_with",
+            run_with: "agent",
             ai_fallback: true,
+            script_id: "script_id",
             run_request: {
                 workflow_id: "wpid_123",
                 parameters: {
@@ -296,12 +330,19 @@ describe("SkyvernClient", () => {
                 browser_session_id: "browser_session_id",
                 browser_profile_id: "browser_profile_id",
                 max_screenshot_scrolls: 1,
+                max_elapsed_time_minutes: 1,
                 extra_http_headers: {
+                    key: "value",
+                },
+                cdp_connect_headers: {
                     key: "value",
                 },
                 browser_address: "browser_address",
                 ai_fallback: true,
                 run_with: "run_with",
+                run_metadata: {
+                    key: "value",
+                },
             },
         });
     });
@@ -309,11 +350,11 @@ describe("SkyvernClient", () => {
     test("run_workflow (2)", async () => {
         const server = mockServerPool.createServer();
         const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
-        const rawRequestBody = { workflow_id: "workflow_id" };
+        const rawRequestBody = { agent_id: "agent_id", otp_request_id: "otpr_sdk_test" };
         const rawResponseBody = { key: "value" };
         server
             .mockEndpoint()
-            .post("/v1/run/workflows")
+            .post("/v1/otp-bound/run/agents")
             .jsonBody(rawRequestBody)
             .respondWith()
             .statusCode(400)
@@ -322,9 +363,8 @@ describe("SkyvernClient", () => {
 
         await expect(async () => {
             return await client.runWorkflow({
-                body: {
-                    workflow_id: "workflow_id",
-                },
+                agent_id: "agent_id",
+                otp_request_id: "otpr_sdk_test",
             });
         }).rejects.toThrow(Skyvern.BadRequestError);
     });
@@ -332,11 +372,11 @@ describe("SkyvernClient", () => {
     test("run_workflow (3)", async () => {
         const server = mockServerPool.createServer();
         const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
-        const rawRequestBody = { workflow_id: "workflow_id" };
+        const rawRequestBody = { agent_id: "agent_id" };
         const rawResponseBody = { key: "value" };
         server
             .mockEndpoint()
-            .post("/v1/run/workflows")
+            .post("/v1/run/agents")
             .jsonBody(rawRequestBody)
             .respondWith()
             .statusCode(422)
@@ -345,9 +385,7 @@ describe("SkyvernClient", () => {
 
         await expect(async () => {
             return await client.runWorkflow({
-                body: {
-                    workflow_id: "workflow_id",
-                },
+                agent_id: "agent_id",
             });
         }).rejects.toThrow(Skyvern.UnprocessableEntityError);
     });
@@ -362,9 +400,17 @@ describe("SkyvernClient", () => {
             status: "created",
             output: { key: "value" },
             downloaded_files: [
-                { url: "url", checksum: "checksum", filename: "filename", modified_at: "2024-01-15T09:30:00Z" },
+                {
+                    url: "url",
+                    checksum: "checksum",
+                    filename: "filename",
+                    file_size: 1,
+                    modified_at: "2024-01-15T09:30:00Z",
+                    artifact_id: "artifact_id",
+                },
             ],
             recording_url: "recording_url",
+            recording_archived: true,
             screenshot_urls: ["screenshot_urls"],
             failure_reason: "failure_reason",
             created_at: "2025-01-01T00:00:00Z",
@@ -376,7 +422,11 @@ describe("SkyvernClient", () => {
             browser_session_id: "browser_session_id",
             browser_profile_id: "browser_profile_id",
             max_screenshot_scrolls: 1,
-            script_run: { ai_fallback_triggered: true },
+            script_run: {
+                ai_fallback_triggered: true,
+                script_id: "script_id",
+                script_revision_id: "script_revision_id",
+            },
             errors: [{ key: "value" }],
             step_count: 1,
             run_request: {
@@ -394,7 +444,7 @@ describe("SkyvernClient", () => {
                 browser_session_id: "browser_session_id",
                 model: { key: "value" },
                 extra_http_headers: { key: "value" },
-                publish_workflow: true,
+                cdp_connect_headers: { key: "value" },
                 include_action_history_in_verification: true,
                 max_screenshot_scrolls: 1,
                 browser_address: "browser_address",
@@ -416,10 +466,13 @@ describe("SkyvernClient", () => {
                     url: "url",
                     checksum: "checksum",
                     filename: "filename",
+                    file_size: 1,
                     modified_at: "2024-01-15T09:30:00Z",
+                    artifact_id: "artifact_id",
                 },
             ],
             recording_url: "recording_url",
+            recording_archived: true,
             screenshot_urls: ["screenshot_urls"],
             failure_reason: "failure_reason",
             created_at: "2025-01-01T00:00:00Z",
@@ -433,6 +486,8 @@ describe("SkyvernClient", () => {
             max_screenshot_scrolls: 1,
             script_run: {
                 ai_fallback_triggered: true,
+                script_id: "script_id",
+                script_revision_id: "script_revision_id",
             },
             errors: [
                 {
@@ -463,7 +518,9 @@ describe("SkyvernClient", () => {
                 extra_http_headers: {
                     key: "value",
                 },
-                publish_workflow: true,
+                cdp_connect_headers: {
+                    key: "value",
+                },
                 include_action_history_in_verification: true,
                 max_screenshot_scrolls: 1,
                 browser_address: "browser_address",
@@ -533,6 +590,50 @@ describe("SkyvernClient", () => {
         }).rejects.toThrow(Skyvern.UnprocessableEntityError);
     });
 
+    test("bulk_cancel_runs (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = { run_ids: ["run_ids"] };
+        const rawResponseBody = { cancelled: ["cancelled"], failed: ["failed"] };
+        server
+            .mockEndpoint()
+            .post("/v1/runs/cancel")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(200)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        const response = await client.bulkCancelRuns({
+            run_ids: ["run_ids"],
+        });
+        expect(response).toEqual({
+            cancelled: ["cancelled"],
+            failed: ["failed"],
+        });
+    });
+
+    test("bulk_cancel_runs (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = { run_ids: ["run_ids", "run_ids"] };
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .post("/v1/runs/cancel")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(422)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.bulkCancelRuns({
+                run_ids: ["run_ids", "run_ids"],
+            });
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
     test("get_workflows (1)", async () => {
         const server = mockServerPool.createServer();
         const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
@@ -574,29 +675,44 @@ describe("SkyvernClient", () => {
                         },
                     ],
                     finally_block_label: "finally_block_label",
+                    error_code_mapping: {},
+                    workflow_system_prompt: "workflow_system_prompt",
                 },
                 proxy_location: "RESIDENTIAL",
                 webhook_callback_url: "webhook_callback_url",
                 totp_verification_url: "totp_verification_url",
                 totp_identifier: "totp_identifier",
                 persist_browser_session: true,
+                pin_saved_session_ip: true,
+                browser_profile_id: "browser_profile_id",
+                browser_profile_key: "browser_profile_key",
                 model: { key: "value" },
                 status: "published",
                 max_screenshot_scrolls: 1,
+                max_elapsed_time_minutes: 1,
                 extra_http_headers: { key: "value" },
+                cdp_connect_headers: { key: "value" },
                 run_with: "run_with",
                 ai_fallback: true,
                 cache_key: "cache_key",
+                adaptive_caching: true,
+                enable_self_healing: true,
+                code_version: 1,
+                generate_script_on_terminal: true,
                 run_sequentially: true,
                 sequential_key: "sequential_key",
                 folder_id: "folder_id",
                 import_error: "import_error",
+                created_by: "created_by",
+                edited_by: "edited_by",
+                copilot_authored: true,
                 created_at: "2024-01-15T09:30:00Z",
                 modified_at: "2024-01-15T09:30:00Z",
                 deleted_at: "2024-01-15T09:30:00Z",
+                agent_id: "agent_id",
             },
         ];
-        server.mockEndpoint().get("/v1/workflows").respondWith().statusCode(200).jsonBody(rawResponseBody).build();
+        server.mockEndpoint().get("/v1/agents").respondWith().statusCode(200).jsonBody(rawResponseBody).build();
 
         const response = await client.getWorkflows({
             page: 1,
@@ -646,30 +762,47 @@ describe("SkyvernClient", () => {
                         },
                     ],
                     finally_block_label: "finally_block_label",
+                    error_code_mapping: {},
+                    workflow_system_prompt: "workflow_system_prompt",
                 },
                 proxy_location: "RESIDENTIAL",
                 webhook_callback_url: "webhook_callback_url",
                 totp_verification_url: "totp_verification_url",
                 totp_identifier: "totp_identifier",
                 persist_browser_session: true,
+                pin_saved_session_ip: true,
+                browser_profile_id: "browser_profile_id",
+                browser_profile_key: "browser_profile_key",
                 model: {
                     key: "value",
                 },
                 status: "published",
                 max_screenshot_scrolls: 1,
+                max_elapsed_time_minutes: 1,
                 extra_http_headers: {
+                    key: "value",
+                },
+                cdp_connect_headers: {
                     key: "value",
                 },
                 run_with: "run_with",
                 ai_fallback: true,
                 cache_key: "cache_key",
+                adaptive_caching: true,
+                enable_self_healing: true,
+                code_version: 1,
+                generate_script_on_terminal: true,
                 run_sequentially: true,
                 sequential_key: "sequential_key",
                 folder_id: "folder_id",
                 import_error: "import_error",
+                created_by: "created_by",
+                edited_by: "edited_by",
+                copilot_authored: true,
                 created_at: "2024-01-15T09:30:00Z",
                 modified_at: "2024-01-15T09:30:00Z",
                 deleted_at: "2024-01-15T09:30:00Z",
+                agent_id: "agent_id",
             },
         ]);
     });
@@ -679,7 +812,7 @@ describe("SkyvernClient", () => {
         const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
 
         const rawResponseBody = { key: "value" };
-        server.mockEndpoint().get("/v1/workflows").respondWith().statusCode(422).jsonBody(rawResponseBody).build();
+        server.mockEndpoint().get("/v1/agents").respondWith().statusCode(422).jsonBody(rawResponseBody).build();
 
         await expect(async () => {
             return await client.getWorkflows();
@@ -726,30 +859,45 @@ describe("SkyvernClient", () => {
                     },
                 ],
                 finally_block_label: "finally_block_label",
+                error_code_mapping: { key: "value" },
+                workflow_system_prompt: "workflow_system_prompt",
             },
             proxy_location: "RESIDENTIAL",
             webhook_callback_url: "webhook_callback_url",
             totp_verification_url: "totp_verification_url",
             totp_identifier: "totp_identifier",
             persist_browser_session: true,
+            pin_saved_session_ip: true,
+            browser_profile_id: "browser_profile_id",
+            browser_profile_key: "browser_profile_key",
             model: { key: "value" },
             status: "published",
             max_screenshot_scrolls: 1,
+            max_elapsed_time_minutes: 1,
             extra_http_headers: { key: "value" },
+            cdp_connect_headers: { key: "value" },
             run_with: "run_with",
             ai_fallback: true,
             cache_key: "cache_key",
+            adaptive_caching: true,
+            enable_self_healing: true,
+            code_version: 1,
+            generate_script_on_terminal: true,
             run_sequentially: true,
             sequential_key: "sequential_key",
             folder_id: "folder_id",
             import_error: "import_error",
+            created_by: "created_by",
+            edited_by: "edited_by",
+            copilot_authored: true,
             created_at: "2024-01-15T09:30:00Z",
             modified_at: "2024-01-15T09:30:00Z",
             deleted_at: "2024-01-15T09:30:00Z",
+            agent_id: "agent_id",
         };
         server
             .mockEndpoint()
-            .post("/v1/workflows")
+            .post("/v1/agents")
             .jsonBody(rawRequestBody)
             .respondWith()
             .statusCode(200)
@@ -796,30 +944,49 @@ describe("SkyvernClient", () => {
                     },
                 ],
                 finally_block_label: "finally_block_label",
+                error_code_mapping: {
+                    key: "value",
+                },
+                workflow_system_prompt: "workflow_system_prompt",
             },
             proxy_location: "RESIDENTIAL",
             webhook_callback_url: "webhook_callback_url",
             totp_verification_url: "totp_verification_url",
             totp_identifier: "totp_identifier",
             persist_browser_session: true,
+            pin_saved_session_ip: true,
+            browser_profile_id: "browser_profile_id",
+            browser_profile_key: "browser_profile_key",
             model: {
                 key: "value",
             },
             status: "published",
             max_screenshot_scrolls: 1,
+            max_elapsed_time_minutes: 1,
             extra_http_headers: {
+                key: "value",
+            },
+            cdp_connect_headers: {
                 key: "value",
             },
             run_with: "run_with",
             ai_fallback: true,
             cache_key: "cache_key",
+            adaptive_caching: true,
+            enable_self_healing: true,
+            code_version: 1,
+            generate_script_on_terminal: true,
             run_sequentially: true,
             sequential_key: "sequential_key",
             folder_id: "folder_id",
             import_error: "import_error",
+            created_by: "created_by",
+            edited_by: "edited_by",
+            copilot_authored: true,
             created_at: "2024-01-15T09:30:00Z",
             modified_at: "2024-01-15T09:30:00Z",
             deleted_at: "2024-01-15T09:30:00Z",
+            agent_id: "agent_id",
         });
     });
 
@@ -830,7 +997,7 @@ describe("SkyvernClient", () => {
         const rawResponseBody = { key: "value" };
         server
             .mockEndpoint()
-            .post("/v1/workflows")
+            .post("/v1/agents")
             .jsonBody(rawRequestBody)
             .respondWith()
             .statusCode(422)
@@ -884,30 +1051,45 @@ describe("SkyvernClient", () => {
                     },
                 ],
                 finally_block_label: "finally_block_label",
+                error_code_mapping: { key: "value" },
+                workflow_system_prompt: "workflow_system_prompt",
             },
             proxy_location: "RESIDENTIAL",
             webhook_callback_url: "webhook_callback_url",
             totp_verification_url: "totp_verification_url",
             totp_identifier: "totp_identifier",
             persist_browser_session: true,
+            pin_saved_session_ip: true,
+            browser_profile_id: "browser_profile_id",
+            browser_profile_key: "browser_profile_key",
             model: { key: "value" },
             status: "published",
             max_screenshot_scrolls: 1,
+            max_elapsed_time_minutes: 1,
             extra_http_headers: { key: "value" },
+            cdp_connect_headers: { key: "value" },
             run_with: "run_with",
             ai_fallback: true,
             cache_key: "cache_key",
+            adaptive_caching: true,
+            enable_self_healing: true,
+            code_version: 1,
+            generate_script_on_terminal: true,
             run_sequentially: true,
             sequential_key: "sequential_key",
             folder_id: "folder_id",
             import_error: "import_error",
+            created_by: "created_by",
+            edited_by: "edited_by",
+            copilot_authored: true,
             created_at: "2024-01-15T09:30:00Z",
             modified_at: "2024-01-15T09:30:00Z",
             deleted_at: "2024-01-15T09:30:00Z",
+            agent_id: "agent_id",
         };
         server
             .mockEndpoint()
-            .post("/v1/workflows/wpid_123")
+            .post("/v1/agents/wpid_123")
             .jsonBody(rawRequestBody)
             .respondWith()
             .statusCode(200)
@@ -951,30 +1133,49 @@ describe("SkyvernClient", () => {
                     },
                 ],
                 finally_block_label: "finally_block_label",
+                error_code_mapping: {
+                    key: "value",
+                },
+                workflow_system_prompt: "workflow_system_prompt",
             },
             proxy_location: "RESIDENTIAL",
             webhook_callback_url: "webhook_callback_url",
             totp_verification_url: "totp_verification_url",
             totp_identifier: "totp_identifier",
             persist_browser_session: true,
+            pin_saved_session_ip: true,
+            browser_profile_id: "browser_profile_id",
+            browser_profile_key: "browser_profile_key",
             model: {
                 key: "value",
             },
             status: "published",
             max_screenshot_scrolls: 1,
+            max_elapsed_time_minutes: 1,
             extra_http_headers: {
+                key: "value",
+            },
+            cdp_connect_headers: {
                 key: "value",
             },
             run_with: "run_with",
             ai_fallback: true,
             cache_key: "cache_key",
+            adaptive_caching: true,
+            enable_self_healing: true,
+            code_version: 1,
+            generate_script_on_terminal: true,
             run_sequentially: true,
             sequential_key: "sequential_key",
             folder_id: "folder_id",
             import_error: "import_error",
+            created_by: "created_by",
+            edited_by: "edited_by",
+            copilot_authored: true,
             created_at: "2024-01-15T09:30:00Z",
             modified_at: "2024-01-15T09:30:00Z",
             deleted_at: "2024-01-15T09:30:00Z",
+            agent_id: "agent_id",
         });
     });
 
@@ -985,7 +1186,7 @@ describe("SkyvernClient", () => {
         const rawResponseBody = { key: "value" };
         server
             .mockEndpoint()
-            .post("/v1/workflows/workflow_id")
+            .post("/v1/agents/workflow_id")
             .jsonBody(rawRequestBody)
             .respondWith()
             .statusCode(422)
@@ -1004,7 +1205,7 @@ describe("SkyvernClient", () => {
         const rawResponseBody = { key: "value" };
         server
             .mockEndpoint()
-            .post("/v1/workflows/wpid_123/delete")
+            .post("/v1/agents/wpid_123/delete")
             .respondWith()
             .statusCode(200)
             .jsonBody(rawResponseBody)
@@ -1023,7 +1224,7 @@ describe("SkyvernClient", () => {
         const rawResponseBody = { key: "value" };
         server
             .mockEndpoint()
-            .post("/v1/workflows/workflow_id/delete")
+            .post("/v1/agents/workflow_id/delete")
             .respondWith()
             .statusCode(422)
             .jsonBody(rawResponseBody)
@@ -1034,88 +1235,1253 @@ describe("SkyvernClient", () => {
         }).rejects.toThrow(Skyvern.UnprocessableEntityError);
     });
 
-    test("get_artifact (1)", async () => {
+    test("get_folders (1)", async () => {
         const server = mockServerPool.createServer();
         const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
 
+        const rawResponseBody = [
+            {
+                title: "title",
+                description: "description",
+                folder_id: "folder_id",
+                organization_id: "organization_id",
+                workflow_count: 1,
+                created_at: "2024-01-15T09:30:00Z",
+                modified_at: "2024-01-15T09:30:00Z",
+            },
+        ];
+        server.mockEndpoint().get("/v1/folders").respondWith().statusCode(200).jsonBody(rawResponseBody).build();
+
+        const response = await client.getFolders({
+            page: 1,
+            page_size: 1,
+            search: "search",
+        });
+        expect(response).toEqual([
+            {
+                title: "title",
+                description: "description",
+                folder_id: "folder_id",
+                organization_id: "organization_id",
+                workflow_count: 1,
+                created_at: "2024-01-15T09:30:00Z",
+                modified_at: "2024-01-15T09:30:00Z",
+            },
+        ]);
+    });
+
+    test("get_folders (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server.mockEndpoint().get("/v1/folders").respondWith().statusCode(422).jsonBody(rawResponseBody).build();
+
+        await expect(async () => {
+            return await client.getFolders();
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
+    test("create_folder (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = { title: "title" };
         const rawResponseBody = {
-            created_at: "2023-01-01T00:00:00Z",
-            modified_at: "2023-01-01T00:00:00Z",
-            artifact_id: "artifact_id",
-            artifact_type: "recording",
-            uri: "uri",
-            task_id: "task_id",
-            step_id: "step_id",
-            workflow_run_id: "workflow_run_id",
-            workflow_run_block_id: "workflow_run_block_id",
-            run_id: "run_id",
-            observer_cruise_id: "observer_cruise_id",
-            observer_thought_id: "observer_thought_id",
-            ai_suggestion_id: "ai_suggestion_id",
-            signed_url: "signed_url",
+            title: "title",
+            description: "description",
+            folder_id: "folder_id",
             organization_id: "organization_id",
+            workflow_count: 1,
+            created_at: "2024-01-15T09:30:00Z",
+            modified_at: "2024-01-15T09:30:00Z",
         };
         server
             .mockEndpoint()
-            .get("/v1/artifacts/artifact_id")
+            .post("/v1/folders")
+            .jsonBody(rawRequestBody)
             .respondWith()
             .statusCode(200)
             .jsonBody(rawResponseBody)
             .build();
 
-        const response = await client.getArtifact("artifact_id");
+        const response = await client.createFolder({
+            title: "title",
+        });
         expect(response).toEqual({
-            created_at: "2023-01-01T00:00:00Z",
-            modified_at: "2023-01-01T00:00:00Z",
-            artifact_id: "artifact_id",
-            artifact_type: "recording",
-            uri: "uri",
-            task_id: "task_id",
-            step_id: "step_id",
-            workflow_run_id: "workflow_run_id",
-            workflow_run_block_id: "workflow_run_block_id",
-            run_id: "run_id",
-            observer_cruise_id: "observer_cruise_id",
-            observer_thought_id: "observer_thought_id",
-            ai_suggestion_id: "ai_suggestion_id",
-            signed_url: "signed_url",
+            title: "title",
+            description: "description",
+            folder_id: "folder_id",
             organization_id: "organization_id",
+            workflow_count: 1,
+            created_at: "2024-01-15T09:30:00Z",
+            modified_at: "2024-01-15T09:30:00Z",
         });
     });
 
-    test("get_artifact (2)", async () => {
+    test("create_folder (2)", async () => {
         const server = mockServerPool.createServer();
         const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
-
+        const rawRequestBody = { title: "x" };
         const rawResponseBody = { key: "value" };
         server
             .mockEndpoint()
-            .get("/v1/artifacts/artifact_id")
+            .post("/v1/folders")
+            .jsonBody(rawRequestBody)
             .respondWith()
-            .statusCode(404)
+            .statusCode(400)
             .jsonBody(rawResponseBody)
             .build();
 
         await expect(async () => {
-            return await client.getArtifact("artifact_id");
-        }).rejects.toThrow(Skyvern.NotFoundError);
+            return await client.createFolder({
+                title: "x",
+            });
+        }).rejects.toThrow(Skyvern.BadRequestError);
     });
 
-    test("get_artifact (3)", async () => {
+    test("create_folder (3)", async () => {
         const server = mockServerPool.createServer();
         const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
-
+        const rawRequestBody = { title: "x" };
         const rawResponseBody = { key: "value" };
         server
             .mockEndpoint()
-            .get("/v1/artifacts/artifact_id")
+            .post("/v1/folders")
+            .jsonBody(rawRequestBody)
             .respondWith()
             .statusCode(422)
             .jsonBody(rawResponseBody)
             .build();
 
         await expect(async () => {
-            return await client.getArtifact("artifact_id");
+            return await client.createFolder({
+                title: "x",
+            });
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
+    test("get_folder (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = {
+            title: "title",
+            description: "description",
+            folder_id: "folder_id",
+            organization_id: "organization_id",
+            workflow_count: 1,
+            created_at: "2024-01-15T09:30:00Z",
+            modified_at: "2024-01-15T09:30:00Z",
+        };
+        server
+            .mockEndpoint()
+            .get("/v1/folders/fld_123")
+            .respondWith()
+            .statusCode(200)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        const response = await client.getFolder("fld_123");
+        expect(response).toEqual({
+            title: "title",
+            description: "description",
+            folder_id: "folder_id",
+            organization_id: "organization_id",
+            workflow_count: 1,
+            created_at: "2024-01-15T09:30:00Z",
+            modified_at: "2024-01-15T09:30:00Z",
+        });
+    });
+
+    test("get_folder (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .get("/v1/folders/folder_id")
+            .respondWith()
+            .statusCode(404)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.getFolder("folder_id");
+        }).rejects.toThrow(Skyvern.NotFoundError);
+    });
+
+    test("get_folder (3)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .get("/v1/folders/folder_id")
+            .respondWith()
+            .statusCode(422)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.getFolder("folder_id");
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
+    test("update_folder (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = {};
+        const rawResponseBody = {
+            title: "title",
+            description: "description",
+            folder_id: "folder_id",
+            organization_id: "organization_id",
+            workflow_count: 1,
+            created_at: "2024-01-15T09:30:00Z",
+            modified_at: "2024-01-15T09:30:00Z",
+        };
+        server
+            .mockEndpoint()
+            .put("/v1/folders/fld_123")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(200)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        const response = await client.updateFolder("fld_123");
+        expect(response).toEqual({
+            title: "title",
+            description: "description",
+            folder_id: "folder_id",
+            organization_id: "organization_id",
+            workflow_count: 1,
+            created_at: "2024-01-15T09:30:00Z",
+            modified_at: "2024-01-15T09:30:00Z",
+        });
+    });
+
+    test("update_folder (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = {};
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .put("/v1/folders/folder_id")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(404)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.updateFolder("folder_id");
+        }).rejects.toThrow(Skyvern.NotFoundError);
+    });
+
+    test("update_folder (3)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = {};
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .put("/v1/folders/folder_id")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(422)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.updateFolder("folder_id");
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
+    test("delete_folder (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .delete("/v1/folders/fld_123")
+            .respondWith()
+            .statusCode(200)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        const response = await client.deleteFolder("fld_123", {
+            delete_workflows: true,
+        });
+        expect(response).toEqual({
+            key: "value",
+        });
+    });
+
+    test("delete_folder (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .delete("/v1/folders/folder_id")
+            .respondWith()
+            .statusCode(404)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.deleteFolder("folder_id");
+        }).rejects.toThrow(Skyvern.NotFoundError);
+    });
+
+    test("delete_folder (3)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .delete("/v1/folders/folder_id")
+            .respondWith()
+            .statusCode(422)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.deleteFolder("folder_id");
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
+    test("get_run_tags (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = {
+            workflow_run_id: "workflow_run_id",
+            tags: [{ key: "key", value: "value", source: "source", set_at: "2024-01-15T09:30:00Z", set_by: "set_by" }],
+        };
+        server
+            .mockEndpoint()
+            .get("/v1/runs/wr_123/tags")
+            .respondWith()
+            .statusCode(200)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        const response = await client.getRunTags("wr_123");
+        expect(response).toEqual({
+            workflow_run_id: "workflow_run_id",
+            tags: [
+                {
+                    key: "key",
+                    value: "value",
+                    source: "source",
+                    set_at: "2024-01-15T09:30:00Z",
+                    set_by: "set_by",
+                },
+            ],
+        });
+    });
+
+    test("get_run_tags (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .get("/v1/runs/workflow_run_id/tags")
+            .respondWith()
+            .statusCode(404)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.getRunTags("workflow_run_id");
+        }).rejects.toThrow(Skyvern.NotFoundError);
+    });
+
+    test("get_run_tags (3)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .get("/v1/runs/workflow_run_id/tags")
+            .respondWith()
+            .statusCode(422)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.getRunTags("workflow_run_id");
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
+    test("apply_run_tags (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = {};
+        const rawResponseBody = {
+            workflow_run_id: "workflow_run_id",
+            tags: [{ key: "key", value: "value", source: "source", set_at: "2024-01-15T09:30:00Z", set_by: "set_by" }],
+        };
+        server
+            .mockEndpoint()
+            .post("/v1/runs/wr_123/tags")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(200)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        const response = await client.applyRunTags("wr_123", {});
+        expect(response).toEqual({
+            workflow_run_id: "workflow_run_id",
+            tags: [
+                {
+                    key: "key",
+                    value: "value",
+                    source: "source",
+                    set_at: "2024-01-15T09:30:00Z",
+                    set_by: "set_by",
+                },
+            ],
+        });
+    });
+
+    test("apply_run_tags (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = {};
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .post("/v1/runs/workflow_run_id/tags")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(404)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.applyRunTags("workflow_run_id", {});
+        }).rejects.toThrow(Skyvern.NotFoundError);
+    });
+
+    test("apply_run_tags (3)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = {};
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .post("/v1/runs/workflow_run_id/tags")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(422)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.applyRunTags("workflow_run_id", {});
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
+    test("delete_run_tag (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = {
+            workflow_run_id: "workflow_run_id",
+            tags: [{ key: "key", value: "value", source: "source", set_at: "2024-01-15T09:30:00Z", set_by: "set_by" }],
+        };
+        server
+            .mockEndpoint()
+            .delete("/v1/runs/wr_123/tags/env")
+            .respondWith()
+            .statusCode(200)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        const response = await client.deleteRunTag("wr_123", "env");
+        expect(response).toEqual({
+            workflow_run_id: "workflow_run_id",
+            tags: [
+                {
+                    key: "key",
+                    value: "value",
+                    source: "source",
+                    set_at: "2024-01-15T09:30:00Z",
+                    set_by: "set_by",
+                },
+            ],
+        });
+    });
+
+    test("delete_run_tag (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .delete("/v1/runs/workflow_run_id/tags/key")
+            .respondWith()
+            .statusCode(404)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.deleteRunTag("workflow_run_id", "key");
+        }).rejects.toThrow(Skyvern.NotFoundError);
+    });
+
+    test("delete_run_tag (3)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .delete("/v1/runs/workflow_run_id/tags/key")
+            .respondWith()
+            .statusCode(422)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.deleteRunTag("workflow_run_id", "key");
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
+    test("get_run_tag_history (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = {
+            workflow_run_id: "workflow_run_id",
+            events: [
+                {
+                    tag_event_id: "tag_event_id",
+                    key: "key",
+                    value: "value",
+                    event_type: "event_type",
+                    source: "source",
+                    set_at: "2024-01-15T09:30:00Z",
+                    set_by: "set_by",
+                    superseded_at: "2024-01-15T09:30:00Z",
+                },
+            ],
+        };
+        server
+            .mockEndpoint()
+            .get("/v1/runs/wr_123/tags/history")
+            .respondWith()
+            .statusCode(200)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        const response = await client.getRunTagHistory("wr_123", {
+            limit: 1,
+            since: "2024-01-15T09:30:00Z",
+            key: "key",
+        });
+        expect(response).toEqual({
+            workflow_run_id: "workflow_run_id",
+            events: [
+                {
+                    tag_event_id: "tag_event_id",
+                    key: "key",
+                    value: "value",
+                    event_type: "event_type",
+                    source: "source",
+                    set_at: "2024-01-15T09:30:00Z",
+                    set_by: "set_by",
+                    superseded_at: "2024-01-15T09:30:00Z",
+                },
+            ],
+        });
+    });
+
+    test("get_run_tag_history (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .get("/v1/runs/workflow_run_id/tags/history")
+            .respondWith()
+            .statusCode(404)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.getRunTagHistory("workflow_run_id");
+        }).rejects.toThrow(Skyvern.NotFoundError);
+    });
+
+    test("get_run_tag_history (3)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .get("/v1/runs/workflow_run_id/tags/history")
+            .respondWith()
+            .statusCode(422)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.getRunTagHistory("workflow_run_id");
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
+    test("list_tag_keys (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = [{ key: "key", description: "description", workflow_count: 1 }];
+        server.mockEndpoint().get("/v1/tag-keys").respondWith().statusCode(200).jsonBody(rawResponseBody).build();
+
+        const response = await client.listTagKeys();
+        expect(response).toEqual([
+            {
+                key: "key",
+                description: "description",
+                workflow_count: 1,
+            },
+        ]);
+    });
+
+    test("list_tag_keys (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server.mockEndpoint().get("/v1/tag-keys").respondWith().statusCode(422).jsonBody(rawResponseBody).build();
+
+        await expect(async () => {
+            return await client.listTagKeys();
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
+    test("delete_tag_key (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = {
+            key: "key",
+            removed_from_workflow_count: 1,
+            removed_from_run_count: 1,
+            removed_count: 1,
+        };
+        server
+            .mockEndpoint()
+            .delete("/v1/tag-keys/env")
+            .respondWith()
+            .statusCode(200)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        const response = await client.deleteTagKey("env");
+        expect(response).toEqual({
+            key: "key",
+            removed_from_workflow_count: 1,
+            removed_from_run_count: 1,
+            removed_count: 1,
+        });
+    });
+
+    test("delete_tag_key (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .delete("/v1/tag-keys/key")
+            .respondWith()
+            .statusCode(404)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.deleteTagKey("key");
+        }).rejects.toThrow(Skyvern.NotFoundError);
+    });
+
+    test("delete_tag_key (3)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .delete("/v1/tag-keys/key")
+            .respondWith()
+            .statusCode(422)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.deleteTagKey("key");
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
+    test("update_tag_key (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = {};
+        const rawResponseBody = { key: "key", description: "description", workflow_count: 1 };
+        server
+            .mockEndpoint()
+            .patch("/v1/tag-keys/key")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(200)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        const response = await client.updateTagKey("key");
+        expect(response).toEqual({
+            key: "key",
+            description: "description",
+            workflow_count: 1,
+        });
+    });
+
+    test("update_tag_key (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = {};
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .patch("/v1/tag-keys/key")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(404)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.updateTagKey("key");
+        }).rejects.toThrow(Skyvern.NotFoundError);
+    });
+
+    test("update_tag_key (3)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = {};
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .patch("/v1/tag-keys/key")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(422)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.updateTagKey("key");
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
+    test("list_tag_values (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = [{ key: "key", value: "value", color: "color", workflow_count: 1 }];
+        server.mockEndpoint().get("/v1/tag-values").respondWith().statusCode(200).jsonBody(rawResponseBody).build();
+
+        const response = await client.listTagValues({
+            key: "key",
+        });
+        expect(response).toEqual([
+            {
+                key: "key",
+                value: "value",
+                color: "color",
+                workflow_count: 1,
+            },
+        ]);
+    });
+
+    test("list_tag_values (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server.mockEndpoint().get("/v1/tag-values").respondWith().statusCode(422).jsonBody(rawResponseBody).build();
+
+        await expect(async () => {
+            return await client.listTagValues();
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
+    test("delete_tag_value (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = { value: "value" };
+        const rawResponseBody = {
+            key: "key",
+            value: "value",
+            removed_from_workflow_count: 1,
+            removed_from_run_count: 1,
+            removed_count: 1,
+        };
+        server
+            .mockEndpoint()
+            .delete("/v1/tag-values/env")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(200)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        const response = await client.deleteTagValue("env", {
+            value: "value",
+        });
+        expect(response).toEqual({
+            key: "key",
+            value: "value",
+            removed_from_workflow_count: 1,
+            removed_from_run_count: 1,
+            removed_count: 1,
+        });
+    });
+
+    test("delete_tag_value (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = { value: "value" };
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .delete("/v1/tag-values/key")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(404)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.deleteTagValue("key", {
+                value: "value",
+            });
+        }).rejects.toThrow(Skyvern.NotFoundError);
+    });
+
+    test("delete_tag_value (3)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = { value: "value" };
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .delete("/v1/tag-values/key")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(422)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.deleteTagValue("key", {
+                value: "value",
+            });
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
+    test("update_tag_value (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = { value: "value", color: "color" };
+        const rawResponseBody = { key: "key", value: "value", color: "color", workflow_count: 1 };
+        server
+            .mockEndpoint()
+            .patch("/v1/tag-values/env")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(200)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        const response = await client.updateTagValue("env", {
+            value: "value",
+            color: "color",
+        });
+        expect(response).toEqual({
+            key: "key",
+            value: "value",
+            color: "color",
+            workflow_count: 1,
+        });
+    });
+
+    test("update_tag_value (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = { value: "value", color: "color" };
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .patch("/v1/tag-values/key")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(404)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.updateTagValue("key", {
+                value: "value",
+                color: "color",
+            });
+        }).rejects.toThrow(Skyvern.NotFoundError);
+    });
+
+    test("update_tag_value (3)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = { value: "value", color: "color" };
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .patch("/v1/tag-values/key")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(422)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.updateTagValue("key", {
+                value: "value",
+                color: "color",
+            });
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
+    test("rename_tag_value (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = { value: "value", new_value: "new_value" };
+        const rawResponseBody = { key: "key", value: "value", color: "color", renamed_workflow_count: 1 };
+        server
+            .mockEndpoint()
+            .patch("/v1/tag-values/env/rename")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(200)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        const response = await client.renameTagValue("env", {
+            value: "value",
+            new_value: "new_value",
+        });
+        expect(response).toEqual({
+            key: "key",
+            value: "value",
+            color: "color",
+            renamed_workflow_count: 1,
+        });
+    });
+
+    test("rename_tag_value (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = { value: "value", new_value: "new_value" };
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .patch("/v1/tag-values/key/rename")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(404)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.renameTagValue("key", {
+                value: "value",
+                new_value: "new_value",
+            });
+        }).rejects.toThrow(Skyvern.NotFoundError);
+    });
+
+    test("rename_tag_value (3)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = { value: "value", new_value: "new_value" };
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .patch("/v1/tag-values/key/rename")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(409)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.renameTagValue("key", {
+                value: "value",
+                new_value: "new_value",
+            });
+        }).rejects.toThrow(Skyvern.ConflictError);
+    });
+
+    test("rename_tag_value (4)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = { value: "value", new_value: "new_value" };
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .patch("/v1/tag-values/key/rename")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(422)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.renameTagValue("key", {
+                value: "value",
+                new_value: "new_value",
+            });
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
+    test("batch_get_workflow_tags (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { workflow_tags: { key: [{ value: "value" }] } };
+        server.mockEndpoint().get("/v1/workflow-tags").respondWith().statusCode(200).jsonBody(rawResponseBody).build();
+
+        const response = await client.batchGetWorkflowTags({
+            workflow_permanent_ids: "workflow_permanent_ids",
+        });
+        expect(response).toEqual({
+            workflow_tags: {
+                key: [
+                    {
+                        value: "value",
+                    },
+                ],
+            },
+        });
+    });
+
+    test("batch_get_workflow_tags (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server.mockEndpoint().get("/v1/workflow-tags").respondWith().statusCode(400).jsonBody(rawResponseBody).build();
+
+        await expect(async () => {
+            return await client.batchGetWorkflowTags();
+        }).rejects.toThrow(Skyvern.BadRequestError);
+    });
+
+    test("batch_get_workflow_tags (3)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server.mockEndpoint().get("/v1/workflow-tags").respondWith().statusCode(422).jsonBody(rawResponseBody).build();
+
+        await expect(async () => {
+            return await client.batchGetWorkflowTags();
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
+    test("batch_get_workflow_tags_post (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = {};
+        const rawResponseBody = { workflow_tags: { key: [{ value: "value" }] } };
+        server
+            .mockEndpoint()
+            .post("/v1/workflow-tags")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(200)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        const response = await client.batchGetWorkflowTagsPost();
+        expect(response).toEqual({
+            workflow_tags: {
+                key: [
+                    {
+                        value: "value",
+                    },
+                ],
+            },
+        });
+    });
+
+    test("batch_get_workflow_tags_post (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = {};
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .post("/v1/workflow-tags")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(400)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.batchGetWorkflowTagsPost();
+        }).rejects.toThrow(Skyvern.BadRequestError);
+    });
+
+    test("batch_get_workflow_tags_post (3)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = {};
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .post("/v1/workflow-tags")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(422)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.batchGetWorkflowTagsPost();
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
+    test("batch_get_run_tags (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { run_tags: { key: [{ value: "value" }] } };
+        server.mockEndpoint().get("/v1/run-tags").respondWith().statusCode(200).jsonBody(rawResponseBody).build();
+
+        const response = await client.batchGetRunTags({
+            workflow_run_ids: "workflow_run_ids",
+        });
+        expect(response).toEqual({
+            run_tags: {
+                key: [
+                    {
+                        value: "value",
+                    },
+                ],
+            },
+        });
+    });
+
+    test("batch_get_run_tags (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server.mockEndpoint().get("/v1/run-tags").respondWith().statusCode(400).jsonBody(rawResponseBody).build();
+
+        await expect(async () => {
+            return await client.batchGetRunTags();
+        }).rejects.toThrow(Skyvern.BadRequestError);
+    });
+
+    test("batch_get_run_tags (3)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server.mockEndpoint().get("/v1/run-tags").respondWith().statusCode(422).jsonBody(rawResponseBody).build();
+
+        await expect(async () => {
+            return await client.batchGetRunTags();
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
+    test("batch_get_run_tags_post (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = {};
+        const rawResponseBody = { run_tags: { key: [{ value: "value" }] } };
+        server
+            .mockEndpoint()
+            .post("/v1/run-tags")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(200)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        const response = await client.batchGetRunTagsPost();
+        expect(response).toEqual({
+            run_tags: {
+                key: [
+                    {
+                        value: "value",
+                    },
+                ],
+            },
+        });
+    });
+
+    test("batch_get_run_tags_post (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = {};
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .post("/v1/run-tags")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(400)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.batchGetRunTagsPost();
+        }).rejects.toThrow(Skyvern.BadRequestError);
+    });
+
+    test("batch_get_run_tags_post (3)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = {};
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .post("/v1/run-tags")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(422)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.batchGetRunTagsPost();
         }).rejects.toThrow(Skyvern.UnprocessableEntityError);
     });
 
@@ -1130,15 +2496,20 @@ describe("SkyvernClient", () => {
                 artifact_id: "artifact_id",
                 artifact_type: "recording",
                 uri: "uri",
+                bundle_key: "bundle_key",
+                checksum: "checksum",
+                file_size: 1,
                 task_id: "task_id",
                 step_id: "step_id",
                 workflow_run_id: "workflow_run_id",
                 workflow_run_block_id: "workflow_run_block_id",
                 run_id: "run_id",
+                browser_session_id: "browser_session_id",
                 observer_cruise_id: "observer_cruise_id",
                 observer_thought_id: "observer_thought_id",
                 ai_suggestion_id: "ai_suggestion_id",
                 signed_url: "signed_url",
+                archived: true,
                 organization_id: "organization_id",
             },
         ];
@@ -1158,15 +2529,20 @@ describe("SkyvernClient", () => {
                 artifact_id: "artifact_id",
                 artifact_type: "recording",
                 uri: "uri",
+                bundle_key: "bundle_key",
+                checksum: "checksum",
+                file_size: 1,
                 task_id: "task_id",
                 step_id: "step_id",
                 workflow_run_id: "workflow_run_id",
                 workflow_run_block_id: "workflow_run_block_id",
                 run_id: "run_id",
+                browser_session_id: "browser_session_id",
                 observer_cruise_id: "observer_cruise_id",
                 observer_thought_id: "observer_thought_id",
                 ai_suggestion_id: "ai_suggestion_id",
                 signed_url: "signed_url",
+                archived: true,
                 organization_id: "organization_id",
             },
         ]);
@@ -1194,7 +2570,18 @@ describe("SkyvernClient", () => {
         const server = mockServerPool.createServer();
         const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
 
-        const rawResponseBody = { key: "value" };
+        const rawResponseBody = {
+            run_id: "run_id",
+            run_type: "run_type",
+            default_webhook_url: "default_webhook_url",
+            target_webhook_url: "target_webhook_url",
+            payload: "payload",
+            headers: { key: "value" },
+            status_code: 1,
+            latency_ms: 1,
+            response_body: "response_body",
+            error: "error",
+        };
         server
             .mockEndpoint()
             .post("/v1/runs/tsk_123/retry_webhook")
@@ -1205,7 +2592,18 @@ describe("SkyvernClient", () => {
 
         const response = await client.retryRunWebhook("tsk_123");
         expect(response).toEqual({
-            key: "value",
+            run_id: "run_id",
+            run_type: "run_type",
+            default_webhook_url: "default_webhook_url",
+            target_webhook_url: "target_webhook_url",
+            payload: "payload",
+            headers: {
+                key: "value",
+            },
+            status_code: 1,
+            latency_ms: 1,
+            response_body: "response_body",
+            error: "error",
         });
     });
 
@@ -1247,6 +2645,7 @@ describe("SkyvernClient", () => {
                     output: { key: "value" },
                     continue_on_failure: true,
                     failure_reason: "failure_reason",
+                    error_codes: ["error_codes"],
                     engine: "skyvern-1.0",
                     task_id: "task_id",
                     url: "url",
@@ -1260,6 +2659,7 @@ describe("SkyvernClient", () => {
                     created_at: "2024-01-15T09:30:00Z",
                     modified_at: "2024-01-15T09:30:00Z",
                     include_action_history_in_verification: true,
+                    include_extracted_text: true,
                     duration: 1.1,
                     loop_values: [],
                     current_value: "current_value",
@@ -1268,6 +2668,7 @@ describe("SkyvernClient", () => {
                     attachments: ["attachments"],
                     subject: "subject",
                     body: "body",
+                    prompt: "prompt",
                     instructions: "instructions",
                     positive_descriptor: "positive_descriptor",
                     negative_descriptor: "negative_descriptor",
@@ -1275,6 +2676,8 @@ describe("SkyvernClient", () => {
                     executed_branch_expression: "executed_branch_expression",
                     executed_branch_result: true,
                     executed_branch_next_block: "executed_branch_next_block",
+                    script_run: {},
+                    downloaded_file_count: 1,
                 },
                 thought: {
                     thought_id: "thought_id",
@@ -1296,6 +2699,7 @@ describe("SkyvernClient", () => {
                     reasoning_token_count: 1,
                     cached_token_count: 1,
                     thought_cost: 1.1,
+                    last_llm_model: "last_llm_model",
                     created_at: "2024-01-15T09:30:00Z",
                     modified_at: "2024-01-15T09:30:00Z",
                 },
@@ -1330,6 +2734,7 @@ describe("SkyvernClient", () => {
                     },
                     continue_on_failure: true,
                     failure_reason: "failure_reason",
+                    error_codes: ["error_codes"],
                     engine: "skyvern-1.0",
                     task_id: "task_id",
                     url: "url",
@@ -1351,6 +2756,7 @@ describe("SkyvernClient", () => {
                     created_at: "2024-01-15T09:30:00Z",
                     modified_at: "2024-01-15T09:30:00Z",
                     include_action_history_in_verification: true,
+                    include_extracted_text: true,
                     duration: 1.1,
                     loop_values: [],
                     current_value: "current_value",
@@ -1359,6 +2765,7 @@ describe("SkyvernClient", () => {
                     attachments: ["attachments"],
                     subject: "subject",
                     body: "body",
+                    prompt: "prompt",
                     instructions: "instructions",
                     positive_descriptor: "positive_descriptor",
                     negative_descriptor: "negative_descriptor",
@@ -1366,6 +2773,8 @@ describe("SkyvernClient", () => {
                     executed_branch_expression: "executed_branch_expression",
                     executed_branch_result: true,
                     executed_branch_next_block: "executed_branch_next_block",
+                    script_run: {},
+                    downloaded_file_count: 1,
                 },
                 thought: {
                     thought_id: "thought_id",
@@ -1389,6 +2798,7 @@ describe("SkyvernClient", () => {
                     reasoning_token_count: 1,
                     cached_token_count: 1,
                     thought_cost: 1.1,
+                    last_llm_model: "last_llm_model",
                     created_at: "2024-01-15T09:30:00Z",
                     modified_at: "2024-01-15T09:30:00Z",
                 },
@@ -1452,420 +2862,73 @@ describe("SkyvernClient", () => {
         }).rejects.toThrow(Skyvern.UnprocessableEntityError);
     });
 
-    test("get_workflow_runs (1)", async () => {
+    test("get_version", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server.mockEndpoint().get("/v1/version").respondWith().statusCode(200).jsonBody(rawResponseBody).build();
+
+        const response = await client.getVersion();
+        expect(response).toEqual({
+            key: "value",
+        });
+    });
+
+    test("get_runs_v2 (1)", async () => {
         const server = mockServerPool.createServer();
         const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
 
         const rawResponseBody = [
             {
-                workflow_run_id: "workflow_run_id",
-                workflow_id: "workflow_id",
-                workflow_permanent_id: "workflow_permanent_id",
-                organization_id: "organization_id",
-                browser_session_id: "browser_session_id",
-                browser_profile_id: "browser_profile_id",
-                debug_session_id: "debug_session_id",
-                status: "created",
-                extra_http_headers: { key: "value" },
-                proxy_location: "RESIDENTIAL",
-                webhook_callback_url: "webhook_callback_url",
-                webhook_failure_reason: "webhook_failure_reason",
-                totp_verification_url: "totp_verification_url",
-                totp_identifier: "totp_identifier",
-                failure_reason: "failure_reason",
-                parent_workflow_run_id: "parent_workflow_run_id",
-                workflow_title: "workflow_title",
-                max_screenshot_scrolls: 1,
-                browser_address: "browser_address",
-                run_with: "run_with",
-                script_run: { ai_fallback_triggered: true },
-                job_id: "job_id",
-                depends_on_workflow_run_id: "depends_on_workflow_run_id",
-                sequential_key: "sequential_key",
-                ai_fallback: true,
-                code_gen: true,
-                waiting_for_verification_code: true,
-                verification_code_identifier: "verification_code_identifier",
-                verification_code_polling_started_at: "2024-01-15T09:30:00Z",
-                queued_at: "2024-01-15T09:30:00Z",
+                task_run_id: "task_run_id",
+                run_id: "run_id",
+                task_run_type: "task_run_type",
+                status: "status",
+                title: "title",
                 started_at: "2024-01-15T09:30:00Z",
                 finished_at: "2024-01-15T09:30:00Z",
                 created_at: "2024-01-15T09:30:00Z",
-                modified_at: "2024-01-15T09:30:00Z",
+                workflow_permanent_id: "workflow_permanent_id",
+                workflow_deleted: true,
+                script_run: true,
+                trigger_type: "manual",
             },
         ];
-        server.mockEndpoint().get("/v1/workflows/runs").respondWith().statusCode(200).jsonBody(rawResponseBody).build();
+        server.mockEndpoint().get("/v1/runs").respondWith().statusCode(200).jsonBody(rawResponseBody).build();
 
-        const response = await client.getWorkflowRuns({
+        const response = await client.getRunsV2({
             page: 1,
             page_size: 1,
             search_key: "search_key",
-            error_code: "error_code",
         });
         expect(response).toEqual([
             {
-                workflow_run_id: "workflow_run_id",
-                workflow_id: "workflow_id",
-                workflow_permanent_id: "workflow_permanent_id",
-                organization_id: "organization_id",
-                browser_session_id: "browser_session_id",
-                browser_profile_id: "browser_profile_id",
-                debug_session_id: "debug_session_id",
-                status: "created",
-                extra_http_headers: {
-                    key: "value",
-                },
-                proxy_location: "RESIDENTIAL",
-                webhook_callback_url: "webhook_callback_url",
-                webhook_failure_reason: "webhook_failure_reason",
-                totp_verification_url: "totp_verification_url",
-                totp_identifier: "totp_identifier",
-                failure_reason: "failure_reason",
-                parent_workflow_run_id: "parent_workflow_run_id",
-                workflow_title: "workflow_title",
-                max_screenshot_scrolls: 1,
-                browser_address: "browser_address",
-                run_with: "run_with",
-                script_run: {
-                    ai_fallback_triggered: true,
-                },
-                job_id: "job_id",
-                depends_on_workflow_run_id: "depends_on_workflow_run_id",
-                sequential_key: "sequential_key",
-                ai_fallback: true,
-                code_gen: true,
-                waiting_for_verification_code: true,
-                verification_code_identifier: "verification_code_identifier",
-                verification_code_polling_started_at: "2024-01-15T09:30:00Z",
-                queued_at: "2024-01-15T09:30:00Z",
+                task_run_id: "task_run_id",
+                run_id: "run_id",
+                task_run_type: "task_run_type",
+                status: "status",
+                title: "title",
                 started_at: "2024-01-15T09:30:00Z",
                 finished_at: "2024-01-15T09:30:00Z",
                 created_at: "2024-01-15T09:30:00Z",
-                modified_at: "2024-01-15T09:30:00Z",
+                workflow_permanent_id: "workflow_permanent_id",
+                workflow_deleted: true,
+                script_run: true,
+                trigger_type: "manual",
             },
         ]);
     });
 
-    test("get_workflow_runs (2)", async () => {
+    test("get_runs_v2 (2)", async () => {
         const server = mockServerPool.createServer();
         const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
 
         const rawResponseBody = { key: "value" };
-        server.mockEndpoint().get("/v1/workflows/runs").respondWith().statusCode(422).jsonBody(rawResponseBody).build();
+        server.mockEndpoint().get("/v1/runs").respondWith().statusCode(422).jsonBody(rawResponseBody).build();
 
         await expect(async () => {
-            return await client.getWorkflowRuns();
-        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
-    });
-
-    test("get_workflow (1)", async () => {
-        const server = mockServerPool.createServer();
-        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
-
-        const rawResponseBody = {
-            workflow_id: "workflow_id",
-            organization_id: "organization_id",
-            title: "title",
-            workflow_permanent_id: "workflow_permanent_id",
-            version: 1,
-            is_saved_task: true,
-            is_template: true,
-            description: "description",
-            workflow_definition: {
-                version: 1,
-                parameters: [
-                    {
-                        parameter_type: "aws_secret",
-                        key: "key",
-                        aws_secret_parameter_id: "aws_secret_parameter_id",
-                        workflow_id: "workflow_id",
-                        aws_key: "aws_key",
-                        created_at: "2024-01-15T09:30:00Z",
-                        modified_at: "2024-01-15T09:30:00Z",
-                    },
-                ],
-                blocks: [
-                    {
-                        block_type: "action",
-                        label: "label",
-                        output_parameter: {
-                            key: "key",
-                            output_parameter_id: "output_parameter_id",
-                            workflow_id: "workflow_id",
-                            created_at: "2024-01-15T09:30:00Z",
-                            modified_at: "2024-01-15T09:30:00Z",
-                        },
-                    },
-                ],
-                finally_block_label: "finally_block_label",
-            },
-            proxy_location: "RESIDENTIAL",
-            webhook_callback_url: "webhook_callback_url",
-            totp_verification_url: "totp_verification_url",
-            totp_identifier: "totp_identifier",
-            persist_browser_session: true,
-            model: { key: "value" },
-            status: "published",
-            max_screenshot_scrolls: 1,
-            extra_http_headers: { key: "value" },
-            run_with: "run_with",
-            ai_fallback: true,
-            cache_key: "cache_key",
-            run_sequentially: true,
-            sequential_key: "sequential_key",
-            folder_id: "folder_id",
-            import_error: "import_error",
-            created_at: "2024-01-15T09:30:00Z",
-            modified_at: "2024-01-15T09:30:00Z",
-            deleted_at: "2024-01-15T09:30:00Z",
-        };
-        server
-            .mockEndpoint()
-            .get("/v1/workflows/workflow_permanent_id")
-            .respondWith()
-            .statusCode(200)
-            .jsonBody(rawResponseBody)
-            .build();
-
-        const response = await client.getWorkflow("workflow_permanent_id", {
-            version: 1,
-            template: true,
-        });
-        expect(response).toEqual({
-            workflow_id: "workflow_id",
-            organization_id: "organization_id",
-            title: "title",
-            workflow_permanent_id: "workflow_permanent_id",
-            version: 1,
-            is_saved_task: true,
-            is_template: true,
-            description: "description",
-            workflow_definition: {
-                version: 1,
-                parameters: [
-                    {
-                        parameter_type: "aws_secret",
-                        key: "key",
-                        aws_secret_parameter_id: "aws_secret_parameter_id",
-                        workflow_id: "workflow_id",
-                        aws_key: "aws_key",
-                        created_at: "2024-01-15T09:30:00Z",
-                        modified_at: "2024-01-15T09:30:00Z",
-                    },
-                ],
-                blocks: [
-                    {
-                        block_type: "action",
-                        label: "label",
-                        output_parameter: {
-                            key: "key",
-                            output_parameter_id: "output_parameter_id",
-                            workflow_id: "workflow_id",
-                            created_at: "2024-01-15T09:30:00Z",
-                            modified_at: "2024-01-15T09:30:00Z",
-                        },
-                    },
-                ],
-                finally_block_label: "finally_block_label",
-            },
-            proxy_location: "RESIDENTIAL",
-            webhook_callback_url: "webhook_callback_url",
-            totp_verification_url: "totp_verification_url",
-            totp_identifier: "totp_identifier",
-            persist_browser_session: true,
-            model: {
-                key: "value",
-            },
-            status: "published",
-            max_screenshot_scrolls: 1,
-            extra_http_headers: {
-                key: "value",
-            },
-            run_with: "run_with",
-            ai_fallback: true,
-            cache_key: "cache_key",
-            run_sequentially: true,
-            sequential_key: "sequential_key",
-            folder_id: "folder_id",
-            import_error: "import_error",
-            created_at: "2024-01-15T09:30:00Z",
-            modified_at: "2024-01-15T09:30:00Z",
-            deleted_at: "2024-01-15T09:30:00Z",
-        });
-    });
-
-    test("get_workflow (2)", async () => {
-        const server = mockServerPool.createServer();
-        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
-
-        const rawResponseBody = { key: "value" };
-        server
-            .mockEndpoint()
-            .get("/v1/workflows/workflow_permanent_id")
-            .respondWith()
-            .statusCode(422)
-            .jsonBody(rawResponseBody)
-            .build();
-
-        await expect(async () => {
-            return await client.getWorkflow("workflow_permanent_id");
-        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
-    });
-
-    test("get_workflow_versions (1)", async () => {
-        const server = mockServerPool.createServer();
-        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
-
-        const rawResponseBody = [
-            {
-                workflow_id: "workflow_id",
-                organization_id: "organization_id",
-                title: "title",
-                workflow_permanent_id: "workflow_permanent_id",
-                version: 1,
-                is_saved_task: true,
-                is_template: true,
-                description: "description",
-                workflow_definition: {
-                    version: 1,
-                    parameters: [
-                        {
-                            parameter_type: "aws_secret",
-                            key: "key",
-                            aws_secret_parameter_id: "aws_secret_parameter_id",
-                            workflow_id: "workflow_id",
-                            aws_key: "aws_key",
-                            created_at: "2024-01-15T09:30:00Z",
-                            modified_at: "2024-01-15T09:30:00Z",
-                        },
-                    ],
-                    blocks: [
-                        {
-                            block_type: "action",
-                            label: "label",
-                            output_parameter: {
-                                key: "key",
-                                output_parameter_id: "output_parameter_id",
-                                workflow_id: "workflow_id",
-                                created_at: "2024-01-15T09:30:00Z",
-                                modified_at: "2024-01-15T09:30:00Z",
-                            },
-                        },
-                    ],
-                    finally_block_label: "finally_block_label",
-                },
-                proxy_location: "RESIDENTIAL",
-                webhook_callback_url: "webhook_callback_url",
-                totp_verification_url: "totp_verification_url",
-                totp_identifier: "totp_identifier",
-                persist_browser_session: true,
-                model: { key: "value" },
-                status: "published",
-                max_screenshot_scrolls: 1,
-                extra_http_headers: { key: "value" },
-                run_with: "run_with",
-                ai_fallback: true,
-                cache_key: "cache_key",
-                run_sequentially: true,
-                sequential_key: "sequential_key",
-                folder_id: "folder_id",
-                import_error: "import_error",
-                created_at: "2024-01-15T09:30:00Z",
-                modified_at: "2024-01-15T09:30:00Z",
-                deleted_at: "2024-01-15T09:30:00Z",
-            },
-        ];
-        server
-            .mockEndpoint()
-            .get("/v1/workflows/workflow_permanent_id/versions")
-            .respondWith()
-            .statusCode(200)
-            .jsonBody(rawResponseBody)
-            .build();
-
-        const response = await client.getWorkflowVersions("workflow_permanent_id", {
-            template: true,
-        });
-        expect(response).toEqual([
-            {
-                workflow_id: "workflow_id",
-                organization_id: "organization_id",
-                title: "title",
-                workflow_permanent_id: "workflow_permanent_id",
-                version: 1,
-                is_saved_task: true,
-                is_template: true,
-                description: "description",
-                workflow_definition: {
-                    version: 1,
-                    parameters: [
-                        {
-                            parameter_type: "aws_secret",
-                            key: "key",
-                            aws_secret_parameter_id: "aws_secret_parameter_id",
-                            workflow_id: "workflow_id",
-                            aws_key: "aws_key",
-                            created_at: "2024-01-15T09:30:00Z",
-                            modified_at: "2024-01-15T09:30:00Z",
-                        },
-                    ],
-                    blocks: [
-                        {
-                            block_type: "action",
-                            label: "label",
-                            output_parameter: {
-                                key: "key",
-                                output_parameter_id: "output_parameter_id",
-                                workflow_id: "workflow_id",
-                                created_at: "2024-01-15T09:30:00Z",
-                                modified_at: "2024-01-15T09:30:00Z",
-                            },
-                        },
-                    ],
-                    finally_block_label: "finally_block_label",
-                },
-                proxy_location: "RESIDENTIAL",
-                webhook_callback_url: "webhook_callback_url",
-                totp_verification_url: "totp_verification_url",
-                totp_identifier: "totp_identifier",
-                persist_browser_session: true,
-                model: {
-                    key: "value",
-                },
-                status: "published",
-                max_screenshot_scrolls: 1,
-                extra_http_headers: {
-                    key: "value",
-                },
-                run_with: "run_with",
-                ai_fallback: true,
-                cache_key: "cache_key",
-                run_sequentially: true,
-                sequential_key: "sequential_key",
-                folder_id: "folder_id",
-                import_error: "import_error",
-                created_at: "2024-01-15T09:30:00Z",
-                modified_at: "2024-01-15T09:30:00Z",
-                deleted_at: "2024-01-15T09:30:00Z",
-            },
-        ]);
-    });
-
-    test("get_workflow_versions (2)", async () => {
-        const server = mockServerPool.createServer();
-        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
-
-        const rawResponseBody = { key: "value" };
-        server
-            .mockEndpoint()
-            .get("/v1/workflows/workflow_permanent_id/versions")
-            .respondWith()
-            .statusCode(422)
-            .jsonBody(rawResponseBody)
-            .build();
-
-        await expect(async () => {
-            return await client.getWorkflowVersions("workflow_permanent_id");
+            return await client.getRunsV2();
         }).rejects.toThrow(Skyvern.UnprocessableEntityError);
     });
 
@@ -1879,6 +2942,12 @@ describe("SkyvernClient", () => {
                 organization_id: "organization_id",
                 name: "name",
                 description: "description",
+                source_browser_type: "source_browser_type",
+                proxy_location: "RESIDENTIAL",
+                proxy_session_id: "proxy_session_id",
+                is_managed: true,
+                workflow_permanent_id: "workflow_permanent_id",
+                browser_profile_key_digest: "browser_profile_key_digest",
                 created_at: "2024-01-15T09:30:00Z",
                 modified_at: "2024-01-15T09:30:00Z",
                 deleted_at: "2024-01-15T09:30:00Z",
@@ -1893,7 +2962,11 @@ describe("SkyvernClient", () => {
             .build();
 
         const response = await client.listBrowserProfiles({
+            page: 1,
+            page_size: 1,
             include_deleted: true,
+            search_key: "search_key",
+            managed: true,
         });
         expect(response).toEqual([
             {
@@ -1901,6 +2974,12 @@ describe("SkyvernClient", () => {
                 organization_id: "organization_id",
                 name: "name",
                 description: "description",
+                source_browser_type: "source_browser_type",
+                proxy_location: "RESIDENTIAL",
+                proxy_session_id: "proxy_session_id",
+                is_managed: true,
+                workflow_permanent_id: "workflow_permanent_id",
+                browser_profile_key_digest: "browser_profile_key_digest",
                 created_at: "2024-01-15T09:30:00Z",
                 modified_at: "2024-01-15T09:30:00Z",
                 deleted_at: "2024-01-15T09:30:00Z",
@@ -1935,6 +3014,12 @@ describe("SkyvernClient", () => {
             organization_id: "organization_id",
             name: "name",
             description: "description",
+            source_browser_type: "source_browser_type",
+            proxy_location: "RESIDENTIAL",
+            proxy_session_id: "proxy_session_id",
+            is_managed: true,
+            workflow_permanent_id: "workflow_permanent_id",
+            browser_profile_key_digest: "browser_profile_key_digest",
             created_at: "2024-01-15T09:30:00Z",
             modified_at: "2024-01-15T09:30:00Z",
             deleted_at: "2024-01-15T09:30:00Z",
@@ -1956,6 +3041,12 @@ describe("SkyvernClient", () => {
             organization_id: "organization_id",
             name: "name",
             description: "description",
+            source_browser_type: "source_browser_type",
+            proxy_location: "RESIDENTIAL",
+            proxy_session_id: "proxy_session_id",
+            is_managed: true,
+            workflow_permanent_id: "workflow_permanent_id",
+            browser_profile_key_digest: "browser_profile_key_digest",
             created_at: "2024-01-15T09:30:00Z",
             modified_at: "2024-01-15T09:30:00Z",
             deleted_at: "2024-01-15T09:30:00Z",
@@ -1965,7 +3056,7 @@ describe("SkyvernClient", () => {
     test("create_browser_profile (2)", async () => {
         const server = mockServerPool.createServer();
         const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
-        const rawRequestBody = { name: "name" };
+        const rawRequestBody = { name: "x" };
         const rawResponseBody = { key: "value" };
         server
             .mockEndpoint()
@@ -1978,7 +3069,7 @@ describe("SkyvernClient", () => {
 
         await expect(async () => {
             return await client.createBrowserProfile({
-                name: "name",
+                name: "x",
             });
         }).rejects.toThrow(Skyvern.BadRequestError);
     });
@@ -1986,7 +3077,7 @@ describe("SkyvernClient", () => {
     test("create_browser_profile (3)", async () => {
         const server = mockServerPool.createServer();
         const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
-        const rawRequestBody = { name: "name" };
+        const rawRequestBody = { name: "x" };
         const rawResponseBody = { key: "value" };
         server
             .mockEndpoint()
@@ -1999,7 +3090,7 @@ describe("SkyvernClient", () => {
 
         await expect(async () => {
             return await client.createBrowserProfile({
-                name: "name",
+                name: "x",
             });
         }).rejects.toThrow(Skyvern.ConflictError);
     });
@@ -2007,7 +3098,7 @@ describe("SkyvernClient", () => {
     test("create_browser_profile (4)", async () => {
         const server = mockServerPool.createServer();
         const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
-        const rawRequestBody = { name: "name" };
+        const rawRequestBody = { name: "x" };
         const rawResponseBody = { key: "value" };
         server
             .mockEndpoint()
@@ -2020,7 +3111,7 @@ describe("SkyvernClient", () => {
 
         await expect(async () => {
             return await client.createBrowserProfile({
-                name: "name",
+                name: "x",
             });
         }).rejects.toThrow(Skyvern.UnprocessableEntityError);
     });
@@ -2034,6 +3125,12 @@ describe("SkyvernClient", () => {
             organization_id: "organization_id",
             name: "name",
             description: "description",
+            source_browser_type: "source_browser_type",
+            proxy_location: "RESIDENTIAL",
+            proxy_session_id: "proxy_session_id",
+            is_managed: true,
+            workflow_permanent_id: "workflow_permanent_id",
+            browser_profile_key_digest: "browser_profile_key_digest",
             created_at: "2024-01-15T09:30:00Z",
             modified_at: "2024-01-15T09:30:00Z",
             deleted_at: "2024-01-15T09:30:00Z",
@@ -2052,6 +3149,12 @@ describe("SkyvernClient", () => {
             organization_id: "organization_id",
             name: "name",
             description: "description",
+            source_browser_type: "source_browser_type",
+            proxy_location: "RESIDENTIAL",
+            proxy_session_id: "proxy_session_id",
+            is_managed: true,
+            workflow_permanent_id: "workflow_permanent_id",
+            browser_profile_key_digest: "browser_profile_key_digest",
             created_at: "2024-01-15T09:30:00Z",
             modified_at: "2024-01-15T09:30:00Z",
             deleted_at: "2024-01-15T09:30:00Z",
@@ -2140,6 +3243,109 @@ describe("SkyvernClient", () => {
         }).rejects.toThrow(Skyvern.UnprocessableEntityError);
     });
 
+    test("update_browser_profile (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = {};
+        const rawResponseBody = {
+            browser_profile_id: "browser_profile_id",
+            organization_id: "organization_id",
+            name: "name",
+            description: "description",
+            source_browser_type: "source_browser_type",
+            proxy_location: "RESIDENTIAL",
+            proxy_session_id: "proxy_session_id",
+            is_managed: true,
+            workflow_permanent_id: "workflow_permanent_id",
+            browser_profile_key_digest: "browser_profile_key_digest",
+            created_at: "2024-01-15T09:30:00Z",
+            modified_at: "2024-01-15T09:30:00Z",
+            deleted_at: "2024-01-15T09:30:00Z",
+        };
+        server
+            .mockEndpoint()
+            .patch("/v1/browser_profiles/bp_123456")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(200)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        const response = await client.updateBrowserProfile("bp_123456");
+        expect(response).toEqual({
+            browser_profile_id: "browser_profile_id",
+            organization_id: "organization_id",
+            name: "name",
+            description: "description",
+            source_browser_type: "source_browser_type",
+            proxy_location: "RESIDENTIAL",
+            proxy_session_id: "proxy_session_id",
+            is_managed: true,
+            workflow_permanent_id: "workflow_permanent_id",
+            browser_profile_key_digest: "browser_profile_key_digest",
+            created_at: "2024-01-15T09:30:00Z",
+            modified_at: "2024-01-15T09:30:00Z",
+            deleted_at: "2024-01-15T09:30:00Z",
+        });
+    });
+
+    test("update_browser_profile (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = {};
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .patch("/v1/browser_profiles/profile_id")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(404)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.updateBrowserProfile("profile_id");
+        }).rejects.toThrow(Skyvern.NotFoundError);
+    });
+
+    test("update_browser_profile (3)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = {};
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .patch("/v1/browser_profiles/profile_id")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(409)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.updateBrowserProfile("profile_id");
+        }).rejects.toThrow(Skyvern.ConflictError);
+    });
+
+    test("update_browser_profile (4)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = {};
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .patch("/v1/browser_profiles/profile_id")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(422)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.updateBrowserProfile("profile_id");
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
     test("get_browser_sessions (1)", async () => {
         const server = mockServerPool.createServer();
         const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
@@ -2156,6 +3362,8 @@ describe("SkyvernClient", () => {
                 app_url: "app_url",
                 extensions: ["ad-blocker"],
                 browser_type: "msedge",
+                browser_profile_id: "browser_profile_id",
+                generate_browser_profile: true,
                 vnc_streaming_supported: true,
                 download_path: "download_path",
                 downloaded_files: [{ url: "url" }],
@@ -2188,6 +3396,8 @@ describe("SkyvernClient", () => {
                 app_url: "app_url",
                 extensions: ["ad-blocker"],
                 browser_type: "msedge",
+                browser_profile_id: "browser_profile_id",
+                generate_browser_profile: true,
                 vnc_streaming_supported: true,
                 download_path: "download_path",
                 downloaded_files: [
@@ -2260,13 +3470,29 @@ describe("SkyvernClient", () => {
             app_url: "app_url",
             extensions: ["ad-blocker"],
             browser_type: "msedge",
+            browser_profile_id: "browser_profile_id",
+            generate_browser_profile: true,
             vnc_streaming_supported: true,
             download_path: "download_path",
             downloaded_files: [
-                { url: "url", checksum: "checksum", filename: "filename", modified_at: "2024-01-15T09:30:00Z" },
+                {
+                    url: "url",
+                    checksum: "checksum",
+                    filename: "filename",
+                    file_size: 1,
+                    modified_at: "2024-01-15T09:30:00Z",
+                    artifact_id: "artifact_id",
+                },
             ],
             recordings: [
-                { url: "url", checksum: "checksum", filename: "filename", modified_at: "2024-01-15T09:30:00Z" },
+                {
+                    url: "url",
+                    checksum: "checksum",
+                    filename: "filename",
+                    file_size: 1,
+                    modified_at: "2024-01-15T09:30:00Z",
+                    artifact_id: "artifact_id",
+                },
             ],
             started_at: "2024-01-15T09:30:00Z",
             completed_at: "2024-01-15T09:30:00Z",
@@ -2295,6 +3521,8 @@ describe("SkyvernClient", () => {
             app_url: "app_url",
             extensions: ["ad-blocker"],
             browser_type: "msedge",
+            browser_profile_id: "browser_profile_id",
+            generate_browser_profile: true,
             vnc_streaming_supported: true,
             download_path: "download_path",
             downloaded_files: [
@@ -2302,7 +3530,9 @@ describe("SkyvernClient", () => {
                     url: "url",
                     checksum: "checksum",
                     filename: "filename",
+                    file_size: 1,
                     modified_at: "2024-01-15T09:30:00Z",
+                    artifact_id: "artifact_id",
                 },
             ],
             recordings: [
@@ -2310,7 +3540,9 @@ describe("SkyvernClient", () => {
                     url: "url",
                     checksum: "checksum",
                     filename: "filename",
+                    file_size: 1,
                     modified_at: "2024-01-15T09:30:00Z",
+                    artifact_id: "artifact_id",
                 },
             ],
             started_at: "2024-01-15T09:30:00Z",
@@ -2341,6 +3573,25 @@ describe("SkyvernClient", () => {
     });
 
     test("create_browser_session (3)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = {};
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .post("/v1/browser_sessions")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(404)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.createBrowserSession();
+        }).rejects.toThrow(Skyvern.NotFoundError);
+    });
+
+    test("create_browser_session (4)", async () => {
         const server = mockServerPool.createServer();
         const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
         const rawRequestBody = {};
@@ -2405,12 +3656,214 @@ describe("SkyvernClient", () => {
             .mockEndpoint()
             .post("/v1/browser_sessions/browser_session_id/close")
             .respondWith()
+            .statusCode(404)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.closeBrowserSession("browser_session_id");
+        }).rejects.toThrow(Skyvern.NotFoundError);
+    });
+
+    test("close_browser_session (4)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .post("/v1/browser_sessions/browser_session_id/close")
+            .respondWith()
             .statusCode(422)
             .jsonBody(rawResponseBody)
             .build();
 
         await expect(async () => {
             return await client.closeBrowserSession("browser_session_id");
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
+    test("extend_browser_session (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = { additional_minutes: 1 };
+        const rawResponseBody = {
+            browser_session_id: "pbs_123456",
+            organization_id: "organization_id",
+            status: "status",
+            runnable_type: "runnable_type",
+            runnable_id: "runnable_id",
+            timeout: 1,
+            browser_address: "browser_address",
+            app_url: "app_url",
+            extensions: ["ad-blocker"],
+            browser_type: "msedge",
+            browser_profile_id: "browser_profile_id",
+            generate_browser_profile: true,
+            vnc_streaming_supported: true,
+            download_path: "download_path",
+            downloaded_files: [
+                {
+                    url: "url",
+                    checksum: "checksum",
+                    filename: "filename",
+                    file_size: 1,
+                    modified_at: "2024-01-15T09:30:00Z",
+                    artifact_id: "artifact_id",
+                },
+            ],
+            recordings: [
+                {
+                    url: "url",
+                    checksum: "checksum",
+                    filename: "filename",
+                    file_size: 1,
+                    modified_at: "2024-01-15T09:30:00Z",
+                    artifact_id: "artifact_id",
+                },
+            ],
+            started_at: "2024-01-15T09:30:00Z",
+            completed_at: "2024-01-15T09:30:00Z",
+            created_at: "2024-01-15T09:30:00Z",
+            modified_at: "2024-01-15T09:30:00Z",
+            deleted_at: "2024-01-15T09:30:00Z",
+        };
+        server
+            .mockEndpoint()
+            .post("/v1/browser_sessions/pbs_123456/extend")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(200)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        const response = await client.extendBrowserSession("pbs_123456", {
+            additional_minutes: 1,
+        });
+        expect(response).toEqual({
+            browser_session_id: "pbs_123456",
+            organization_id: "organization_id",
+            status: "status",
+            runnable_type: "runnable_type",
+            runnable_id: "runnable_id",
+            timeout: 1,
+            browser_address: "browser_address",
+            app_url: "app_url",
+            extensions: ["ad-blocker"],
+            browser_type: "msedge",
+            browser_profile_id: "browser_profile_id",
+            generate_browser_profile: true,
+            vnc_streaming_supported: true,
+            download_path: "download_path",
+            downloaded_files: [
+                {
+                    url: "url",
+                    checksum: "checksum",
+                    filename: "filename",
+                    file_size: 1,
+                    modified_at: "2024-01-15T09:30:00Z",
+                    artifact_id: "artifact_id",
+                },
+            ],
+            recordings: [
+                {
+                    url: "url",
+                    checksum: "checksum",
+                    filename: "filename",
+                    file_size: 1,
+                    modified_at: "2024-01-15T09:30:00Z",
+                    artifact_id: "artifact_id",
+                },
+            ],
+            started_at: "2024-01-15T09:30:00Z",
+            completed_at: "2024-01-15T09:30:00Z",
+            created_at: "2024-01-15T09:30:00Z",
+            modified_at: "2024-01-15T09:30:00Z",
+            deleted_at: "2024-01-15T09:30:00Z",
+        });
+    });
+
+    test("extend_browser_session (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = { additional_minutes: 1 };
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .post("/v1/browser_sessions/browser_session_id/extend")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(403)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.extendBrowserSession("browser_session_id", {
+                additional_minutes: 1,
+            });
+        }).rejects.toThrow(Skyvern.ForbiddenError);
+    });
+
+    test("extend_browser_session (3)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = { additional_minutes: 1 };
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .post("/v1/browser_sessions/browser_session_id/extend")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(404)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.extendBrowserSession("browser_session_id", {
+                additional_minutes: 1,
+            });
+        }).rejects.toThrow(Skyvern.NotFoundError);
+    });
+
+    test("extend_browser_session (4)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = { additional_minutes: 1 };
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .post("/v1/browser_sessions/browser_session_id/extend")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(409)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.extendBrowserSession("browser_session_id", {
+                additional_minutes: 1,
+            });
+        }).rejects.toThrow(Skyvern.ConflictError);
+    });
+
+    test("extend_browser_session (5)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = { additional_minutes: 1 };
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .post("/v1/browser_sessions/browser_session_id/extend")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(422)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.extendBrowserSession("browser_session_id", {
+                additional_minutes: 1,
+            });
         }).rejects.toThrow(Skyvern.UnprocessableEntityError);
     });
 
@@ -2429,13 +3882,29 @@ describe("SkyvernClient", () => {
             app_url: "app_url",
             extensions: ["ad-blocker"],
             browser_type: "msedge",
+            browser_profile_id: "browser_profile_id",
+            generate_browser_profile: true,
             vnc_streaming_supported: true,
             download_path: "download_path",
             downloaded_files: [
-                { url: "url", checksum: "checksum", filename: "filename", modified_at: "2024-01-15T09:30:00Z" },
+                {
+                    url: "url",
+                    checksum: "checksum",
+                    filename: "filename",
+                    file_size: 1,
+                    modified_at: "2024-01-15T09:30:00Z",
+                    artifact_id: "artifact_id",
+                },
             ],
             recordings: [
-                { url: "url", checksum: "checksum", filename: "filename", modified_at: "2024-01-15T09:30:00Z" },
+                {
+                    url: "url",
+                    checksum: "checksum",
+                    filename: "filename",
+                    file_size: 1,
+                    modified_at: "2024-01-15T09:30:00Z",
+                    artifact_id: "artifact_id",
+                },
             ],
             started_at: "2024-01-15T09:30:00Z",
             completed_at: "2024-01-15T09:30:00Z",
@@ -2463,6 +3932,8 @@ describe("SkyvernClient", () => {
             app_url: "app_url",
             extensions: ["ad-blocker"],
             browser_type: "msedge",
+            browser_profile_id: "browser_profile_id",
+            generate_browser_profile: true,
             vnc_streaming_supported: true,
             download_path: "download_path",
             downloaded_files: [
@@ -2470,7 +3941,9 @@ describe("SkyvernClient", () => {
                     url: "url",
                     checksum: "checksum",
                     filename: "filename",
+                    file_size: 1,
                     modified_at: "2024-01-15T09:30:00Z",
+                    artifact_id: "artifact_id",
                 },
             ],
             recordings: [
@@ -2478,7 +3951,9 @@ describe("SkyvernClient", () => {
                     url: "url",
                     checksum: "checksum",
                     filename: "filename",
+                    file_size: 1,
                     modified_at: "2024-01-15T09:30:00Z",
+                    artifact_id: "artifact_id",
                 },
             ],
             started_at: "2024-01-15T09:30:00Z",
@@ -2543,6 +4018,190 @@ describe("SkyvernClient", () => {
         }).rejects.toThrow(Skyvern.UnprocessableEntityError);
     });
 
+    test("update_browser_session (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = { generate_browser_profile: true };
+        const rawResponseBody = {
+            browser_session_id: "pbs_123456",
+            organization_id: "organization_id",
+            status: "status",
+            runnable_type: "runnable_type",
+            runnable_id: "runnable_id",
+            timeout: 1,
+            browser_address: "browser_address",
+            app_url: "app_url",
+            extensions: ["ad-blocker"],
+            browser_type: "msedge",
+            browser_profile_id: "browser_profile_id",
+            generate_browser_profile: true,
+            vnc_streaming_supported: true,
+            download_path: "download_path",
+            downloaded_files: [
+                {
+                    url: "url",
+                    checksum: "checksum",
+                    filename: "filename",
+                    file_size: 1,
+                    modified_at: "2024-01-15T09:30:00Z",
+                    artifact_id: "artifact_id",
+                },
+            ],
+            recordings: [
+                {
+                    url: "url",
+                    checksum: "checksum",
+                    filename: "filename",
+                    file_size: 1,
+                    modified_at: "2024-01-15T09:30:00Z",
+                    artifact_id: "artifact_id",
+                },
+            ],
+            started_at: "2024-01-15T09:30:00Z",
+            completed_at: "2024-01-15T09:30:00Z",
+            created_at: "2024-01-15T09:30:00Z",
+            modified_at: "2024-01-15T09:30:00Z",
+            deleted_at: "2024-01-15T09:30:00Z",
+        };
+        server
+            .mockEndpoint()
+            .patch("/v1/browser_sessions/pbs_123456")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(200)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        const response = await client.updateBrowserSession("pbs_123456", {
+            generate_browser_profile: true,
+        });
+        expect(response).toEqual({
+            browser_session_id: "pbs_123456",
+            organization_id: "organization_id",
+            status: "status",
+            runnable_type: "runnable_type",
+            runnable_id: "runnable_id",
+            timeout: 1,
+            browser_address: "browser_address",
+            app_url: "app_url",
+            extensions: ["ad-blocker"],
+            browser_type: "msedge",
+            browser_profile_id: "browser_profile_id",
+            generate_browser_profile: true,
+            vnc_streaming_supported: true,
+            download_path: "download_path",
+            downloaded_files: [
+                {
+                    url: "url",
+                    checksum: "checksum",
+                    filename: "filename",
+                    file_size: 1,
+                    modified_at: "2024-01-15T09:30:00Z",
+                    artifact_id: "artifact_id",
+                },
+            ],
+            recordings: [
+                {
+                    url: "url",
+                    checksum: "checksum",
+                    filename: "filename",
+                    file_size: 1,
+                    modified_at: "2024-01-15T09:30:00Z",
+                    artifact_id: "artifact_id",
+                },
+            ],
+            started_at: "2024-01-15T09:30:00Z",
+            completed_at: "2024-01-15T09:30:00Z",
+            created_at: "2024-01-15T09:30:00Z",
+            modified_at: "2024-01-15T09:30:00Z",
+            deleted_at: "2024-01-15T09:30:00Z",
+        });
+    });
+
+    test("update_browser_session (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = { generate_browser_profile: true };
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .patch("/v1/browser_sessions/browser_session_id")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(403)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.updateBrowserSession("browser_session_id", {
+                generate_browser_profile: true,
+            });
+        }).rejects.toThrow(Skyvern.ForbiddenError);
+    });
+
+    test("update_browser_session (3)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = { generate_browser_profile: true };
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .patch("/v1/browser_sessions/browser_session_id")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(404)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.updateBrowserSession("browser_session_id", {
+                generate_browser_profile: true,
+            });
+        }).rejects.toThrow(Skyvern.NotFoundError);
+    });
+
+    test("update_browser_session (4)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = { generate_browser_profile: true };
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .patch("/v1/browser_sessions/browser_session_id")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(409)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.updateBrowserSession("browser_session_id", {
+                generate_browser_profile: true,
+            });
+        }).rejects.toThrow(Skyvern.ConflictError);
+    });
+
+    test("update_browser_session (5)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = { generate_browser_profile: true };
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .patch("/v1/browser_sessions/browser_session_id")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(422)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.updateBrowserSession("browser_session_id", {
+                generate_browser_profile: true,
+            });
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
     test("send_totp_code (1)", async () => {
         const server = mockServerPool.createServer();
         const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
@@ -2565,6 +4224,10 @@ describe("SkyvernClient", () => {
             created_at: "2024-01-15T09:30:00Z",
             modified_at: "2024-01-15T09:30:00Z",
             otp_type: "totp",
+            claimed_by_task_id: "claimed_task_id",
+            claimed_by_workflow_run_id: "claimed_workflow_run_id",
+            claimed_at: "2024-01-15T09:31:00Z",
+            rejected_at: "2024-01-15T09:32:00Z",
         };
         server
             .mockEndpoint()
@@ -2594,17 +4257,30 @@ describe("SkyvernClient", () => {
             created_at: "2024-01-15T09:30:00Z",
             modified_at: "2024-01-15T09:30:00Z",
             otp_type: "totp",
+            claimed_by_task_id: "claimed_task_id",
+            claimed_by_workflow_run_id: "claimed_workflow_run_id",
+            claimed_at: "2024-01-15T09:31:00Z",
+            rejected_at: "2024-01-15T09:32:00Z",
         });
+        expect(response.claimed_by_task_id).toBe("claimed_task_id");
+        expect(response.claimed_by_workflow_run_id).toBe("claimed_workflow_run_id");
+        expect(response.claimed_at).toBe("2024-01-15T09:31:00Z");
+        expect(response.rejected_at).toBe("2024-01-15T09:32:00Z");
     });
 
     test("send_totp_code (2)", async () => {
         const server = mockServerPool.createServer();
         const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
-        const rawRequestBody = { totp_identifier: "totp_identifier", content: "content" };
+        const rawRequestBody = {
+            totp_identifier: "totp_identifier",
+            workflow_run_id: "workflow_run_id",
+            otp_request_id: "otpr_sdk_test",
+            content: "content",
+        };
         const rawResponseBody = { key: "value" };
         server
             .mockEndpoint()
-            .post("/v1/credentials/totp")
+            .post("/v1/otp-bound/credentials/totp")
             .jsonBody(rawRequestBody)
             .respondWith()
             .statusCode(422)
@@ -2614,6 +4290,8 @@ describe("SkyvernClient", () => {
         await expect(async () => {
             return await client.sendTotpCode({
                 totp_identifier: "totp_identifier",
+                workflow_run_id: "workflow_run_id",
+                otp_request_id: "otpr_sdk_test",
                 content: "content",
             });
         }).rejects.toThrow(Skyvern.UnprocessableEntityError);
@@ -2633,8 +4311,14 @@ describe("SkyvernClient", () => {
                 },
                 credential_type: "password",
                 name: "Amazon Login",
+                vault_type: "skyvern",
                 browser_profile_id: "browser_profile_id",
                 tested_url: "tested_url",
+                user_context: "user_context",
+                save_browser_session_intent: true,
+                folder_id: "folder_id",
+                proxy_location: "RESIDENTIAL",
+                proxy_session_id: "proxy_session_id",
             },
         ];
         server.mockEndpoint().get("/v1/credentials").respondWith().statusCode(200).jsonBody(rawResponseBody).build();
@@ -2642,6 +4326,9 @@ describe("SkyvernClient", () => {
         const response = await client.getCredentials({
             page: 1,
             page_size: 10,
+            vault_type: "skyvern",
+            credential_type: "password",
+            search: "search",
         });
         expect(response).toEqual([
             {
@@ -2653,8 +4340,14 @@ describe("SkyvernClient", () => {
                 },
                 credential_type: "password",
                 name: "Amazon Login",
+                vault_type: "skyvern",
                 browser_profile_id: "browser_profile_id",
                 tested_url: "tested_url",
+                user_context: "user_context",
+                save_browser_session_intent: true,
+                folder_id: "folder_id",
+                proxy_location: "RESIDENTIAL",
+                proxy_session_id: "proxy_session_id",
             },
         ]);
     });
@@ -2675,9 +4368,9 @@ describe("SkyvernClient", () => {
         const server = mockServerPool.createServer();
         const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
         const rawRequestBody = {
-            name: "My Credential",
+            name: "Amazon Login",
             credential_type: "password",
-            credential: { password: "securepassword123", username: "user@example.com", totp: "JBSWY3DPEHPK3PXP" },
+            credential: { password: "securepassword123", username: "user@example.com" },
         };
         const rawResponseBody = {
             credential_id: "cred_1234567890",
@@ -2688,8 +4381,14 @@ describe("SkyvernClient", () => {
             },
             credential_type: "password",
             name: "Amazon Login",
+            vault_type: "skyvern",
             browser_profile_id: "browser_profile_id",
             tested_url: "tested_url",
+            user_context: "user_context",
+            save_browser_session_intent: true,
+            folder_id: "folder_id",
+            proxy_location: "RESIDENTIAL",
+            proxy_session_id: "proxy_session_id",
         };
         server
             .mockEndpoint()
@@ -2701,12 +4400,11 @@ describe("SkyvernClient", () => {
             .build();
 
         const response = await client.createCredential({
-            name: "My Credential",
+            name: "Amazon Login",
             credential_type: "password",
             credential: {
                 password: "securepassword123",
                 username: "user@example.com",
-                totp: "JBSWY3DPEHPK3PXP",
             },
         });
         expect(response).toEqual({
@@ -2718,8 +4416,14 @@ describe("SkyvernClient", () => {
             },
             credential_type: "password",
             name: "Amazon Login",
+            vault_type: "skyvern",
             browser_profile_id: "browser_profile_id",
             tested_url: "tested_url",
+            user_context: "user_context",
+            save_browser_session_intent: true,
+            folder_id: "folder_id",
+            proxy_location: "RESIDENTIAL",
+            proxy_session_id: "proxy_session_id",
         });
     });
 
@@ -2757,9 +4461,9 @@ describe("SkyvernClient", () => {
         const server = mockServerPool.createServer();
         const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
         const rawRequestBody = {
-            name: "My Credential",
+            name: "Amazon Login",
             credential_type: "password",
-            credential: { password: "newpassword123", username: "user@example.com" },
+            credential: { password: "securepassword123", username: "user@example.com" },
         };
         const rawResponseBody = {
             credential_id: "cred_1234567890",
@@ -2770,8 +4474,14 @@ describe("SkyvernClient", () => {
             },
             credential_type: "password",
             name: "Amazon Login",
+            vault_type: "skyvern",
             browser_profile_id: "browser_profile_id",
             tested_url: "tested_url",
+            user_context: "user_context",
+            save_browser_session_intent: true,
+            folder_id: "folder_id",
+            proxy_location: "RESIDENTIAL",
+            proxy_session_id: "proxy_session_id",
         };
         server
             .mockEndpoint()
@@ -2783,10 +4493,10 @@ describe("SkyvernClient", () => {
             .build();
 
         const response = await client.updateCredential("cred_1234567890", {
-            name: "My Credential",
+            name: "Amazon Login",
             credential_type: "password",
             credential: {
-                password: "newpassword123",
+                password: "securepassword123",
                 username: "user@example.com",
             },
         });
@@ -2799,8 +4509,14 @@ describe("SkyvernClient", () => {
             },
             credential_type: "password",
             name: "Amazon Login",
+            vault_type: "skyvern",
             browser_profile_id: "browser_profile_id",
             tested_url: "tested_url",
+            user_context: "user_context",
+            save_browser_session_intent: true,
+            folder_id: "folder_id",
+            proxy_location: "RESIDENTIAL",
+            proxy_session_id: "proxy_session_id",
         });
     });
 
@@ -2875,8 +4591,14 @@ describe("SkyvernClient", () => {
             },
             credential_type: "password",
             name: "Amazon Login",
+            vault_type: "skyvern",
             browser_profile_id: "browser_profile_id",
             tested_url: "tested_url",
+            user_context: "user_context",
+            save_browser_session_intent: true,
+            folder_id: "folder_id",
+            proxy_location: "RESIDENTIAL",
+            proxy_session_id: "proxy_session_id",
         };
         server
             .mockEndpoint()
@@ -2896,8 +4618,14 @@ describe("SkyvernClient", () => {
             },
             credential_type: "password",
             name: "Amazon Login",
+            vault_type: "skyvern",
             browser_profile_id: "browser_profile_id",
             tested_url: "tested_url",
+            user_context: "user_context",
+            save_browser_session_intent: true,
+            folder_id: "folder_id",
+            proxy_location: "RESIDENTIAL",
+            proxy_session_id: "proxy_session_id",
         });
     });
 
@@ -2919,6 +4647,278 @@ describe("SkyvernClient", () => {
         }).rejects.toThrow(Skyvern.UnprocessableEntityError);
     });
 
+    test("list_custom_llms (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = {
+            custom_llms: [
+                {
+                    id: "id",
+                    organization_id: "organization_id",
+                    config: { display_name: "display_name", provider: "openai_compatible", model_name: "model_name" },
+                    created_at: "created_at",
+                    modified_at: "modified_at",
+                    valid: true,
+                },
+            ],
+        };
+        server.mockEndpoint().get("/v1/custom-llms").respondWith().statusCode(200).jsonBody(rawResponseBody).build();
+
+        const response = await client.listCustomLlms();
+        expect(response).toEqual({
+            custom_llms: [
+                {
+                    id: "id",
+                    organization_id: "organization_id",
+                    config: {
+                        display_name: "display_name",
+                        provider: "openai_compatible",
+                        model_name: "model_name",
+                    },
+                    created_at: "created_at",
+                    modified_at: "modified_at",
+                    valid: true,
+                },
+            ],
+        });
+    });
+
+    test("list_custom_llms (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server.mockEndpoint().get("/v1/custom-llms").respondWith().statusCode(422).jsonBody(rawResponseBody).build();
+
+        await expect(async () => {
+            return await client.listCustomLlms();
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
+    test("create_custom_llm (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = {
+            config: { display_name: "display_name", provider: "openai_compatible", model_name: "model_name" },
+        };
+        const rawResponseBody = {
+            custom_llm: {
+                id: "id",
+                organization_id: "organization_id",
+                config: {
+                    display_name: "display_name",
+                    provider: "openai_compatible",
+                    model_name: "model_name",
+                    api_base: "api_base",
+                    api_key: "api_key",
+                    api_version: "api_version",
+                    supports_vision: true,
+                    add_assistant_prefix: true,
+                    max_completion_tokens: 1,
+                    temperature: 1.1,
+                    reasoning_effort: "reasoning_effort",
+                },
+                created_at: "created_at",
+                modified_at: "modified_at",
+                valid: true,
+            },
+        };
+        server
+            .mockEndpoint()
+            .post("/v1/custom-llms")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(200)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        const response = await client.createCustomLlm({
+            config: {
+                display_name: "display_name",
+                provider: "openai_compatible",
+                model_name: "model_name",
+            },
+        });
+        expect(response).toEqual({
+            custom_llm: {
+                id: "id",
+                organization_id: "organization_id",
+                config: {
+                    display_name: "display_name",
+                    provider: "openai_compatible",
+                    model_name: "model_name",
+                    api_base: "api_base",
+                    api_key: "api_key",
+                    api_version: "api_version",
+                    supports_vision: true,
+                    add_assistant_prefix: true,
+                    max_completion_tokens: 1,
+                    temperature: 1.1,
+                    reasoning_effort: "reasoning_effort",
+                },
+                created_at: "created_at",
+                modified_at: "modified_at",
+                valid: true,
+            },
+        });
+    });
+
+    test("create_custom_llm (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = { config: { display_name: "x", provider: "openai_compatible", model_name: "x" } };
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .post("/v1/custom-llms")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(422)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.createCustomLlm({
+                config: {
+                    display_name: "x",
+                    provider: "openai_compatible",
+                    model_name: "x",
+                },
+            });
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
+    test("update_custom_llm (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = {
+            config: { display_name: "display_name", provider: "openai_compatible", model_name: "model_name" },
+        };
+        const rawResponseBody = {
+            custom_llm: {
+                id: "id",
+                organization_id: "organization_id",
+                config: {
+                    display_name: "display_name",
+                    provider: "openai_compatible",
+                    model_name: "model_name",
+                    api_base: "api_base",
+                    api_key: "api_key",
+                    api_version: "api_version",
+                    supports_vision: true,
+                    add_assistant_prefix: true,
+                    max_completion_tokens: 1,
+                    temperature: 1.1,
+                    reasoning_effort: "reasoning_effort",
+                },
+                created_at: "created_at",
+                modified_at: "modified_at",
+                valid: true,
+            },
+        };
+        server
+            .mockEndpoint()
+            .put("/v1/custom-llms/custom_llm_id")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(200)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        const response = await client.updateCustomLlm("custom_llm_id", {
+            config: {
+                display_name: "display_name",
+                provider: "openai_compatible",
+                model_name: "model_name",
+            },
+        });
+        expect(response).toEqual({
+            custom_llm: {
+                id: "id",
+                organization_id: "organization_id",
+                config: {
+                    display_name: "display_name",
+                    provider: "openai_compatible",
+                    model_name: "model_name",
+                    api_base: "api_base",
+                    api_key: "api_key",
+                    api_version: "api_version",
+                    supports_vision: true,
+                    add_assistant_prefix: true,
+                    max_completion_tokens: 1,
+                    temperature: 1.1,
+                    reasoning_effort: "reasoning_effort",
+                },
+                created_at: "created_at",
+                modified_at: "modified_at",
+                valid: true,
+            },
+        });
+    });
+
+    test("update_custom_llm (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = { config: { display_name: "x", provider: "openai_compatible", model_name: "x" } };
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .put("/v1/custom-llms/custom_llm_id")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(422)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.updateCustomLlm("custom_llm_id", {
+                config: {
+                    display_name: "x",
+                    provider: "openai_compatible",
+                    model_name: "x",
+                },
+            });
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
+    test("delete_custom_llm (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { success: true };
+        server
+            .mockEndpoint()
+            .delete("/v1/custom-llms/custom_llm_id")
+            .respondWith()
+            .statusCode(200)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        const response = await client.deleteCustomLlm("custom_llm_id");
+        expect(response).toEqual({
+            success: true,
+        });
+    });
+
+    test("delete_custom_llm (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .delete("/v1/custom-llms/custom_llm_id")
+            .respondWith()
+            .statusCode(422)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.deleteCustomLlm("custom_llm_id");
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
     test("login (1)", async () => {
         const server = mockServerPool.createServer();
         const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
@@ -2928,69 +4928,17 @@ describe("SkyvernClient", () => {
             status: "created",
             output: { key: "value" },
             downloaded_files: [
-                { url: "url", checksum: "checksum", filename: "filename", modified_at: "2024-01-15T09:30:00Z" },
-            ],
-            recording_url: "recording_url",
-            screenshot_urls: ["screenshot_urls"],
-            failure_reason: "failure_reason",
-            created_at: "2025-01-01T00:00:00Z",
-            modified_at: "2025-01-01T00:05:00Z",
-            queued_at: "2024-01-15T09:30:00Z",
-            started_at: "2024-01-15T09:30:00Z",
-            finished_at: "2024-01-15T09:30:00Z",
-            app_url: "app_url",
-            browser_session_id: "browser_session_id",
-            browser_profile_id: "browser_profile_id",
-            max_screenshot_scrolls: 1,
-            script_run: { ai_fallback_triggered: true },
-            errors: [{ key: "value" }],
-            step_count: 1,
-            run_with: "run_with",
-            ai_fallback: true,
-            run_request: {
-                workflow_id: "wpid_123",
-                parameters: { key: "value" },
-                title: "title",
-                proxy_location: "RESIDENTIAL",
-                webhook_url: "webhook_url",
-                totp_url: "totp_url",
-                totp_identifier: "totp_identifier",
-                browser_session_id: "browser_session_id",
-                browser_profile_id: "browser_profile_id",
-                max_screenshot_scrolls: 1,
-                extra_http_headers: { key: "value" },
-                browser_address: "browser_address",
-                ai_fallback: true,
-                run_with: "run_with",
-            },
-        };
-        server
-            .mockEndpoint()
-            .post("/v1/run/tasks/login")
-            .jsonBody(rawRequestBody)
-            .respondWith()
-            .statusCode(200)
-            .jsonBody(rawResponseBody)
-            .build();
-
-        const response = await client.login({
-            credential_type: "skyvern",
-        });
-        expect(response).toEqual({
-            run_id: "tsk_123",
-            status: "created",
-            output: {
-                key: "value",
-            },
-            downloaded_files: [
                 {
                     url: "url",
                     checksum: "checksum",
                     filename: "filename",
+                    file_size: 1,
                     modified_at: "2024-01-15T09:30:00Z",
+                    artifact_id: "artifact_id",
                 },
             ],
             recording_url: "recording_url",
+            recording_archived: true,
             screenshot_urls: ["screenshot_urls"],
             failure_reason: "failure_reason",
             created_at: "2025-01-01T00:00:00Z",
@@ -3004,6 +4952,81 @@ describe("SkyvernClient", () => {
             max_screenshot_scrolls: 1,
             script_run: {
                 ai_fallback_triggered: true,
+                script_id: "script_id",
+                script_revision_id: "script_revision_id",
+            },
+            errors: [{ key: "value" }],
+            step_count: 1,
+            run_with: "agent",
+            ai_fallback: true,
+            script_id: "script_id",
+            run_request: {
+                workflow_id: "wpid_123",
+                parameters: { key: "value" },
+                title: "title",
+                proxy_location: "RESIDENTIAL",
+                webhook_url: "webhook_url",
+                totp_url: "totp_url",
+                totp_identifier: "totp_identifier",
+                browser_session_id: "browser_session_id",
+                browser_profile_id: "browser_profile_id",
+                max_screenshot_scrolls: 1,
+                max_elapsed_time_minutes: 1,
+                extra_http_headers: { key: "value" },
+                cdp_connect_headers: { key: "value" },
+                browser_address: "browser_address",
+                ai_fallback: true,
+                run_with: "run_with",
+                run_metadata: { key: "value" },
+            },
+        };
+        server
+            .mockEndpoint()
+            .post("/v1/run/tasks/login")
+            .header("x-user-agent", "x-user-agent")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(200)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        const response = await client.login({
+            "x-user-agent": "x-user-agent",
+            credential_type: "skyvern",
+        });
+        expect(response).toEqual({
+            run_id: "tsk_123",
+            status: "created",
+            output: {
+                key: "value",
+            },
+            downloaded_files: [
+                {
+                    url: "url",
+                    checksum: "checksum",
+                    filename: "filename",
+                    file_size: 1,
+                    modified_at: "2024-01-15T09:30:00Z",
+                    artifact_id: "artifact_id",
+                },
+            ],
+            recording_url: "recording_url",
+            recording_archived: true,
+            screenshot_urls: ["screenshot_urls"],
+            failure_reason: "failure_reason",
+            created_at: "2025-01-01T00:00:00Z",
+            modified_at: "2025-01-01T00:05:00Z",
+            queued_at: "2024-01-15T09:30:00Z",
+            started_at: "2024-01-15T09:30:00Z",
+            finished_at: "2024-01-15T09:30:00Z",
+            app_url: "app_url",
+            browser_session_id: "browser_session_id",
+            browser_profile_id: "browser_profile_id",
+            max_screenshot_scrolls: 1,
+            script_run: {
+                ai_fallback_triggered: true,
+                script_id: "script_id",
+                script_revision_id: "script_revision_id",
             },
             errors: [
                 {
@@ -3011,8 +5034,9 @@ describe("SkyvernClient", () => {
                 },
             ],
             step_count: 1,
-            run_with: "run_with",
+            run_with: "agent",
             ai_fallback: true,
+            script_id: "script_id",
             run_request: {
                 workflow_id: "wpid_123",
                 parameters: {
@@ -3026,12 +5050,19 @@ describe("SkyvernClient", () => {
                 browser_session_id: "browser_session_id",
                 browser_profile_id: "browser_profile_id",
                 max_screenshot_scrolls: 1,
+                max_elapsed_time_minutes: 1,
                 extra_http_headers: {
+                    key: "value",
+                },
+                cdp_connect_headers: {
                     key: "value",
                 },
                 browser_address: "browser_address",
                 ai_fallback: true,
                 run_with: "run_with",
+                run_metadata: {
+                    key: "value",
+                },
             },
         });
     });
@@ -3066,69 +5097,17 @@ describe("SkyvernClient", () => {
             status: "created",
             output: { key: "value" },
             downloaded_files: [
-                { url: "url", checksum: "checksum", filename: "filename", modified_at: "2024-01-15T09:30:00Z" },
-            ],
-            recording_url: "recording_url",
-            screenshot_urls: ["screenshot_urls"],
-            failure_reason: "failure_reason",
-            created_at: "2025-01-01T00:00:00Z",
-            modified_at: "2025-01-01T00:05:00Z",
-            queued_at: "2024-01-15T09:30:00Z",
-            started_at: "2024-01-15T09:30:00Z",
-            finished_at: "2024-01-15T09:30:00Z",
-            app_url: "app_url",
-            browser_session_id: "browser_session_id",
-            browser_profile_id: "browser_profile_id",
-            max_screenshot_scrolls: 1,
-            script_run: { ai_fallback_triggered: true },
-            errors: [{ key: "value" }],
-            step_count: 1,
-            run_with: "run_with",
-            ai_fallback: true,
-            run_request: {
-                workflow_id: "wpid_123",
-                parameters: { key: "value" },
-                title: "title",
-                proxy_location: "RESIDENTIAL",
-                webhook_url: "webhook_url",
-                totp_url: "totp_url",
-                totp_identifier: "totp_identifier",
-                browser_session_id: "browser_session_id",
-                browser_profile_id: "browser_profile_id",
-                max_screenshot_scrolls: 1,
-                extra_http_headers: { key: "value" },
-                browser_address: "browser_address",
-                ai_fallback: true,
-                run_with: "run_with",
-            },
-        };
-        server
-            .mockEndpoint()
-            .post("/v1/run/tasks/download_files")
-            .jsonBody(rawRequestBody)
-            .respondWith()
-            .statusCode(200)
-            .jsonBody(rawResponseBody)
-            .build();
-
-        const response = await client.downloadFiles({
-            navigation_goal: "navigation_goal",
-        });
-        expect(response).toEqual({
-            run_id: "tsk_123",
-            status: "created",
-            output: {
-                key: "value",
-            },
-            downloaded_files: [
                 {
                     url: "url",
                     checksum: "checksum",
                     filename: "filename",
+                    file_size: 1,
                     modified_at: "2024-01-15T09:30:00Z",
+                    artifact_id: "artifact_id",
                 },
             ],
             recording_url: "recording_url",
+            recording_archived: true,
             screenshot_urls: ["screenshot_urls"],
             failure_reason: "failure_reason",
             created_at: "2025-01-01T00:00:00Z",
@@ -3142,6 +5121,81 @@ describe("SkyvernClient", () => {
             max_screenshot_scrolls: 1,
             script_run: {
                 ai_fallback_triggered: true,
+                script_id: "script_id",
+                script_revision_id: "script_revision_id",
+            },
+            errors: [{ key: "value" }],
+            step_count: 1,
+            run_with: "agent",
+            ai_fallback: true,
+            script_id: "script_id",
+            run_request: {
+                workflow_id: "wpid_123",
+                parameters: { key: "value" },
+                title: "title",
+                proxy_location: "RESIDENTIAL",
+                webhook_url: "webhook_url",
+                totp_url: "totp_url",
+                totp_identifier: "totp_identifier",
+                browser_session_id: "browser_session_id",
+                browser_profile_id: "browser_profile_id",
+                max_screenshot_scrolls: 1,
+                max_elapsed_time_minutes: 1,
+                extra_http_headers: { key: "value" },
+                cdp_connect_headers: { key: "value" },
+                browser_address: "browser_address",
+                ai_fallback: true,
+                run_with: "run_with",
+                run_metadata: { key: "value" },
+            },
+        };
+        server
+            .mockEndpoint()
+            .post("/v1/run/tasks/download_files")
+            .header("x-user-agent", "x-user-agent")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(200)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        const response = await client.downloadFiles({
+            "x-user-agent": "x-user-agent",
+            navigation_goal: "navigation_goal",
+        });
+        expect(response).toEqual({
+            run_id: "tsk_123",
+            status: "created",
+            output: {
+                key: "value",
+            },
+            downloaded_files: [
+                {
+                    url: "url",
+                    checksum: "checksum",
+                    filename: "filename",
+                    file_size: 1,
+                    modified_at: "2024-01-15T09:30:00Z",
+                    artifact_id: "artifact_id",
+                },
+            ],
+            recording_url: "recording_url",
+            recording_archived: true,
+            screenshot_urls: ["screenshot_urls"],
+            failure_reason: "failure_reason",
+            created_at: "2025-01-01T00:00:00Z",
+            modified_at: "2025-01-01T00:05:00Z",
+            queued_at: "2024-01-15T09:30:00Z",
+            started_at: "2024-01-15T09:30:00Z",
+            finished_at: "2024-01-15T09:30:00Z",
+            app_url: "app_url",
+            browser_session_id: "browser_session_id",
+            browser_profile_id: "browser_profile_id",
+            max_screenshot_scrolls: 1,
+            script_run: {
+                ai_fallback_triggered: true,
+                script_id: "script_id",
+                script_revision_id: "script_revision_id",
             },
             errors: [
                 {
@@ -3149,8 +5203,9 @@ describe("SkyvernClient", () => {
                 },
             ],
             step_count: 1,
-            run_with: "run_with",
+            run_with: "agent",
             ai_fallback: true,
+            script_id: "script_id",
             run_request: {
                 workflow_id: "wpid_123",
                 parameters: {
@@ -3164,12 +5219,19 @@ describe("SkyvernClient", () => {
                 browser_session_id: "browser_session_id",
                 browser_profile_id: "browser_profile_id",
                 max_screenshot_scrolls: 1,
+                max_elapsed_time_minutes: 1,
                 extra_http_headers: {
+                    key: "value",
+                },
+                cdp_connect_headers: {
                     key: "value",
                 },
                 browser_address: "browser_address",
                 ai_fallback: true,
                 run_with: "run_with",
+                run_metadata: {
+                    key: "value",
+                },
             },
         });
     });
@@ -3457,44 +5519,6 @@ describe("SkyvernClient", () => {
         }).rejects.toThrow(Skyvern.UnprocessableEntityError);
     });
 
-    test("clear_workflow_cache (1)", async () => {
-        const server = mockServerPool.createServer();
-        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
-
-        const rawResponseBody = { deleted_count: 1, message: "message" };
-        server
-            .mockEndpoint()
-            .delete("/v1/scripts/wpid_abc123/cache")
-            .respondWith()
-            .statusCode(200)
-            .jsonBody(rawResponseBody)
-            .build();
-
-        const response = await client.clearWorkflowCache("wpid_abc123");
-        expect(response).toEqual({
-            deleted_count: 1,
-            message: "message",
-        });
-    });
-
-    test("clear_workflow_cache (2)", async () => {
-        const server = mockServerPool.createServer();
-        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
-
-        const rawResponseBody = { key: "value" };
-        server
-            .mockEndpoint()
-            .delete("/v1/scripts/workflow_permanent_id/cache")
-            .respondWith()
-            .statusCode(422)
-            .jsonBody(rawResponseBody)
-            .build();
-
-        await expect(async () => {
-            return await client.clearWorkflowCache("workflow_permanent_id");
-        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
-    });
-
     test("run_sdk_action (1)", async () => {
         const server = mockServerPool.createServer();
         const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
@@ -3547,37 +5571,220 @@ describe("SkyvernClient", () => {
         }).rejects.toThrow(Skyvern.UnprocessableEntityError);
     });
 
-    test("create_checkout_session_api_v1_billing_checkout_post (1)", async () => {
+    test("update_workflow_folder (1)", async () => {
         const server = mockServerPool.createServer();
         const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
-        const rawRequestBody = { tier: "free" };
-        const rawResponseBody = { id: "id", url: "url" };
+        const rawRequestBody = {};
+        const rawResponseBody = {
+            workflow_id: "workflow_id",
+            organization_id: "organization_id",
+            title: "title",
+            workflow_permanent_id: "workflow_permanent_id",
+            version: 1,
+            is_saved_task: true,
+            is_template: true,
+            description: "description",
+            workflow_definition: {
+                version: 1,
+                parameters: [
+                    {
+                        parameter_type: "aws_secret",
+                        key: "key",
+                        aws_secret_parameter_id: "aws_secret_parameter_id",
+                        workflow_id: "workflow_id",
+                        aws_key: "aws_key",
+                        created_at: "2024-01-15T09:30:00Z",
+                        modified_at: "2024-01-15T09:30:00Z",
+                    },
+                ],
+                blocks: [
+                    {
+                        block_type: "action",
+                        label: "label",
+                        output_parameter: {
+                            key: "key",
+                            output_parameter_id: "output_parameter_id",
+                            workflow_id: "workflow_id",
+                            created_at: "2024-01-15T09:30:00Z",
+                            modified_at: "2024-01-15T09:30:00Z",
+                        },
+                    },
+                ],
+                finally_block_label: "finally_block_label",
+                error_code_mapping: { key: "value" },
+                workflow_system_prompt: "workflow_system_prompt",
+            },
+            proxy_location: "RESIDENTIAL",
+            webhook_callback_url: "webhook_callback_url",
+            totp_verification_url: "totp_verification_url",
+            totp_identifier: "totp_identifier",
+            persist_browser_session: true,
+            pin_saved_session_ip: true,
+            browser_profile_id: "browser_profile_id",
+            browser_profile_key: "browser_profile_key",
+            model: { key: "value" },
+            status: "published",
+            max_screenshot_scrolls: 1,
+            max_elapsed_time_minutes: 1,
+            extra_http_headers: { key: "value" },
+            cdp_connect_headers: { key: "value" },
+            run_with: "run_with",
+            ai_fallback: true,
+            cache_key: "cache_key",
+            adaptive_caching: true,
+            enable_self_healing: true,
+            code_version: 1,
+            generate_script_on_terminal: true,
+            run_sequentially: true,
+            sequential_key: "sequential_key",
+            folder_id: "folder_id",
+            import_error: "import_error",
+            created_by: "created_by",
+            edited_by: "edited_by",
+            copilot_authored: true,
+            created_at: "2024-01-15T09:30:00Z",
+            modified_at: "2024-01-15T09:30:00Z",
+            deleted_at: "2024-01-15T09:30:00Z",
+            agent_id: "agent_id",
+        };
         server
             .mockEndpoint()
-            .post("/api/v1/billing/checkout")
+            .put("/v1/agents/wpid_123/folder")
             .jsonBody(rawRequestBody)
             .respondWith()
             .statusCode(200)
             .jsonBody(rawResponseBody)
             .build();
 
-        const response = await client.createCheckoutSessionApiV1BillingCheckoutPost({
-            tier: "free",
-        });
+        const response = await client.updateWorkflowFolder("wpid_123");
         expect(response).toEqual({
-            id: "id",
-            url: "url",
+            workflow_id: "workflow_id",
+            organization_id: "organization_id",
+            title: "title",
+            workflow_permanent_id: "workflow_permanent_id",
+            version: 1,
+            is_saved_task: true,
+            is_template: true,
+            description: "description",
+            workflow_definition: {
+                version: 1,
+                parameters: [
+                    {
+                        parameter_type: "aws_secret",
+                        key: "key",
+                        aws_secret_parameter_id: "aws_secret_parameter_id",
+                        workflow_id: "workflow_id",
+                        aws_key: "aws_key",
+                        created_at: "2024-01-15T09:30:00Z",
+                        modified_at: "2024-01-15T09:30:00Z",
+                    },
+                ],
+                blocks: [
+                    {
+                        block_type: "action",
+                        label: "label",
+                        output_parameter: {
+                            key: "key",
+                            output_parameter_id: "output_parameter_id",
+                            workflow_id: "workflow_id",
+                            created_at: "2024-01-15T09:30:00Z",
+                            modified_at: "2024-01-15T09:30:00Z",
+                        },
+                    },
+                ],
+                finally_block_label: "finally_block_label",
+                error_code_mapping: {
+                    key: "value",
+                },
+                workflow_system_prompt: "workflow_system_prompt",
+            },
+            proxy_location: "RESIDENTIAL",
+            webhook_callback_url: "webhook_callback_url",
+            totp_verification_url: "totp_verification_url",
+            totp_identifier: "totp_identifier",
+            persist_browser_session: true,
+            pin_saved_session_ip: true,
+            browser_profile_id: "browser_profile_id",
+            browser_profile_key: "browser_profile_key",
+            model: {
+                key: "value",
+            },
+            status: "published",
+            max_screenshot_scrolls: 1,
+            max_elapsed_time_minutes: 1,
+            extra_http_headers: {
+                key: "value",
+            },
+            cdp_connect_headers: {
+                key: "value",
+            },
+            run_with: "run_with",
+            ai_fallback: true,
+            cache_key: "cache_key",
+            adaptive_caching: true,
+            enable_self_healing: true,
+            code_version: 1,
+            generate_script_on_terminal: true,
+            run_sequentially: true,
+            sequential_key: "sequential_key",
+            folder_id: "folder_id",
+            import_error: "import_error",
+            created_by: "created_by",
+            edited_by: "edited_by",
+            copilot_authored: true,
+            created_at: "2024-01-15T09:30:00Z",
+            modified_at: "2024-01-15T09:30:00Z",
+            deleted_at: "2024-01-15T09:30:00Z",
+            agent_id: "agent_id",
         });
     });
 
-    test("create_checkout_session_api_v1_billing_checkout_post (2)", async () => {
+    test("update_workflow_folder (2)", async () => {
         const server = mockServerPool.createServer();
         const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
-        const rawRequestBody = { tier: "free" };
+        const rawRequestBody = {};
         const rawResponseBody = { key: "value" };
         server
             .mockEndpoint()
-            .post("/api/v1/billing/checkout")
+            .put("/v1/agents/workflow_permanent_id/folder")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(400)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.updateWorkflowFolder("workflow_permanent_id");
+        }).rejects.toThrow(Skyvern.BadRequestError);
+    });
+
+    test("update_workflow_folder (3)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = {};
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .put("/v1/agents/workflow_permanent_id/folder")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(404)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.updateWorkflowFolder("workflow_permanent_id");
+        }).rejects.toThrow(Skyvern.NotFoundError);
+    });
+
+    test("update_workflow_folder (4)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = {};
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .put("/v1/agents/workflow_permanent_id/folder")
             .jsonBody(rawRequestBody)
             .respondWith()
             .statusCode(422)
@@ -3585,152 +5792,136 @@ describe("SkyvernClient", () => {
             .build();
 
         await expect(async () => {
-            return await client.createCheckoutSessionApiV1BillingCheckoutPost({
-                tier: "free",
-            });
+            return await client.updateWorkflowFolder("workflow_permanent_id");
         }).rejects.toThrow(Skyvern.UnprocessableEntityError);
     });
 
-    test("create_portal_session_api_v1_billing_portal_post (1)", async () => {
-        const server = mockServerPool.createServer();
-        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
-
-        const rawResponseBody = { url: "url" };
-        server
-            .mockEndpoint()
-            .post("/api/v1/billing/portal")
-            .respondWith()
-            .statusCode(200)
-            .jsonBody(rawResponseBody)
-            .build();
-
-        const response = await client.createPortalSessionApiV1BillingPortalPost();
-        expect(response).toEqual({
-            url: "url",
-        });
-    });
-
-    test("create_portal_session_api_v1_billing_portal_post (2)", async () => {
-        const server = mockServerPool.createServer();
-        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
-
-        const rawResponseBody = { key: "value" };
-        server
-            .mockEndpoint()
-            .post("/api/v1/billing/portal")
-            .respondWith()
-            .statusCode(422)
-            .jsonBody(rawResponseBody)
-            .build();
-
-        await expect(async () => {
-            return await client.createPortalSessionApiV1BillingPortalPost();
-        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
-    });
-
-    test("get_organization_billing_api_v1_billing_state_get (1)", async () => {
+    test("get_workflow_tags (1)", async () => {
         const server = mockServerPool.createServer();
         const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
 
         const rawResponseBody = {
-            billing_id: "billing_id",
-            organization_id: "organization_id",
-            plan_tier: "free",
-            current_period_start: "2024-01-15T09:30:00Z",
-            current_period_end: "2024-01-15T09:30:00Z",
-            included_credits_this_period: 1,
-            credits_consumed_this_period: 1,
-            cached_credits_consumed_this_period: 1,
-            overage_enabled: true,
-            browser_uptime_seconds_consumed: 1,
-            topup_credits_total: 1,
-            topup_credits_used: 1,
-            topup_credits_remaining: 1,
-            credits_remaining: 1,
-            cancel_at_period_end: true,
-            created_at: "2024-01-15T09:30:00Z",
-            modified_at: "2024-01-15T09:30:00Z",
+            workflow_permanent_id: "workflow_permanent_id",
+            tags: [{ key: "key", value: "value", source: "source", set_at: "2024-01-15T09:30:00Z", set_by: "set_by" }],
         };
         server
             .mockEndpoint()
-            .get("/api/v1/billing/state")
+            .get("/v1/agents/wpid_123/tags")
             .respondWith()
             .statusCode(200)
             .jsonBody(rawResponseBody)
             .build();
 
-        const response = await client.getOrganizationBillingApiV1BillingStateGet();
+        const response = await client.getWorkflowTags("wpid_123");
         expect(response).toEqual({
-            billing_id: "billing_id",
-            organization_id: "organization_id",
-            plan_tier: "free",
-            current_period_start: "2024-01-15T09:30:00Z",
-            current_period_end: "2024-01-15T09:30:00Z",
-            included_credits_this_period: 1,
-            credits_consumed_this_period: 1,
-            cached_credits_consumed_this_period: 1,
-            overage_enabled: true,
-            browser_uptime_seconds_consumed: 1,
-            topup_credits_total: 1,
-            topup_credits_used: 1,
-            topup_credits_remaining: 1,
-            credits_remaining: 1,
-            cancel_at_period_end: true,
-            created_at: "2024-01-15T09:30:00Z",
-            modified_at: "2024-01-15T09:30:00Z",
+            workflow_permanent_id: "workflow_permanent_id",
+            tags: [
+                {
+                    key: "key",
+                    value: "value",
+                    source: "source",
+                    set_at: "2024-01-15T09:30:00Z",
+                    set_by: "set_by",
+                },
+            ],
         });
     });
 
-    test("get_organization_billing_api_v1_billing_state_get (2)", async () => {
+    test("get_workflow_tags (2)", async () => {
         const server = mockServerPool.createServer();
         const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
 
         const rawResponseBody = { key: "value" };
         server
             .mockEndpoint()
-            .get("/api/v1/billing/state")
+            .get("/v1/agents/workflow_permanent_id/tags")
+            .respondWith()
+            .statusCode(404)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.getWorkflowTags("workflow_permanent_id");
+        }).rejects.toThrow(Skyvern.NotFoundError);
+    });
+
+    test("get_workflow_tags (3)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .get("/v1/agents/workflow_permanent_id/tags")
             .respondWith()
             .statusCode(422)
             .jsonBody(rawResponseBody)
             .build();
 
         await expect(async () => {
-            return await client.getOrganizationBillingApiV1BillingStateGet();
+            return await client.getWorkflowTags("workflow_permanent_id");
         }).rejects.toThrow(Skyvern.UnprocessableEntityError);
     });
 
-    test("change_tier_api_v1_billing_change_tier_post (1)", async () => {
+    test("apply_workflow_tags (1)", async () => {
         const server = mockServerPool.createServer();
         const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
-        const rawRequestBody = { tier: "free" };
-        const rawResponseBody = { status: "status", tier: "tier", redirect_url: "redirect_url" };
+        const rawRequestBody = {};
+        const rawResponseBody = {
+            workflow_permanent_id: "workflow_permanent_id",
+            tags: [{ key: "key", value: "value", source: "source", set_at: "2024-01-15T09:30:00Z", set_by: "set_by" }],
+        };
         server
             .mockEndpoint()
-            .post("/api/v1/billing/change-tier")
+            .post("/v1/agents/wpid_123/tags")
             .jsonBody(rawRequestBody)
             .respondWith()
             .statusCode(200)
             .jsonBody(rawResponseBody)
             .build();
 
-        const response = await client.changeTierApiV1BillingChangeTierPost({
-            tier: "free",
-        });
+        const response = await client.applyWorkflowTags("wpid_123", {});
         expect(response).toEqual({
-            status: "status",
-            tier: "tier",
-            redirect_url: "redirect_url",
+            workflow_permanent_id: "workflow_permanent_id",
+            tags: [
+                {
+                    key: "key",
+                    value: "value",
+                    source: "source",
+                    set_at: "2024-01-15T09:30:00Z",
+                    set_by: "set_by",
+                },
+            ],
         });
     });
 
-    test("change_tier_api_v1_billing_change_tier_post (2)", async () => {
+    test("apply_workflow_tags (2)", async () => {
         const server = mockServerPool.createServer();
         const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
-        const rawRequestBody = { tier: "free" };
+        const rawRequestBody = {};
         const rawResponseBody = { key: "value" };
         server
             .mockEndpoint()
-            .post("/api/v1/billing/change-tier")
+            .post("/v1/agents/workflow_permanent_id/tags")
+            .jsonBody(rawRequestBody)
+            .respondWith()
+            .statusCode(404)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.applyWorkflowTags("workflow_permanent_id", {});
+        }).rejects.toThrow(Skyvern.NotFoundError);
+    });
+
+    test("apply_workflow_tags (3)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+        const rawRequestBody = {};
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .post("/v1/agents/workflow_permanent_id/tags")
             .jsonBody(rawRequestBody)
             .respondWith()
             .statusCode(422)
@@ -3738,9 +5929,1014 @@ describe("SkyvernClient", () => {
             .build();
 
         await expect(async () => {
-            return await client.changeTierApiV1BillingChangeTierPost({
-                tier: "free",
-            });
+            return await client.applyWorkflowTags("workflow_permanent_id", {});
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
+    test("delete_workflow_tag (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = {
+            workflow_permanent_id: "workflow_permanent_id",
+            tags: [{ key: "key", value: "value", source: "source", set_at: "2024-01-15T09:30:00Z", set_by: "set_by" }],
+        };
+        server
+            .mockEndpoint()
+            .delete("/v1/agents/wpid_123/tags/env")
+            .respondWith()
+            .statusCode(200)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        const response = await client.deleteWorkflowTag("wpid_123", "env");
+        expect(response).toEqual({
+            workflow_permanent_id: "workflow_permanent_id",
+            tags: [
+                {
+                    key: "key",
+                    value: "value",
+                    source: "source",
+                    set_at: "2024-01-15T09:30:00Z",
+                    set_by: "set_by",
+                },
+            ],
+        });
+    });
+
+    test("delete_workflow_tag (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .delete("/v1/agents/workflow_permanent_id/tags/key")
+            .respondWith()
+            .statusCode(404)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.deleteWorkflowTag("workflow_permanent_id", "key");
+        }).rejects.toThrow(Skyvern.NotFoundError);
+    });
+
+    test("delete_workflow_tag (3)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .delete("/v1/agents/workflow_permanent_id/tags/key")
+            .respondWith()
+            .statusCode(422)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.deleteWorkflowTag("workflow_permanent_id", "key");
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
+    test("get_workflow_tag_history (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = {
+            workflow_permanent_id: "workflow_permanent_id",
+            events: [
+                {
+                    tag_event_id: "tag_event_id",
+                    key: "key",
+                    value: "value",
+                    event_type: "event_type",
+                    source: "source",
+                    set_at: "2024-01-15T09:30:00Z",
+                    set_by: "set_by",
+                    superseded_at: "2024-01-15T09:30:00Z",
+                },
+            ],
+        };
+        server
+            .mockEndpoint()
+            .get("/v1/agents/wpid_123/tags/history")
+            .respondWith()
+            .statusCode(200)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        const response = await client.getWorkflowTagHistory("wpid_123", {
+            limit: 1,
+            since: "2024-01-15T09:30:00Z",
+            key: "key",
+        });
+        expect(response).toEqual({
+            workflow_permanent_id: "workflow_permanent_id",
+            events: [
+                {
+                    tag_event_id: "tag_event_id",
+                    key: "key",
+                    value: "value",
+                    event_type: "event_type",
+                    source: "source",
+                    set_at: "2024-01-15T09:30:00Z",
+                    set_by: "set_by",
+                    superseded_at: "2024-01-15T09:30:00Z",
+                },
+            ],
+        });
+    });
+
+    test("get_workflow_tag_history (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .get("/v1/agents/workflow_permanent_id/tags/history")
+            .respondWith()
+            .statusCode(404)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.getWorkflowTagHistory("workflow_permanent_id");
+        }).rejects.toThrow(Skyvern.NotFoundError);
+    });
+
+    test("get_workflow_tag_history (3)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .get("/v1/agents/workflow_permanent_id/tags/history")
+            .respondWith()
+            .statusCode(422)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.getWorkflowTagHistory("workflow_permanent_id");
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
+    test("retry_workflow_run (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = {
+            run_id: "tsk_123",
+            status: "created",
+            output: { key: "value" },
+            downloaded_files: [
+                {
+                    url: "url",
+                    checksum: "checksum",
+                    filename: "filename",
+                    file_size: 1,
+                    modified_at: "2024-01-15T09:30:00Z",
+                    artifact_id: "artifact_id",
+                },
+            ],
+            recording_url: "recording_url",
+            recording_archived: true,
+            screenshot_urls: ["screenshot_urls"],
+            failure_reason: "failure_reason",
+            created_at: "2025-01-01T00:00:00Z",
+            modified_at: "2025-01-01T00:05:00Z",
+            queued_at: "2024-01-15T09:30:00Z",
+            started_at: "2024-01-15T09:30:00Z",
+            finished_at: "2024-01-15T09:30:00Z",
+            app_url: "app_url",
+            browser_session_id: "browser_session_id",
+            browser_profile_id: "browser_profile_id",
+            max_screenshot_scrolls: 1,
+            script_run: {
+                ai_fallback_triggered: true,
+                script_id: "script_id",
+                script_revision_id: "script_revision_id",
+            },
+            errors: [{ key: "value" }],
+            step_count: 1,
+            run_with: "agent",
+            ai_fallback: true,
+            script_id: "script_id",
+            run_request: {
+                workflow_id: "wpid_123",
+                parameters: { key: "value" },
+                title: "title",
+                proxy_location: "RESIDENTIAL",
+                webhook_url: "webhook_url",
+                totp_url: "totp_url",
+                totp_identifier: "totp_identifier",
+                browser_session_id: "browser_session_id",
+                browser_profile_id: "browser_profile_id",
+                max_screenshot_scrolls: 1,
+                max_elapsed_time_minutes: 1,
+                extra_http_headers: { key: "value" },
+                cdp_connect_headers: { key: "value" },
+                browser_address: "browser_address",
+                ai_fallback: true,
+                run_with: "run_with",
+                run_metadata: { key: "value" },
+            },
+        };
+        server
+            .mockEndpoint()
+            .post("/v1/otp-bound/workflows/runs/wr_123/retry")
+            .header("x-max-steps-override", "1")
+            .header("x-user-agent", "x-user-agent")
+            .jsonBody({ otp_request_id: "otpr_retry_typescript" })
+            .respondWith()
+            .statusCode(200)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        const response = await client.retryWorkflowRun("wr_123", {
+            "x-max-steps-override": 1,
+            "x-user-agent": "x-user-agent",
+            otp_request_id: "otpr_retry_typescript",
+        });
+        expect(response).toEqual({
+            run_id: "tsk_123",
+            status: "created",
+            output: {
+                key: "value",
+            },
+            downloaded_files: [
+                {
+                    url: "url",
+                    checksum: "checksum",
+                    filename: "filename",
+                    file_size: 1,
+                    modified_at: "2024-01-15T09:30:00Z",
+                    artifact_id: "artifact_id",
+                },
+            ],
+            recording_url: "recording_url",
+            recording_archived: true,
+            screenshot_urls: ["screenshot_urls"],
+            failure_reason: "failure_reason",
+            created_at: "2025-01-01T00:00:00Z",
+            modified_at: "2025-01-01T00:05:00Z",
+            queued_at: "2024-01-15T09:30:00Z",
+            started_at: "2024-01-15T09:30:00Z",
+            finished_at: "2024-01-15T09:30:00Z",
+            app_url: "app_url",
+            browser_session_id: "browser_session_id",
+            browser_profile_id: "browser_profile_id",
+            max_screenshot_scrolls: 1,
+            script_run: {
+                ai_fallback_triggered: true,
+                script_id: "script_id",
+                script_revision_id: "script_revision_id",
+            },
+            errors: [
+                {
+                    key: "value",
+                },
+            ],
+            step_count: 1,
+            run_with: "agent",
+            ai_fallback: true,
+            script_id: "script_id",
+            run_request: {
+                workflow_id: "wpid_123",
+                parameters: {
+                    key: "value",
+                },
+                title: "title",
+                proxy_location: "RESIDENTIAL",
+                webhook_url: "webhook_url",
+                totp_url: "totp_url",
+                totp_identifier: "totp_identifier",
+                browser_session_id: "browser_session_id",
+                browser_profile_id: "browser_profile_id",
+                max_screenshot_scrolls: 1,
+                max_elapsed_time_minutes: 1,
+                extra_http_headers: {
+                    key: "value",
+                },
+                cdp_connect_headers: {
+                    key: "value",
+                },
+                browser_address: "browser_address",
+                ai_fallback: true,
+                run_with: "run_with",
+                run_metadata: {
+                    key: "value",
+                },
+            },
+        });
+    });
+
+    test("retry_workflow_run (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .post("/v1/agents/runs/workflow_run_id/retry")
+            .respondWith()
+            .statusCode(400)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.retryWorkflowRun("workflow_run_id");
+        }).rejects.toThrow(Skyvern.BadRequestError);
+    });
+
+    test("retry_workflow_run (3)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .post("/v1/agents/runs/workflow_run_id/retry")
+            .respondWith()
+            .statusCode(404)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.retryWorkflowRun("workflow_run_id");
+        }).rejects.toThrow(Skyvern.NotFoundError);
+    });
+
+    test("retry_workflow_run (4)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .post("/v1/agents/runs/workflow_run_id/retry")
+            .respondWith()
+            .statusCode(422)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.retryWorkflowRun("workflow_run_id");
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
+    test("get_workflow_runs (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = [
+            {
+                workflow_run_id: "workflow_run_id",
+                workflow_id: "workflow_id",
+                workflow_permanent_id: "workflow_permanent_id",
+                organization_id: "organization_id",
+                browser_session_id: "browser_session_id",
+                browser_profile_id: "browser_profile_id",
+                debug_session_id: "debug_session_id",
+                status: "created",
+                extra_http_headers: { key: "value" },
+                cdp_connect_headers: { key: "value" },
+                proxy_location: "RESIDENTIAL",
+                webhook_callback_url: "webhook_callback_url",
+                webhook_failure_reason: "webhook_failure_reason",
+                totp_verification_url: "totp_verification_url",
+                totp_identifier: "totp_identifier",
+                failure_reason: "failure_reason",
+                failure_category: [{ key: "value" }],
+                parent_workflow_run_id: "parent_workflow_run_id",
+                workflow_title: "workflow_title",
+                max_screenshot_scrolls: 1,
+                max_elapsed_time_minutes: 1,
+                browser_address: "browser_address",
+                run_with: "run_with",
+                script_run: {
+                    ai_fallback_triggered: true,
+                    script_id: "script_id",
+                    script_revision_id: "script_revision_id",
+                },
+                job_id: "job_id",
+                depends_on_workflow_run_id: "depends_on_workflow_run_id",
+                sequential_key: "sequential_key",
+                ai_fallback: true,
+                code_gen: true,
+                trigger_type: "manual",
+                workflow_schedule_id: "workflow_schedule_id",
+                ignore_inherited_workflow_system_prompt: true,
+                copilot_session_id: "copilot_session_id",
+                credits_used: 1,
+                cached_credits_used: 1,
+                queued_at: "2024-01-15T09:30:00Z",
+                started_at: "2024-01-15T09:30:00Z",
+                finished_at: "2024-01-15T09:30:00Z",
+                created_at: "2024-01-15T09:30:00Z",
+                modified_at: "2024-01-15T09:30:00Z",
+            },
+        ];
+        server.mockEndpoint().get("/v1/agents/runs").respondWith().statusCode(200).jsonBody(rawResponseBody).build();
+
+        const response = await client.getWorkflowRuns({
+            page: 1,
+            page_size: 1,
+            search_key: "search_key",
+            error_code: "error_code",
+        });
+        expect(response).toEqual([
+            {
+                workflow_run_id: "workflow_run_id",
+                workflow_id: "workflow_id",
+                workflow_permanent_id: "workflow_permanent_id",
+                organization_id: "organization_id",
+                browser_session_id: "browser_session_id",
+                browser_profile_id: "browser_profile_id",
+                debug_session_id: "debug_session_id",
+                status: "created",
+                extra_http_headers: {
+                    key: "value",
+                },
+                cdp_connect_headers: {
+                    key: "value",
+                },
+                proxy_location: "RESIDENTIAL",
+                webhook_callback_url: "webhook_callback_url",
+                webhook_failure_reason: "webhook_failure_reason",
+                totp_verification_url: "totp_verification_url",
+                totp_identifier: "totp_identifier",
+                failure_reason: "failure_reason",
+                failure_category: [
+                    {
+                        key: "value",
+                    },
+                ],
+                parent_workflow_run_id: "parent_workflow_run_id",
+                workflow_title: "workflow_title",
+                max_screenshot_scrolls: 1,
+                max_elapsed_time_minutes: 1,
+                browser_address: "browser_address",
+                run_with: "run_with",
+                script_run: {
+                    ai_fallback_triggered: true,
+                    script_id: "script_id",
+                    script_revision_id: "script_revision_id",
+                },
+                job_id: "job_id",
+                depends_on_workflow_run_id: "depends_on_workflow_run_id",
+                sequential_key: "sequential_key",
+                ai_fallback: true,
+                code_gen: true,
+                trigger_type: "manual",
+                workflow_schedule_id: "workflow_schedule_id",
+                ignore_inherited_workflow_system_prompt: true,
+                copilot_session_id: "copilot_session_id",
+                credits_used: 1,
+                cached_credits_used: 1,
+                queued_at: "2024-01-15T09:30:00Z",
+                started_at: "2024-01-15T09:30:00Z",
+                finished_at: "2024-01-15T09:30:00Z",
+                created_at: "2024-01-15T09:30:00Z",
+                modified_at: "2024-01-15T09:30:00Z",
+            },
+        ]);
+    });
+
+    test("get_workflow_runs (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server.mockEndpoint().get("/v1/agents/runs").respondWith().statusCode(422).jsonBody(rawResponseBody).build();
+
+        await expect(async () => {
+            return await client.getWorkflowRuns();
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
+    test("get_workflow_runs_by_id (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = [
+            {
+                workflow_run_id: "workflow_run_id",
+                workflow_id: "workflow_id",
+                workflow_permanent_id: "workflow_permanent_id",
+                organization_id: "organization_id",
+                browser_session_id: "browser_session_id",
+                browser_profile_id: "browser_profile_id",
+                debug_session_id: "debug_session_id",
+                status: "created",
+                extra_http_headers: { key: "value" },
+                cdp_connect_headers: { key: "value" },
+                proxy_location: "RESIDENTIAL",
+                webhook_callback_url: "webhook_callback_url",
+                webhook_failure_reason: "webhook_failure_reason",
+                totp_verification_url: "totp_verification_url",
+                totp_identifier: "totp_identifier",
+                failure_reason: "failure_reason",
+                failure_category: [{ key: "value" }],
+                parent_workflow_run_id: "parent_workflow_run_id",
+                workflow_title: "workflow_title",
+                max_screenshot_scrolls: 1,
+                max_elapsed_time_minutes: 1,
+                browser_address: "browser_address",
+                run_with: "run_with",
+                script_run: {
+                    ai_fallback_triggered: true,
+                    script_id: "script_id",
+                    script_revision_id: "script_revision_id",
+                },
+                job_id: "job_id",
+                depends_on_workflow_run_id: "depends_on_workflow_run_id",
+                sequential_key: "sequential_key",
+                ai_fallback: true,
+                code_gen: true,
+                trigger_type: "manual",
+                workflow_schedule_id: "workflow_schedule_id",
+                ignore_inherited_workflow_system_prompt: true,
+                copilot_session_id: "copilot_session_id",
+                credits_used: 1,
+                cached_credits_used: 1,
+                queued_at: "2024-01-15T09:30:00Z",
+                started_at: "2024-01-15T09:30:00Z",
+                finished_at: "2024-01-15T09:30:00Z",
+                created_at: "2024-01-15T09:30:00Z",
+                modified_at: "2024-01-15T09:30:00Z",
+            },
+        ];
+        server
+            .mockEndpoint()
+            .get("/v1/agents/workflow_id/runs")
+            .respondWith()
+            .statusCode(200)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        const response = await client.getWorkflowRunsById("workflow_id", {
+            page: 1,
+            page_size: 1,
+            search_key: "search_key",
+            error_code: "error_code",
+            created_at_start: "2024-01-15T09:30:00Z",
+            created_at_end: "2024-01-15T09:30:00Z",
+        });
+        expect(response).toEqual([
+            {
+                workflow_run_id: "workflow_run_id",
+                workflow_id: "workflow_id",
+                workflow_permanent_id: "workflow_permanent_id",
+                organization_id: "organization_id",
+                browser_session_id: "browser_session_id",
+                browser_profile_id: "browser_profile_id",
+                debug_session_id: "debug_session_id",
+                status: "created",
+                extra_http_headers: {
+                    key: "value",
+                },
+                cdp_connect_headers: {
+                    key: "value",
+                },
+                proxy_location: "RESIDENTIAL",
+                webhook_callback_url: "webhook_callback_url",
+                webhook_failure_reason: "webhook_failure_reason",
+                totp_verification_url: "totp_verification_url",
+                totp_identifier: "totp_identifier",
+                failure_reason: "failure_reason",
+                failure_category: [
+                    {
+                        key: "value",
+                    },
+                ],
+                parent_workflow_run_id: "parent_workflow_run_id",
+                workflow_title: "workflow_title",
+                max_screenshot_scrolls: 1,
+                max_elapsed_time_minutes: 1,
+                browser_address: "browser_address",
+                run_with: "run_with",
+                script_run: {
+                    ai_fallback_triggered: true,
+                    script_id: "script_id",
+                    script_revision_id: "script_revision_id",
+                },
+                job_id: "job_id",
+                depends_on_workflow_run_id: "depends_on_workflow_run_id",
+                sequential_key: "sequential_key",
+                ai_fallback: true,
+                code_gen: true,
+                trigger_type: "manual",
+                workflow_schedule_id: "workflow_schedule_id",
+                ignore_inherited_workflow_system_prompt: true,
+                copilot_session_id: "copilot_session_id",
+                credits_used: 1,
+                cached_credits_used: 1,
+                queued_at: "2024-01-15T09:30:00Z",
+                started_at: "2024-01-15T09:30:00Z",
+                finished_at: "2024-01-15T09:30:00Z",
+                created_at: "2024-01-15T09:30:00Z",
+                modified_at: "2024-01-15T09:30:00Z",
+            },
+        ]);
+    });
+
+    test("get_workflow_runs_by_id (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .get("/v1/agents/workflow_id/runs")
+            .respondWith()
+            .statusCode(422)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.getWorkflowRunsById("workflow_id");
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
+    test("get_workflow (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = {
+            workflow_id: "workflow_id",
+            organization_id: "organization_id",
+            title: "title",
+            workflow_permanent_id: "workflow_permanent_id",
+            version: 1,
+            is_saved_task: true,
+            is_template: true,
+            description: "description",
+            workflow_definition: {
+                version: 1,
+                parameters: [
+                    {
+                        parameter_type: "aws_secret",
+                        key: "key",
+                        aws_secret_parameter_id: "aws_secret_parameter_id",
+                        workflow_id: "workflow_id",
+                        aws_key: "aws_key",
+                        created_at: "2024-01-15T09:30:00Z",
+                        modified_at: "2024-01-15T09:30:00Z",
+                    },
+                ],
+                blocks: [
+                    {
+                        block_type: "action",
+                        label: "label",
+                        output_parameter: {
+                            key: "key",
+                            output_parameter_id: "output_parameter_id",
+                            workflow_id: "workflow_id",
+                            created_at: "2024-01-15T09:30:00Z",
+                            modified_at: "2024-01-15T09:30:00Z",
+                        },
+                    },
+                ],
+                finally_block_label: "finally_block_label",
+                error_code_mapping: { key: "value" },
+                workflow_system_prompt: "workflow_system_prompt",
+            },
+            proxy_location: "RESIDENTIAL",
+            webhook_callback_url: "webhook_callback_url",
+            totp_verification_url: "totp_verification_url",
+            totp_identifier: "totp_identifier",
+            persist_browser_session: true,
+            pin_saved_session_ip: true,
+            browser_profile_id: "browser_profile_id",
+            browser_profile_key: "browser_profile_key",
+            model: { key: "value" },
+            status: "published",
+            max_screenshot_scrolls: 1,
+            max_elapsed_time_minutes: 1,
+            extra_http_headers: { key: "value" },
+            cdp_connect_headers: { key: "value" },
+            run_with: "run_with",
+            ai_fallback: true,
+            cache_key: "cache_key",
+            adaptive_caching: true,
+            enable_self_healing: true,
+            code_version: 1,
+            generate_script_on_terminal: true,
+            run_sequentially: true,
+            sequential_key: "sequential_key",
+            folder_id: "folder_id",
+            import_error: "import_error",
+            created_by: "created_by",
+            edited_by: "edited_by",
+            copilot_authored: true,
+            created_at: "2024-01-15T09:30:00Z",
+            modified_at: "2024-01-15T09:30:00Z",
+            deleted_at: "2024-01-15T09:30:00Z",
+            agent_id: "agent_id",
+        };
+        server
+            .mockEndpoint()
+            .get("/v1/agents/workflow_permanent_id")
+            .respondWith()
+            .statusCode(200)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        const response = await client.getWorkflow("workflow_permanent_id", {
+            version: 1,
+            template: true,
+        });
+        expect(response).toEqual({
+            workflow_id: "workflow_id",
+            organization_id: "organization_id",
+            title: "title",
+            workflow_permanent_id: "workflow_permanent_id",
+            version: 1,
+            is_saved_task: true,
+            is_template: true,
+            description: "description",
+            workflow_definition: {
+                version: 1,
+                parameters: [
+                    {
+                        parameter_type: "aws_secret",
+                        key: "key",
+                        aws_secret_parameter_id: "aws_secret_parameter_id",
+                        workflow_id: "workflow_id",
+                        aws_key: "aws_key",
+                        created_at: "2024-01-15T09:30:00Z",
+                        modified_at: "2024-01-15T09:30:00Z",
+                    },
+                ],
+                blocks: [
+                    {
+                        block_type: "action",
+                        label: "label",
+                        output_parameter: {
+                            key: "key",
+                            output_parameter_id: "output_parameter_id",
+                            workflow_id: "workflow_id",
+                            created_at: "2024-01-15T09:30:00Z",
+                            modified_at: "2024-01-15T09:30:00Z",
+                        },
+                    },
+                ],
+                finally_block_label: "finally_block_label",
+                error_code_mapping: {
+                    key: "value",
+                },
+                workflow_system_prompt: "workflow_system_prompt",
+            },
+            proxy_location: "RESIDENTIAL",
+            webhook_callback_url: "webhook_callback_url",
+            totp_verification_url: "totp_verification_url",
+            totp_identifier: "totp_identifier",
+            persist_browser_session: true,
+            pin_saved_session_ip: true,
+            browser_profile_id: "browser_profile_id",
+            browser_profile_key: "browser_profile_key",
+            model: {
+                key: "value",
+            },
+            status: "published",
+            max_screenshot_scrolls: 1,
+            max_elapsed_time_minutes: 1,
+            extra_http_headers: {
+                key: "value",
+            },
+            cdp_connect_headers: {
+                key: "value",
+            },
+            run_with: "run_with",
+            ai_fallback: true,
+            cache_key: "cache_key",
+            adaptive_caching: true,
+            enable_self_healing: true,
+            code_version: 1,
+            generate_script_on_terminal: true,
+            run_sequentially: true,
+            sequential_key: "sequential_key",
+            folder_id: "folder_id",
+            import_error: "import_error",
+            created_by: "created_by",
+            edited_by: "edited_by",
+            copilot_authored: true,
+            created_at: "2024-01-15T09:30:00Z",
+            modified_at: "2024-01-15T09:30:00Z",
+            deleted_at: "2024-01-15T09:30:00Z",
+            agent_id: "agent_id",
+        });
+    });
+
+    test("get_workflow (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .get("/v1/agents/workflow_permanent_id")
+            .respondWith()
+            .statusCode(422)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.getWorkflow("workflow_permanent_id");
+        }).rejects.toThrow(Skyvern.UnprocessableEntityError);
+    });
+
+    test("get_workflow_versions (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = [
+            {
+                workflow_id: "workflow_id",
+                organization_id: "organization_id",
+                title: "title",
+                workflow_permanent_id: "workflow_permanent_id",
+                version: 1,
+                is_saved_task: true,
+                is_template: true,
+                description: "description",
+                workflow_definition: {
+                    version: 1,
+                    parameters: [
+                        {
+                            parameter_type: "aws_secret",
+                            key: "key",
+                            aws_secret_parameter_id: "aws_secret_parameter_id",
+                            workflow_id: "workflow_id",
+                            aws_key: "aws_key",
+                            created_at: "2024-01-15T09:30:00Z",
+                            modified_at: "2024-01-15T09:30:00Z",
+                        },
+                    ],
+                    blocks: [
+                        {
+                            block_type: "action",
+                            label: "label",
+                            output_parameter: {
+                                key: "key",
+                                output_parameter_id: "output_parameter_id",
+                                workflow_id: "workflow_id",
+                                created_at: "2024-01-15T09:30:00Z",
+                                modified_at: "2024-01-15T09:30:00Z",
+                            },
+                        },
+                    ],
+                    finally_block_label: "finally_block_label",
+                    error_code_mapping: {},
+                    workflow_system_prompt: "workflow_system_prompt",
+                },
+                proxy_location: "RESIDENTIAL",
+                webhook_callback_url: "webhook_callback_url",
+                totp_verification_url: "totp_verification_url",
+                totp_identifier: "totp_identifier",
+                persist_browser_session: true,
+                pin_saved_session_ip: true,
+                browser_profile_id: "browser_profile_id",
+                browser_profile_key: "browser_profile_key",
+                model: { key: "value" },
+                status: "published",
+                max_screenshot_scrolls: 1,
+                max_elapsed_time_minutes: 1,
+                extra_http_headers: { key: "value" },
+                cdp_connect_headers: { key: "value" },
+                run_with: "run_with",
+                ai_fallback: true,
+                cache_key: "cache_key",
+                adaptive_caching: true,
+                enable_self_healing: true,
+                code_version: 1,
+                generate_script_on_terminal: true,
+                run_sequentially: true,
+                sequential_key: "sequential_key",
+                folder_id: "folder_id",
+                import_error: "import_error",
+                created_by: "created_by",
+                edited_by: "edited_by",
+                copilot_authored: true,
+                created_at: "2024-01-15T09:30:00Z",
+                modified_at: "2024-01-15T09:30:00Z",
+                deleted_at: "2024-01-15T09:30:00Z",
+                agent_id: "agent_id",
+            },
+        ];
+        server
+            .mockEndpoint()
+            .get("/v1/agents/workflow_permanent_id/versions")
+            .respondWith()
+            .statusCode(200)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        const response = await client.getWorkflowVersions("workflow_permanent_id", {
+            template: true,
+        });
+        expect(response).toEqual([
+            {
+                workflow_id: "workflow_id",
+                organization_id: "organization_id",
+                title: "title",
+                workflow_permanent_id: "workflow_permanent_id",
+                version: 1,
+                is_saved_task: true,
+                is_template: true,
+                description: "description",
+                workflow_definition: {
+                    version: 1,
+                    parameters: [
+                        {
+                            parameter_type: "aws_secret",
+                            key: "key",
+                            aws_secret_parameter_id: "aws_secret_parameter_id",
+                            workflow_id: "workflow_id",
+                            aws_key: "aws_key",
+                            created_at: "2024-01-15T09:30:00Z",
+                            modified_at: "2024-01-15T09:30:00Z",
+                        },
+                    ],
+                    blocks: [
+                        {
+                            block_type: "action",
+                            label: "label",
+                            output_parameter: {
+                                key: "key",
+                                output_parameter_id: "output_parameter_id",
+                                workflow_id: "workflow_id",
+                                created_at: "2024-01-15T09:30:00Z",
+                                modified_at: "2024-01-15T09:30:00Z",
+                            },
+                        },
+                    ],
+                    finally_block_label: "finally_block_label",
+                    error_code_mapping: {},
+                    workflow_system_prompt: "workflow_system_prompt",
+                },
+                proxy_location: "RESIDENTIAL",
+                webhook_callback_url: "webhook_callback_url",
+                totp_verification_url: "totp_verification_url",
+                totp_identifier: "totp_identifier",
+                persist_browser_session: true,
+                pin_saved_session_ip: true,
+                browser_profile_id: "browser_profile_id",
+                browser_profile_key: "browser_profile_key",
+                model: {
+                    key: "value",
+                },
+                status: "published",
+                max_screenshot_scrolls: 1,
+                max_elapsed_time_minutes: 1,
+                extra_http_headers: {
+                    key: "value",
+                },
+                cdp_connect_headers: {
+                    key: "value",
+                },
+                run_with: "run_with",
+                ai_fallback: true,
+                cache_key: "cache_key",
+                adaptive_caching: true,
+                enable_self_healing: true,
+                code_version: 1,
+                generate_script_on_terminal: true,
+                run_sequentially: true,
+                sequential_key: "sequential_key",
+                folder_id: "folder_id",
+                import_error: "import_error",
+                created_by: "created_by",
+                edited_by: "edited_by",
+                copilot_authored: true,
+                created_at: "2024-01-15T09:30:00Z",
+                modified_at: "2024-01-15T09:30:00Z",
+                deleted_at: "2024-01-15T09:30:00Z",
+                agent_id: "agent_id",
+            },
+        ]);
+    });
+
+    test("get_workflow_versions (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new SkyvernClient({ apiKey: "test", environment: server.baseUrl });
+
+        const rawResponseBody = { key: "value" };
+        server
+            .mockEndpoint()
+            .get("/v1/agents/workflow_permanent_id/versions")
+            .respondWith()
+            .statusCode(422)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.getWorkflowVersions("workflow_permanent_id");
         }).rejects.toThrow(Skyvern.UnprocessableEntityError);
     });
 });

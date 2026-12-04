@@ -5,7 +5,9 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from skyvern.utils.script_file_paths import normalize_script_file_path
 
 
 class FileEncoding(StrEnum):
@@ -49,6 +51,11 @@ class ScriptFileCreate(BaseModel):
     content: str = Field(..., description="Base64 encoded file content")
     encoding: FileEncoding = Field(default=FileEncoding.BASE64, description="Content encoding")
     mime_type: str | None = Field(default=None, description="MIME type (auto-detected if not provided)")
+
+    @field_validator("path")
+    @classmethod
+    def validate_path(cls, value: str) -> str:
+        return normalize_script_file_path(value)
 
 
 class CreateScriptRequest(BaseModel):
@@ -102,6 +109,69 @@ class DeployScriptRequest(BaseModel):
     )
 
 
+class DeployCachedScriptCacheContext(BaseModel):
+    parameters: dict[str, str | int | float | bool | dict | list | None] = Field(
+        default_factory=dict,
+        description="Workflow-run parameter values used to resolve cache key and block URLs in strict deploy mode",
+    )
+    adaptive_caching: bool = Field(..., description="Whether deploy should apply Code 2.0 :v2 cache suffix")
+    domain_override: str | None = Field(
+        default=None,
+        description="Explicit domain for default/empty cache keys when it cannot be derived from workflow block URLs",
+    )
+
+
+class DeployCachedScriptRequest(BaseModel):
+    workflow_id: str = Field(..., description="Expected latest workflow version id")
+    workflow_version: int = Field(..., description="Expected latest workflow version number")
+    cache_key: str | None = Field(
+        default=None,
+        description="Optional cache key template override; omitted uses the workflow cache_key",
+    )
+    cache_context: DeployCachedScriptCacheContext
+    resolved_cache_key_value: str | None = Field(
+        default=None,
+        description="Optional operator assertion for the exact runtime cache key value",
+    )
+    files: list[ScriptFileCreate] = Field(..., description="Script files to validate; must include main.py")
+    source_workflow_run_id: str | None = Field(default=None, description="Optional provenance run id")
+    requires_agent_overrides: dict[str, bool] = Field(
+        default_factory=dict,
+        description="Explicit per-label requires_agent values for commit mode",
+    )
+    dry_run: bool = Field(default=True, description="When true, validates the deploy without writing state")
+
+
+class DeployCachedScriptBlockPlan(BaseModel):
+    label: str
+    primitive: str
+    run_signature: str = ""
+    block_type: str | None = None
+    is_cacheable: bool
+    is_compound: bool
+    missing_globals: list[str] = Field(default_factory=list)
+    requires_agent: bool = False
+
+
+class DeployCachedScriptResponse(BaseModel):
+    workflow_id: str
+    workflow_version: int
+    cache_key: str | None = None
+    cache_key_value: str
+    dry_run: bool
+    would_create_script: bool
+    script_was_created: bool = False
+    script_id: str | None = None
+    script_revision_id: str | None = None
+    script_version: int | None = None
+    workflow_script_id: str | None = None
+    workflow_script_upsert_status: str | None = None
+    cacheable_block_count: int
+    skipped_block_labels: list[str] = Field(default_factory=list)
+    blocks: list[DeployCachedScriptBlockPlan] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
 class CreateScriptResponse(BaseModel):
     script_id: str = Field(..., description="Unique script identifier", examples=["s_abc123"])
     version: int = Field(..., description="Script version number", examples=[1])
@@ -126,6 +196,32 @@ class Script(BaseModel):
     created_at: datetime = Field(description="Timestamp when the script was created")
     modified_at: datetime = Field(description="Timestamp when the script was last modified")
     deleted_at: datetime | None = Field(default=None, description="Timestamp when the script was soft deleted")
+
+
+class ScriptVersionSummary(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    version: int
+    script_revision_id: str
+    created_at: datetime
+    run_id: str | None = None
+
+
+class ScriptVersionListResponse(BaseModel):
+    versions: list[ScriptVersionSummary]
+
+
+class ScriptVersionDetailResponse(BaseModel):
+    """Full detail for a single script version, including code and metadata."""
+
+    script_id: str
+    script_revision_id: str
+    version: int
+    created_at: datetime
+    run_id: str | None = None
+    blocks: dict[str, str]
+    main_script: str | None = None
+    fallback_episode_count: int = 0
 
 
 class ScriptBlock(BaseModel):
@@ -155,6 +251,9 @@ class ScriptCacheKeyValuesResponse(BaseModel):
 
 class ScriptBlocksResponse(BaseModel):
     blocks: dict[str, str]
+    main_script: str | None = None
+    script_id: str | None = None
+    version: int | None = None
 
 
 class ScriptBlocksRequest(BaseModel):
@@ -181,9 +280,57 @@ class WorkflowScript(BaseModel):
     cache_key: str
     cache_key_value: str
     status: ScriptStatus
+    is_pinned: bool = False
+    pinned_at: datetime | None = None
+    pinned_by: str | None = None
     created_at: datetime
     modified_at: datetime
     deleted_at: datetime | None = None
+
+
+class WorkflowScriptSummary(BaseModel):
+    """Summary of a workflow script (cache key variant) with version info."""
+
+    script_id: str
+    cache_key: str
+    cache_key_value: str
+    status: ScriptStatus
+    latest_version: int
+    version_count: int
+    total_runs: int = 0
+    success_rate: float | None = None
+    is_pinned: bool = False
+    created_at: datetime
+    modified_at: datetime
+
+
+class WorkflowScriptsListResponse(BaseModel):
+    """Response for listing all scripts associated with a workflow."""
+
+    scripts: list[WorkflowScriptSummary]
+
+
+class ScriptRunSummary(BaseModel):
+    """Summary of a workflow run that used a specific script."""
+
+    workflow_run_id: str
+    status: str
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    created_at: datetime
+    failure_reason: str | None = None
+
+
+class ScriptRunsResponse(BaseModel):
+    """Response for listing runs associated with a script."""
+
+    runs: list[ScriptRunSummary]
+    total_count: int
+    status_counts: dict[str, int] = Field(default_factory=dict)
+    avg_fallbacks_per_run: float | None = Field(
+        default=None,
+        description="Average number of AI fallback episodes per script run",
+    )
 
 
 class ClearCacheResponse(BaseModel):
@@ -212,8 +359,16 @@ class ScriptFallbackEpisode(BaseModel):
     reviewed: bool = False
     reviewer_output: str | None = None
     new_script_revision_id: str | None = None
+    reviewer_version: str | None = None
     created_at: datetime
     modified_at: datetime
+
+
+class FallbackEpisodeListResponse(BaseModel):
+    episodes: list[ScriptFallbackEpisode]
+    page: int
+    page_size: int
+    total_count: int
 
 
 class ScriptBranchHit(BaseModel):
@@ -226,3 +381,58 @@ class ScriptBranchHit(BaseModel):
     hit_count: int = 1
     first_hit_at: datetime
     last_hit_at: datetime
+
+
+class ScriptVersionCompareResponse(BaseModel):
+    """Response containing two script versions for comparison."""
+
+    script_id: str
+    base_version: int
+    base_blocks: dict[str, str]
+    base_main_script: str | None = None
+    base_created_at: datetime
+    base_run_id: str | None = None
+    compare_version: int
+    compare_blocks: dict[str, str]
+    compare_main_script: str | None = None
+    compare_created_at: datetime
+    compare_run_id: str | None = None
+
+
+class ReviewScriptRequest(BaseModel):
+    """Request body for user-initiated script review."""
+
+    user_instructions: str = Field(
+        ...,
+        min_length=1,
+        max_length=5000,
+        description="Instructions for how to fix the script",
+    )
+    workflow_run_id: str | None = Field(
+        None,
+        description="Workflow run ID to pull fallback episodes from (optional)",
+    )
+
+
+class ReviewScriptResponse(BaseModel):
+    """Response from a user-initiated script review."""
+
+    script_id: str
+    version: int
+    updated_blocks: list[str]
+    message: str | None = None
+
+
+class PinScriptRequest(BaseModel):
+    """Request to pin a specific cache key variant's script."""
+
+    cache_key_value: str = Field(..., description="The cache key value to pin")
+
+
+class PinScriptResponse(BaseModel):
+    """Response after pinning/unpinning a script."""
+
+    workflow_permanent_id: str
+    cache_key_value: str
+    is_pinned: bool
+    pinned_at: datetime | None = None

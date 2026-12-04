@@ -1,0 +1,158 @@
+import base64
+import binascii
+import json
+from enum import StrEnum
+
+from pydantic import BaseModel, Field, field_validator
+
+GMAIL_ORGANIZE_UNCERTAIN_ERROR_CODE = "gmail_organize_uncertain"
+
+
+def is_custody_gmail_organize_capability(token: str | None) -> bool:
+    if not isinstance(token, str) or not token or len(token) > 4096:
+        return False
+    payload, separator, signature = token.partition(".")
+    if not separator or not signature or "." in signature:
+        return False
+    try:
+        decoded = base64.b64decode(payload + "=" * (-len(payload) % 4), altchars=b"-_", validate=True)
+        claims = json.loads(decoded)
+    except (ValueError, binascii.Error, UnicodeDecodeError, RecursionError):
+        return False
+    # This is only a routing hint; the destination verifies the signed capability.
+    return isinstance(claims, dict) and claims.get("purpose") == "gmail_custody_organize"
+
+
+class EmailBodyFormat(StrEnum):
+    TEXT = "text"
+    HTML = "html"
+
+
+class EmailTransport(StrEnum):
+    SMTP = "smtp"
+    GMAIL = "gmail"
+    OUTLOOK = "outlook"
+
+
+class GmailHopRefusal(StrEnum):
+    """Why a run got no capability for a connected Gmail account, recorded per block when the run is prepared."""
+
+    reconnect = "reconnect"
+    run_not_supported = "run_not_supported"
+    account_unavailable = "account_unavailable"
+    resave_required = "resave_required"
+    owner_unconfirmed = "owner_unconfirmed"
+    ember_test_run = "copilot_test_run"
+    organize_unavailable = "organize_unavailable"
+    organize_scope_required = "organize_scope_required"
+
+
+# Shared by the inbox and send blocks, which word the rest of their refusal differently.
+CONNECTED_ACCOUNT_RESAVE_REASON = (
+    "This Gmail account can be used only by whoever last saved this workflow and every workflow that triggered it. "
+    "Have the person this run belongs to open and save each of them — for a schedule, whoever last created or changed "
+    "the schedule; for an event trigger, whoever last changed its mapping or secret."
+)
+CONNECTED_ACCOUNT_OWNER_UNCONFIRMED_REASON = (
+    "This Gmail account was not used because Skyvern could not confirm the person this run acts for. That person "
+    "(who started the run, or last changed its schedule or trigger) must still be a member, and a Trigger block may pass "
+    "this workflow only its own inputs. If both hold, run it again."
+)
+
+# ponytail: the prefix only words the failure; authority still comes from the account lookup (ADR 0033).
+_CONNECTED_GMAIL_ID_PREFIX = "ngc_"
+CONNECTED_ACCOUNT_IN_CREDENTIAL_ID_REASON = (
+    "This block's credential_id holds a Connected Gmail account. Set credential_source to nango and put the "
+    "account in connection_id."
+)
+
+
+def is_connected_gmail_id(value: str | None) -> bool:
+    return bool(value) and str(value).startswith(_CONNECTED_GMAIL_ID_PREFIX)
+
+
+CONNECTED_ACCOUNT_EMBER_TEST_RUN_REASON = (
+    "Ember test runs can't use a Connected Gmail account, including runs started with Test end-to-end; save the"
+    " workflow and run it to use this account."
+)
+
+
+class EmailOrganizeAction(StrEnum):
+    """One change an Email Inbox block applies to every email it matched."""
+
+    LABEL = "label"
+    ARCHIVE = "archive"
+    MOVE = "move"
+    MARK_READ = "mark_read"
+
+
+# Actions that name a target label; the rest must not.
+ORGANIZE_ACTIONS_WITH_LABEL = frozenset({EmailOrganizeAction.LABEL, EmailOrganizeAction.MOVE})
+GMAIL_IMMUTABLE_LABELS = frozenset({"SENT", "DRAFT"})
+GMAIL_ORGANIZE_FORBIDDEN_TARGETS = GMAIL_IMMUTABLE_LABELS | {"SPAM", "TRASH"}
+ORGANIZE_NEEDS_CONNECTED_GMAIL_REASON = (
+    "Labeling, archiving, moving or marking email read needs a Connected Gmail account. The Google account selected "
+    "in this block can only read and send email. Select a Connected Gmail account in this block. Nothing was changed."
+)
+
+
+class GmailSendOutcome(StrEnum):
+    ACCEPTED = "accepted"
+    FAILED = "failed"
+    UNKNOWN = "unknown"
+
+
+class GmailSendErrorCode(StrEnum):
+    CONFIGURATION = "configuration"
+    MISSING_SCOPE = "missing_scope"
+    RECONNECT = "reconnect"
+    NO_RECIPIENTS = "no_recipients"
+    INVALID_RECIPIENT = "invalid_recipient"
+    INVALID_HEADER = "invalid_header"
+    ATTACHMENT_INVALID = "attachment_invalid"
+    ATTACHMENT_TOO_LARGE = "attachment_too_large"
+    TEMPLATE_ERROR = "template_error"
+    PROVIDER_REJECTED = "provider_rejected"
+    RATE_LIMITED = "rate_limited"
+    OUTCOME_UNKNOWN = "outcome_unknown"
+    INTERNAL_ERROR = "internal_error"
+
+
+class EmailAttachment(BaseModel):
+    name: str
+    mime_type: str | None = None
+    size: int | None = None
+    attachment_id: str | None = None
+    is_inline: bool = Field(default=False, exclude=True)
+    # Gmail stores small attachment bytes in body.data instead of issuing an attachmentId.
+    embedded_data: str | None = Field(default=None, exclude=True, repr=False)
+    # Opaque proof, issued with the listing, that a connected-account download targets a listed attachment.
+    download_grant: str | None = Field(default=None, exclude=True, repr=False)
+
+    @field_validator("name")
+    @classmethod
+    def _replace_unpaired_surrogates(cls, name: str) -> str:
+        # Provider JSON can carry lone surrogates, which Postgres JSONB output rejects.
+        return name.encode("utf-8", "replace").decode("utf-8")
+
+
+class EmailMessage(BaseModel):
+    id: str
+    thread_id: str | None = None
+    subject: str = ""
+    from_email: str = ""
+    from_name: str | None = None
+    to: list[str] = Field(default_factory=list)
+    cc: list[str] = Field(default_factory=list)
+    date: str | None = None
+    snippet: str = ""
+    body_text: str = ""
+    body_html: str | None = None
+    has_attachments: bool | None = None
+    attachments: list[EmailAttachment] = Field(default_factory=list)
+    # Provider error code when attachments were requested but could not all be listed.
+    attachment_list_error: str | None = Field(default=None, exclude=True)
+    is_read: bool = True
+    web_link: str | None = None
+    # Opaque proof, issued with a connected-account listing, that an organize call targets a listed email.
+    organize_grant: str | None = Field(default=None, exclude=True, repr=False)

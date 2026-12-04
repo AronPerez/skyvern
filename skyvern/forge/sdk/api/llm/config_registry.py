@@ -1,3 +1,7 @@
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+
+import litellm
 import structlog
 
 from skyvern.config import settings
@@ -6,17 +10,153 @@ from skyvern.forge.sdk.api.llm.exceptions import (
     InvalidLLMConfigError,
     MissingLLMProviderEnvVarsError,
 )
-from skyvern.forge.sdk.api.llm.models import LiteLLMParams, LLMConfig, LLMRouterConfig
+from skyvern.forge.sdk.forge_log import _generated_log_value
+from skyvern.schemas.llm import LiteLLMParams, LLMConfig, LLMRouterConfig
 
 LOG = structlog.get_logger()
+
+FLEX_EXECUTION_TIMEOUT_SECONDS = 180.0
+# Variant key -> upstream model name. The key also builds the llm keys and settings, e.g. OPENAI_GPT6_1_SOL.
+GPT6_MODEL_NAMES: dict[str, str] = {
+    "astra": "gpt-6-astra",
+    "sol": "gpt-6-sol",
+    "1_sol": "gpt-6.1-sol",
+    "1_terra": "gpt-6.1-terra",
+    "2_sol": "gpt-6.2-sol",
+    "luna": "gpt-6-luna",
+}
+GPT6_REASONING_EFFORT: dict[str, str] = {
+    "astra": "xhigh",
+    "sol": "medium",
+    "1_sol": "medium",
+    "1_terra": "medium",
+    "2_sol": "medium",
+    "luna": settings.GPT6_LUNA_REASONING_EFFORT,
+}
+XAI_GROK_4_5_MODEL = "xai/grok-4.5"
+XAI_GROK_4_5_CONTEXT_WINDOW = 500_000
+# xAI publishes no output cap for grok-4.5; match the bound used by the other large reasoning
+# models here so LiteLLM's context bookkeeping never assumes 500k of output.
+XAI_GROK_4_5_MAX_OUTPUT_TOKENS = 128_000
+# Extract-actions responses routed to this OpenRouter upstream came back without the `actions`
+# key, identically on every step retry, so the route skips it (SKY-16508). The value is
+# OpenRouter's own provider slug (https://openrouter.ai/api/v1/providers) - a name it does not
+# recognize in `ignore` is skipped silently rather than rejected.
+OPENINFERENCE_PROVIDER_SLUG = "open-inference"
+# OpenRouter routes by provider SLUG and skips an unrecognised one silently, so a name here
+# that no longer matches enforces nothing. All three are asserted in tests for that reason.
+AMAZON_BEDROCK_PROVIDER_SLUG = "amazon-bedrock"
+# Serves DeepSeek V4 Flash without enforcing either token cap: measured reasoning spend reached
+# 131K tokens against a 65,536 completion cap and a 49,152 reasoning budget, leaving the answer no
+# room and returning it empty. 20% of its calls overran the budget against 0.5% elsewhere, so the
+# model is excluded from it rather than retried on it (SKY-19198).
+CLOUDFLARE_PROVIDER_SLUG = "cloudflare"
+# A completion cap bounds reasoning and answer together, so a reasoning model can spend the whole
+# cap thinking and stop at finish_reason=length with no content at all (SKY-18857). Reserve this
+# much of the cap for the answer and give reasoning the rest.
+OPENROUTER_ANSWER_TOKEN_RESERVE = 16_384
+# Shared by every OpenRouter config serving this model, so a reasoning budget derived from it can
+# never drift from the cap it has to fit inside.
+DEEPSEEK_V4_FLASH_MAX_COMPLETION_TOKENS = 65_536
+
+
+def openrouter_reasoning_budget(max_completion_tokens: int) -> dict[str, int]:
+    """OpenRouter's reasoning budget for a completion cap, leaving the answer room to be written.
+
+    Mutually exclusive with `reasoning.effort` / `reasoning_effort` upstream, so never set both.
+    """
+    return {
+        "max_tokens": max(max_completion_tokens - OPENROUTER_ANSWER_TOKEN_RESERVE, max_completion_tokens // 2),
+    }
+
+
+def deepseek_v4_flash_provider_routing() -> dict[str, dict[str, list[str]]]:
+    """Shared by every OpenRouter config serving this model, so the exclusions cannot drift apart.
+
+    A fresh dict per config: litellm_params are shallow-merged into per-call parameters.
+    """
+    return {"provider": {"ignore": [OPENINFERENCE_PROVIDER_SLUG, CLOUDFLARE_PROVIDER_SLUG]}}
+
+
+@dataclass(frozen=True)
+class LLMConfigRegistrationIssue:
+    llm_key: str
+    missing_env_vars: tuple[str, ...]
+    detail: str
+
+
+def _register_model_cost_overrides() -> None:
+    # The pinned LiteLLM version can route xai/grok-4.5, but its price map predates the model.
+    litellm.register_model(
+        {
+            XAI_GROK_4_5_MODEL: {
+                "litellm_provider": "xai",
+                "mode": "chat",
+                "max_input_tokens": XAI_GROK_4_5_CONTEXT_WINDOW,
+                "max_output_tokens": XAI_GROK_4_5_MAX_OUTPUT_TOKENS,
+                "max_tokens": XAI_GROK_4_5_MAX_OUTPUT_TOKENS,
+                "input_cost_per_token": 2e-06,
+                "output_cost_per_token": 6e-06,
+                "output_cost_per_reasoning_token": 6e-06,
+                "supports_function_calling": True,
+                "supports_prompt_caching": True,
+                "supports_reasoning": True,
+                "supports_vision": True,
+                "supports_tool_choice": True,
+                "supports_web_search": True,
+            }
+        }
+    )
+
+
+def _build_xai_grok_4_5_config() -> LLMConfig:
+    return LLMConfig(
+        XAI_GROK_4_5_MODEL,
+        ["XAI_API_KEY"],
+        supports_vision=True,
+        add_assistant_prefix=False,
+        max_completion_tokens=XAI_GROK_4_5_MAX_OUTPUT_TOKENS,
+        temperature=settings.LLM_CONFIG_TEMPERATURE,
+        reasoning_effort=settings.XAI_REASONING_EFFORT or None,
+        litellm_params=LiteLLMParams(
+            api_key=settings.XAI_API_KEY,
+            api_base=settings.XAI_API_BASE,
+            api_version=None,
+            model_info={"model_name": XAI_GROK_4_5_MODEL},
+        ),
+    )
 
 
 class LLMConfigRegistry:
     _configs: dict[str, LLMRouterConfig | LLMConfig] = {}
+    _config_issues: dict[str, LLMConfigRegistrationIssue] = {}
+    _config_transforms: list[Callable[[LLMRouterConfig | LLMConfig], LLMRouterConfig | LLMConfig]] = []
+
+    @classmethod
+    def add_config_transform(
+        cls, transform: Callable[[LLMRouterConfig | LLMConfig], LLMRouterConfig | LLMConfig]
+    ) -> None:
+        """Apply `transform` to configs already registered, to every later registration, and to configs get_config
+        synthesizes for unknown keys. Registered configs are transformed once, so lookups keep returning the same
+        object (the handler cache depends on that identity). Handlers built before this call keep the old config."""
+        cls._config_transforms.append(transform)
+        for llm_key, config in list(cls._configs.items()):
+            cls._configs[llm_key] = transform(config)
+
+    @classmethod
+    def _apply_config_transforms(cls, config: LLMRouterConfig | LLMConfig) -> LLMRouterConfig | LLMConfig:
+        for transform in cls._config_transforms:
+            config = transform(config)
+        return config
 
     @staticmethod
     def is_router_config(llm_key: str) -> bool:
         return isinstance(LLMConfigRegistry.get_config(llm_key), LLMRouterConfig)
+
+    @classmethod
+    def is_registered(cls, llm_key: str) -> bool:
+        """True if `llm_key` has been explicitly registered (no synthesis fallbacks)."""
+        return llm_key in cls._configs
 
     @staticmethod
     def validate_config(llm_key: str, config: LLMRouterConfig | LLMConfig) -> None:
@@ -29,13 +169,69 @@ class LLMConfigRegistry:
         if llm_key in cls._configs:
             raise DuplicateLLMConfigError(llm_key)
 
-        cls.validate_config(llm_key, config)
+        try:
+            cls.validate_config(llm_key, config)
+        except MissingLLMProviderEnvVarsError as exc:
+            if settings.ENV != "local":
+                raise
+            cls.record_config_issue(llm_key, config.get_missing_env_vars(), str(exc))
+            return
 
-        LOG.debug("Registering LLM config", llm_key=llm_key)
-        cls._configs[llm_key] = config
+        cls._config_issues.pop(llm_key, None)
+        cls._configs[llm_key] = cls._apply_config_transforms(config)
+
+    @classmethod
+    def record_config_issue(cls, llm_key: str, missing_env_vars: list[str], detail: str) -> None:
+        cls._configs.pop(llm_key, None)
+        cls._config_issues[llm_key] = LLMConfigRegistrationIssue(
+            llm_key=llm_key,
+            missing_env_vars=tuple(missing_env_vars),
+            detail=detail,
+        )
+        LOG.warning(
+            "Skipping invalid LLM config",
+            llm_key=llm_key,
+            missing_env_vars=missing_env_vars,
+            detail=detail,
+        )
+
+    @classmethod
+    def get_config_issue(cls, llm_key: str) -> LLMConfigRegistrationIssue | None:
+        return cls._config_issues.get(llm_key)
+
+    @classmethod
+    def get_config_issues(cls) -> list[LLMConfigRegistrationIssue]:
+        return list(cls._config_issues.values())
+
+    @classmethod
+    def register_config_alias(cls, llm_key: str, source_llm_key: str) -> None:
+        if llm_key in cls._configs:
+            raise DuplicateLLMConfigError(llm_key)
+
+        if issue := cls.get_config_issue(source_llm_key):
+            cls.record_config_issue(llm_key, list(issue.missing_env_vars), issue.detail)
+            return
+
+        cls.register_config(llm_key, cls.get_config(source_llm_key))
+
+    @classmethod
+    def deregister_config(cls, llm_key: str) -> None:
+        """Remove a registered LLM config. Idempotent — no-op if key doesn't exist."""
+        cls._configs.pop(llm_key, None)
+        cls._config_issues.pop(llm_key, None)
 
     @classmethod
     def get_config(cls, llm_key: str) -> LLMRouterConfig | LLMConfig:
+        config = cls._lookup_config(llm_key)
+        if llm_key in cls._configs:
+            return config
+        return cls._apply_config_transforms(config)
+
+    @classmethod
+    def _lookup_config(cls, llm_key: str) -> LLMRouterConfig | LLMConfig:
+        if issue := cls.get_config_issue(llm_key):
+            raise InvalidLLMConfigError(issue.detail)
+
         if llm_key not in cls._configs:
             # If the key is not found in registered configs, treat it as a general model
             if not llm_key:
@@ -71,8 +267,36 @@ class LLMConfigRegistry:
         return list(cls._configs.keys())
 
 
+def _register_builtin_config(llm_key: str, config: LLMRouterConfig | LLMConfig) -> None:
+    config = replace(config, model_name=_generated_log_value("model_name", config.model_name))
+    if isinstance(config, LLMRouterConfig):
+        fallback = config.fallback_model_group
+        models = []
+        for model in config.model_list:
+            parameters = dict(model.litellm_params)
+            provider_model = parameters.get("model")
+            if isinstance(provider_model, str):
+                parameters["model"] = _generated_log_value("model_name", provider_model)
+            models.append(
+                replace(
+                    model, model_name=_generated_log_value("model_name", model.model_name), litellm_params=parameters
+                )
+            )
+        config = replace(
+            config,
+            model_list=models,
+            main_model_group=_generated_log_value("model_name", config.main_model_group),
+            fallback_model_group=(
+                [_generated_log_value("model_name", name) for name in fallback]
+                if isinstance(fallback, list)
+                else _generated_log_value("model_name", fallback)
+            ),
+        )
+    LLMConfigRegistry.register_config(llm_key, config)
+
+
 if settings.ENABLE_OPENAI:
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "OPENAI_GPT5",
         LLMConfig(
             "gpt-5-2025-08-07",
@@ -84,7 +308,7 @@ if settings.ENABLE_OPENAI:
             reasoning_effort=settings.GPT5_REASONING_EFFORT,
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "OPENAI_GPT5_MINI",
         LLMConfig(
             "gpt-5-mini-2025-08-07",
@@ -96,7 +320,7 @@ if settings.ENABLE_OPENAI:
             reasoning_effort=settings.GPT5_REASONING_EFFORT,
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "OPENAI_GPT5_MINI_FLEX",
         LLMConfig(
             "gpt-5-mini-2025-08-07",
@@ -110,11 +334,11 @@ if settings.ENABLE_OPENAI:
                 api_key=settings.OPENAI_API_KEY,
                 model_info={"model_name": "gpt-5-mini-2025-08-07"},
                 service_tier="flex",
-                timeout=900.0,
+                timeout=FLEX_EXECUTION_TIMEOUT_SECONDS,
             ),
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "OPENAI_GPT5_NANO",
         LLMConfig(
             "gpt-5-nano-2025-08-07",
@@ -126,7 +350,25 @@ if settings.ENABLE_OPENAI:
             reasoning_effort=settings.GPT5_REASONING_EFFORT,
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
+        "OPENAI_GPT5_NANO_FLEX",
+        LLMConfig(
+            "gpt-5-nano-2025-08-07",
+            ["OPENAI_API_KEY"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=128000,
+            temperature=1,  # GPT-5 only supports temperature=1
+            reasoning_effort=settings.GPT5_REASONING_EFFORT,
+            litellm_params=LiteLLMParams(
+                api_key=settings.OPENAI_API_KEY,
+                model_info={"model_name": "gpt-5-nano-2025-08-07"},
+                service_tier="flex",
+                timeout=FLEX_EXECUTION_TIMEOUT_SECONDS,
+            ),
+        ),
+    )
+    _register_builtin_config(
         "OPENAI_GPT5_1",
         LLMConfig(
             "gpt-5.1",
@@ -138,7 +380,7 @@ if settings.ENABLE_OPENAI:
             reasoning_effort=settings.GPT5_REASONING_EFFORT,
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "OPENAI_GPT5_2",
         LLMConfig(
             "gpt-5.2",
@@ -150,7 +392,141 @@ if settings.ENABLE_OPENAI:
             reasoning_effort=settings.GPT5_REASONING_EFFORT,
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
+        "OPENAI_GPT5_4",
+        LLMConfig(
+            "gpt-5.4",
+            ["OPENAI_API_KEY"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=128000,
+            temperature=1,  # GPT-5 only supports temperature=1
+            reasoning_effort=settings.GPT5_REASONING_EFFORT,
+        ),
+    )
+    _register_builtin_config(
+        "OPENAI_GPT5_4_MINI",
+        LLMConfig(
+            "gpt-5.4-mini",
+            ["OPENAI_API_KEY"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=128000,
+            temperature=1,  # GPT-5 only supports temperature=1
+            reasoning_effort=settings.GPT5_REASONING_EFFORT,
+        ),
+    )
+    _register_builtin_config(
+        "OPENAI_GPT5_4_MINI_FLEX",
+        LLMConfig(
+            "gpt-5.4-mini",
+            ["OPENAI_API_KEY"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=128000,
+            temperature=1,  # GPT-5 only supports temperature=1
+            reasoning_effort=settings.GPT5_REASONING_EFFORT,
+            litellm_params=LiteLLMParams(
+                api_key=settings.OPENAI_API_KEY,
+                model_info={"model_name": "gpt-5.4-mini"},
+                service_tier="flex",
+                timeout=FLEX_EXECUTION_TIMEOUT_SECONDS,
+            ),
+        ),
+    )
+    _register_builtin_config(
+        "OPENAI_GPT5_4_NANO",
+        LLMConfig(
+            "gpt-5.4-nano",
+            ["OPENAI_API_KEY"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=128000,
+            temperature=1,  # GPT-5 only supports temperature=1
+            reasoning_effort=settings.GPT5_REASONING_EFFORT,
+        ),
+    )
+    _register_builtin_config(
+        "OPENAI_GPT5_4_NANO_FLEX",
+        LLMConfig(
+            "gpt-5.4-nano",
+            ["OPENAI_API_KEY"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=128000,
+            temperature=1,  # GPT-5 only supports temperature=1
+            reasoning_effort=settings.GPT5_REASONING_EFFORT,
+            litellm_params=LiteLLMParams(
+                api_key=settings.OPENAI_API_KEY,
+                model_info={"model_name": "gpt-5.4-nano"},
+                service_tier="flex",
+                timeout=FLEX_EXECUTION_TIMEOUT_SECONDS,
+            ),
+        ),
+    )
+    _register_builtin_config(
+        "OPENAI_GPT5_5",
+        LLMConfig(
+            "gpt-5.5",
+            ["OPENAI_API_KEY"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=128000,
+            temperature=1,  # GPT-5 only supports temperature=1
+            reasoning_effort=settings.GPT5_REASONING_EFFORT,
+        ),
+    )
+    for variant, gpt6_effort in GPT6_REASONING_EFFORT.items():
+        _register_builtin_config(
+            f"OPENAI_GPT6_{variant.upper()}",
+            LLMConfig(
+                f"openai/responses/{GPT6_MODEL_NAMES[variant]}",
+                ["OPENAI_API_KEY"],
+                supports_vision=True,
+                add_assistant_prefix=False,
+                max_completion_tokens=128000,
+                temperature=None,
+                reasoning_effort=gpt6_effort,
+                pin_reasoning_effort=True,
+            ),
+        )
+    _register_builtin_config(
+        "OPENAI_GPT5_6_SOL",
+        LLMConfig(
+            "gpt-5.6-sol",
+            ["OPENAI_API_KEY"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=128000,
+            temperature=1,  # GPT-5 only supports temperature=1
+            reasoning_effort=settings.GPT5_REASONING_EFFORT,
+        ),
+    )
+    _register_builtin_config(
+        "OPENAI_GPT5_6_TERRA",
+        LLMConfig(
+            "gpt-5.6-terra",
+            ["OPENAI_API_KEY"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=128000,
+            temperature=1,  # GPT-5 only supports temperature=1
+            reasoning_effort=settings.GPT5_REASONING_EFFORT,
+        ),
+    )
+    _register_builtin_config(
+        "OPENAI_GPT5_6_LUNA",
+        LLMConfig(
+            "gpt-5.6-luna",
+            ["OPENAI_API_KEY"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=128000,
+            temperature=1,  # GPT-5 only supports temperature=1
+            reasoning_effort=settings.GPT5_REASONING_EFFORT,
+        ),
+    )
+    _register_builtin_config(
         "OPENAI_GPT4_TURBO",
         LLMConfig(
             "gpt-4-turbo",
@@ -159,7 +535,7 @@ if settings.ENABLE_OPENAI:
             add_assistant_prefix=False,
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "OPENAI_GPT4_1",
         LLMConfig(
             "gpt-4.1",
@@ -169,7 +545,7 @@ if settings.ENABLE_OPENAI:
             max_completion_tokens=32768,
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "OPENAI_GPT4_1_MINI",
         LLMConfig(
             "gpt-4.1-mini",
@@ -179,7 +555,7 @@ if settings.ENABLE_OPENAI:
             max_completion_tokens=32768,
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "OPENAI_GPT4_1_NANO",
         LLMConfig(
             "gpt-4.1-nano",
@@ -189,7 +565,7 @@ if settings.ENABLE_OPENAI:
             max_completion_tokens=32768,
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "OPENAI_GPT4_5",
         LLMConfig(
             "gpt-4.5-preview",
@@ -198,7 +574,7 @@ if settings.ENABLE_OPENAI:
             add_assistant_prefix=False,
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "OPENAI_GPT4V",
         LLMConfig(
             "gpt-4-turbo",
@@ -207,13 +583,13 @@ if settings.ENABLE_OPENAI:
             add_assistant_prefix=False,
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "OPENAI_GPT4O",
         LLMConfig(
             "gpt-4o", ["OPENAI_API_KEY"], supports_vision=True, add_assistant_prefix=False, max_completion_tokens=16384
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "OPENAI_O3_MINI",
         LLMConfig(
             "o3-mini",
@@ -225,7 +601,7 @@ if settings.ENABLE_OPENAI:
             reasoning_effort="high",
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "OPENAI_GPT4O_MINI",
         LLMConfig(
             "gpt-4o-mini",
@@ -235,7 +611,7 @@ if settings.ENABLE_OPENAI:
             max_completion_tokens=16384,
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "OPENAI_GPT-4O-2024-08-06",
         LLMConfig(
             "gpt-4o-2024-08-06",
@@ -245,7 +621,7 @@ if settings.ENABLE_OPENAI:
             max_completion_tokens=16384,
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "OPENAI_O4_MINI",
         LLMConfig(
             "o4-mini",
@@ -257,7 +633,7 @@ if settings.ENABLE_OPENAI:
             reasoning_effort="high",
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "OPENAI_O3",
         LLMConfig(
             "o3",
@@ -270,74 +646,16 @@ if settings.ENABLE_OPENAI:
         ),
     )
 
+if settings.ENABLE_XAI:
+    _register_model_cost_overrides()
+
+    _register_builtin_config("XAI_GROK_4_5", _build_xai_grok_4_5_config())
+
 if settings.ENABLE_ANTHROPIC:
-    LLMConfigRegistry.register_config(
-        "ANTHROPIC_CLAUDE3",
-        LLMConfig(
-            "anthropic/claude-3-sonnet-20240229",
-            ["ANTHROPIC_API_KEY"],
-            supports_vision=True,
-            add_assistant_prefix=True,
-        ),
-    )
-    LLMConfigRegistry.register_config(
-        "ANTHROPIC_CLAUDE3_OPUS",
-        LLMConfig(
-            "anthropic/claude-3-opus-20240229",
-            ["ANTHROPIC_API_KEY"],
-            supports_vision=True,
-            add_assistant_prefix=True,
-        ),
-    )
-    LLMConfigRegistry.register_config(
-        "ANTHROPIC_CLAUDE3_SONNET",
-        LLMConfig(
-            "anthropic/claude-3-sonnet-20240229",
-            ["ANTHROPIC_API_KEY"],
-            supports_vision=True,
-            add_assistant_prefix=True,
-        ),
-    )
-    LLMConfigRegistry.register_config(
-        "ANTHROPIC_CLAUDE3_HAIKU",
-        LLMConfig(
-            "anthropic/claude-3-haiku-20240307",
-            ["ANTHROPIC_API_KEY"],
-            supports_vision=True,
-            add_assistant_prefix=True,
-        ),
-    )
-    LLMConfigRegistry.register_config(
-        "ANTHROPIC_CLAUDE3.5_SONNET",
-        LLMConfig(
-            "anthropic/claude-3-5-sonnet-latest",
-            ["ANTHROPIC_API_KEY"],
-            supports_vision=True,
-            add_assistant_prefix=True,
-            max_completion_tokens=8192,
-        ),
-    )
-    LLMConfigRegistry.register_config(
-        "ANTHROPIC_CLAUDE3.7_SONNET",
-        LLMConfig(
-            "anthropic/claude-3-7-sonnet-latest",
-            ["ANTHROPIC_API_KEY"],
-            supports_vision=True,
-            add_assistant_prefix=True,
-            max_completion_tokens=64000,
-        ),
-    )
-    LLMConfigRegistry.register_config(
-        "ANTHROPIC_CLAUDE3.5_HAIKU",
-        LLMConfig(
-            "anthropic/claude-3-5-haiku-latest",
-            ["ANTHROPIC_API_KEY"],
-            supports_vision=True,
-            add_assistant_prefix=True,
-            max_completion_tokens=8192,
-        ),
-    )
-    LLMConfigRegistry.register_config(
+    # All Claude 4+ models require temperature=1 when extended thinking is enabled.
+    # The runtime applies thinking optimization to all Anthropic models, so temperature=1
+    # must be set here to avoid "temperature must be 1" errors from the Anthropic API.
+    _register_builtin_config(
         "ANTHROPIC_CLAUDE4_OPUS",
         LLMConfig(
             "anthropic/claude-opus-4-20250514",
@@ -345,9 +663,10 @@ if settings.ENABLE_ANTHROPIC:
             supports_vision=True,
             add_assistant_prefix=True,
             max_completion_tokens=32000,
+            temperature=1,
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "ANTHROPIC_CLAUDE4_SONNET",
         LLMConfig(
             "anthropic/claude-sonnet-4-20250514",
@@ -355,9 +674,10 @@ if settings.ENABLE_ANTHROPIC:
             supports_vision=True,
             add_assistant_prefix=True,
             max_completion_tokens=64000,
+            temperature=1,
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "ANTHROPIC_CLAUDE4.5_SONNET",
         LLMConfig(
             "anthropic/claude-sonnet-4-5-20250929",
@@ -365,9 +685,10 @@ if settings.ENABLE_ANTHROPIC:
             supports_vision=True,
             add_assistant_prefix=True,
             max_completion_tokens=64000,
+            temperature=1,
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "ANTHROPIC_CLAUDE4.5_HAIKU",
         LLMConfig(
             "anthropic/claude-haiku-4-5-20251001",
@@ -375,9 +696,10 @@ if settings.ENABLE_ANTHROPIC:
             supports_vision=True,
             add_assistant_prefix=True,
             max_completion_tokens=64000,
+            temperature=1,
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "ANTHROPIC_CLAUDE4.5_OPUS",
         LLMConfig(
             "anthropic/claude-opus-4-5-20251101",
@@ -388,7 +710,7 @@ if settings.ENABLE_ANTHROPIC:
             temperature=1,
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "ANTHROPIC_CLAUDE4.6_OPUS",
         LLMConfig(
             "anthropic/claude-opus-4-6",
@@ -399,76 +721,109 @@ if settings.ENABLE_ANTHROPIC:
             temperature=1,  # Claude 4.6 only supports temperature=1
         ),
     )
-
+    _register_builtin_config(
+        "ANTHROPIC_CLAUDE4.6_SONNET",
+        LLMConfig(
+            "anthropic/claude-sonnet-4-6",
+            ["ANTHROPIC_API_KEY"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=64000,
+            temperature=1,
+        ),
+    )
+    _register_builtin_config(
+        "ANTHROPIC_CLAUDE4.7_OPUS",
+        LLMConfig(
+            "anthropic/claude-opus-4-7",
+            ["ANTHROPIC_API_KEY"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=128000,
+            temperature=1,
+        ),
+    )
+    _register_builtin_config(
+        "ANTHROPIC_CLAUDE4.8_OPUS",
+        LLMConfig(
+            "anthropic/claude-opus-4-8",
+            ["ANTHROPIC_API_KEY"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=128000,
+            temperature=1,
+        ),
+    )
+    _register_builtin_config(
+        "ANTHROPIC_CLAUDE5_FABLE",
+        LLMConfig(
+            "anthropic/claude-fable-5",
+            ["ANTHROPIC_API_KEY"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=128000,
+            temperature=1,
+        ),
+    )
+    _register_builtin_config(
+        "ANTHROPIC_CLAUDE5.1_FABLE",
+        LLMConfig(
+            "anthropic/claude-fable-5-1",
+            ["ANTHROPIC_API_KEY"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=128000,
+            temperature=1,
+        ),
+    )
+    _register_builtin_config(
+        "ANTHROPIC_CLAUDE5_OPUS",
+        LLMConfig(
+            "anthropic/claude-opus-5",
+            ["ANTHROPIC_API_KEY"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=128000,
+            temperature=1,
+        ),
+    )
+    _register_builtin_config(
+        "ANTHROPIC_CLAUDE5.5_OPUS",
+        LLMConfig(
+            "anthropic/claude-opus-5-5",
+            ["ANTHROPIC_API_KEY"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=128000,
+            temperature=1,
+        ),
+    )
+    _register_builtin_config(
+        "ANTHROPIC_CLAUDE5.5_SONNET",
+        LLMConfig(
+            "anthropic/claude-sonnet-5-5",
+            ["ANTHROPIC_API_KEY"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=128000,
+            temperature=1,
+        ),
+    )
+    # Dot-free key names: PostHog variant keys (TASK_V3_LLM_NAME) reject '.'.
+    _register_builtin_config(
+        "ANTHROPIC_CLAUDE5_5_HAIKU",
+        LLMConfig(
+            "anthropic/claude-haiku-5-5",
+            ["ANTHROPIC_API_KEY"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=128000,
+            temperature=1,
+        ),
+    )
 if settings.ENABLE_BEDROCK:
     # Supported through AWS IAM authentication
-    LLMConfigRegistry.register_config(
-        "BEDROCK_ANTHROPIC_CLAUDE3_OPUS",
-        LLMConfig(
-            "bedrock/anthropic.claude-3-opus-20240229-v1:0",
-            ["AWS_REGION"],
-            supports_vision=True,
-            add_assistant_prefix=True,
-        ),
-    )
-    LLMConfigRegistry.register_config(
-        "BEDROCK_ANTHROPIC_CLAUDE3_SONNET",
-        LLMConfig(
-            "bedrock/anthropic.claude-3-sonnet-20240229-v1:0",
-            ["AWS_REGION"],
-            supports_vision=True,
-            add_assistant_prefix=True,
-        ),
-    )
-    LLMConfigRegistry.register_config(
-        "BEDROCK_ANTHROPIC_CLAUDE3_HAIKU",
-        LLMConfig(
-            "bedrock/anthropic.claude-3-haiku-20240307-v1:0",
-            ["AWS_REGION"],
-            supports_vision=True,
-            add_assistant_prefix=True,
-        ),
-    )
-    LLMConfigRegistry.register_config(
-        "BEDROCK_ANTHROPIC_CLAUDE3.5_HAIKU",
-        LLMConfig(
-            "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
-            ["AWS_REGION"],
-            supports_vision=True,
-            add_assistant_prefix=True,
-            max_completion_tokens=8192,
-        ),
-    )
-    LLMConfigRegistry.register_config(
-        "BEDROCK_ANTHROPIC_CLAUDE3.5_SONNET",
-        LLMConfig(
-            "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0",
-            ["AWS_REGION"],
-            supports_vision=True,
-            add_assistant_prefix=True,
-            max_completion_tokens=8192,
-        ),
-    )
-    LLMConfigRegistry.register_config(
-        "BEDROCK_ANTHROPIC_CLAUDE3.5_SONNET_INFERENCE_PROFILE",
-        LLMConfig(
-            "bedrock/us.anthropic.claude-3-5-sonnet-20241022-v2:0",
-            ["AWS_REGION"],
-            supports_vision=True,
-            add_assistant_prefix=True,
-            max_completion_tokens=8192,
-        ),
-    )
-    LLMConfigRegistry.register_config(
-        "BEDROCK_ANTHROPIC_CLAUDE3.5_SONNET_V1",
-        LLMConfig(
-            "bedrock/anthropic.claude-3-5-sonnet-20240620-v1:0",
-            ["AWS_REGION"],
-            supports_vision=True,
-            add_assistant_prefix=True,
-        ),
-    )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "BEDROCK_AMAZON_NOVA_PRO",
         LLMConfig(
             "bedrock/us.amazon.nova-pro-v1:0",
@@ -477,7 +832,7 @@ if settings.ENABLE_BEDROCK:
             add_assistant_prefix=True,
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "BEDROCK_AMAZON_NOVA_LITE",
         LLMConfig(
             "bedrock/us.amazon.nova-lite-v1:0",
@@ -486,17 +841,7 @@ if settings.ENABLE_BEDROCK:
             add_assistant_prefix=True,
         ),
     )
-    LLMConfigRegistry.register_config(
-        "BEDROCK_ANTHROPIC_CLAUDE3.7_SONNET_INFERENCE_PROFILE",
-        LLMConfig(
-            "bedrock/us.anthropic.claude-3-7-sonnet-20250219-v1:0",
-            ["AWS_REGION"],
-            supports_vision=True,
-            add_assistant_prefix=True,
-            max_completion_tokens=64000,
-        ),
-    )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "BEDROCK_ANTHROPIC_CLAUDE4_SONNET_INFERENCE_PROFILE",
         LLMConfig(
             "bedrock/us.anthropic.claude-sonnet-4-20250514-v1:0",
@@ -504,9 +849,10 @@ if settings.ENABLE_BEDROCK:
             supports_vision=True,
             add_assistant_prefix=True,
             max_completion_tokens=64000,
+            temperature=1,
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "BEDROCK_ANTHROPIC_CLAUDE4_OPUS_INFERENCE_PROFILE",
         LLMConfig(
             "bedrock/us.anthropic.claude-opus-4-20250514-v1:0",
@@ -514,9 +860,10 @@ if settings.ENABLE_BEDROCK:
             supports_vision=True,
             add_assistant_prefix=True,
             max_completion_tokens=32000,
+            temperature=1,
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "BEDROCK_ANTHROPIC_CLAUDE4.5_SONNET_INFERENCE_PROFILE",
         LLMConfig(
             "bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0",
@@ -527,7 +874,7 @@ if settings.ENABLE_BEDROCK:
             temperature=1,
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "BEDROCK_ANTHROPIC_CLAUDE4.5_OPUS_INFERENCE_PROFILE",
         LLMConfig(
             "bedrock/us.anthropic.claude-opus-4-5-20251101-v1:0",
@@ -538,7 +885,7 @@ if settings.ENABLE_BEDROCK:
             temperature=1,
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "BEDROCK_ANTHROPIC_CLAUDE4.6_OPUS_INFERENCE_PROFILE",
         LLMConfig(
             "bedrock/us.anthropic.claude-opus-4-6-v1",
@@ -549,10 +896,109 @@ if settings.ENABLE_BEDROCK:
             temperature=1,  # Claude 4.6 only supports temperature=1
         ),
     )
+    _register_builtin_config(
+        "BEDROCK_ANTHROPIC_CLAUDE4.6_SONNET_INFERENCE_PROFILE",
+        LLMConfig(
+            "bedrock/us.anthropic.claude-sonnet-4-6",
+            ["AWS_REGION"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=64000,
+            temperature=1,
+        ),
+    )
+    _register_builtin_config(
+        "BEDROCK_ANTHROPIC_CLAUDE4.7_OPUS_INFERENCE_PROFILE",
+        LLMConfig(
+            "bedrock/us.anthropic.claude-opus-4-7",
+            ["AWS_REGION"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=128000,
+            temperature=1,
+        ),
+    )
+    _register_builtin_config(
+        "BEDROCK_ANTHROPIC_CLAUDE4.8_OPUS_INFERENCE_PROFILE",
+        LLMConfig(
+            "bedrock/us.anthropic.claude-opus-4-8",
+            ["AWS_REGION"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=128000,
+            temperature=1,
+        ),
+    )
+    _register_builtin_config(
+        "BEDROCK_ANTHROPIC_CLAUDE5_FABLE_INFERENCE_PROFILE",
+        LLMConfig(
+            "bedrock/us.anthropic.claude-fable-5",
+            ["AWS_REGION"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=128000,
+            temperature=1,
+        ),
+    )
+    _register_builtin_config(
+        "BEDROCK_ANTHROPIC_CLAUDE5.1_FABLE_INFERENCE_PROFILE",
+        LLMConfig(
+            "bedrock/us.anthropic.claude-fable-5-1",
+            ["AWS_REGION"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=128000,
+            temperature=1,
+        ),
+    )
+    _register_builtin_config(
+        "BEDROCK_ANTHROPIC_CLAUDE5_OPUS_INFERENCE_PROFILE",
+        LLMConfig(
+            "bedrock/us.anthropic.claude-opus-5",
+            ["AWS_REGION"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=128000,
+            temperature=1,
+        ),
+    )
+    _register_builtin_config(
+        "BEDROCK_ANTHROPIC_CLAUDE5.5_OPUS_INFERENCE_PROFILE",
+        LLMConfig(
+            "bedrock/us.anthropic.claude-opus-5-5",
+            ["AWS_REGION"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=128000,
+            temperature=1,
+        ),
+    )
+    _register_builtin_config(
+        "BEDROCK_ANTHROPIC_CLAUDE5.5_SONNET_INFERENCE_PROFILE",
+        LLMConfig(
+            "bedrock/global.anthropic.claude-sonnet-5-5",
+            ["AWS_REGION"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=128000,
+            temperature=1,
+        ),
+    )
+    _register_builtin_config(
+        "BEDROCK_ANTHROPIC_CLAUDE5_5_HAIKU_INFERENCE_PROFILE",
+        LLMConfig(
+            "bedrock/us.anthropic.claude-haiku-5-5",
+            ["AWS_REGION"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=128000,
+            temperature=1,
+        ),
+    )
 
 
 if settings.ENABLE_AZURE:
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "AZURE_OPENAI",
         LLMConfig(
             f"azure/{settings.AZURE_DEPLOYMENT}",
@@ -568,7 +1014,7 @@ if settings.ENABLE_AZURE:
     )
 
 if settings.ENABLE_AZURE_GPT4O_MINI:
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "AZURE_OPENAI_GPT4O_MINI",
         LLMConfig(
             f"azure/{settings.AZURE_GPT4O_MINI_DEPLOYMENT}",
@@ -590,7 +1036,7 @@ if settings.ENABLE_AZURE_GPT4O_MINI:
     )
 
 if settings.ENABLE_AZURE_O3_MINI:
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "AZURE_OPENAI_O3_MINI",
         LLMConfig(
             f"azure/{settings.AZURE_O3_MINI_DEPLOYMENT}",
@@ -615,7 +1061,7 @@ if settings.ENABLE_AZURE_O3_MINI:
     )
 
 if settings.ENABLE_AZURE_GPT4_1:
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "AZURE_OPENAI_GPT4_1",
         LLMConfig(
             f"azure/{settings.AZURE_GPT4_1_DEPLOYMENT}",
@@ -638,7 +1084,7 @@ if settings.ENABLE_AZURE_GPT4_1:
     )
 
 if settings.ENABLE_AZURE_GPT4_1_MINI:
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "AZURE_OPENAI_GPT4_1_MINI",
         LLMConfig(
             f"azure/{settings.AZURE_GPT4_1_MINI_DEPLOYMENT}",
@@ -661,7 +1107,7 @@ if settings.ENABLE_AZURE_GPT4_1_MINI:
     )
 
 if settings.ENABLE_AZURE_GPT4_1_NANO:
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "AZURE_OPENAI_GPT4_1_NANO",
         LLMConfig(
             f"azure/{settings.AZURE_GPT4_1_NANO_DEPLOYMENT}",
@@ -684,7 +1130,7 @@ if settings.ENABLE_AZURE_GPT4_1_NANO:
     )
 
 if settings.ENABLE_AZURE_GPT5:
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "AZURE_OPENAI_GPT5",
         LLMConfig(
             f"azure/{settings.AZURE_GPT5_DEPLOYMENT}",
@@ -709,7 +1155,7 @@ if settings.ENABLE_AZURE_GPT5:
     )
 
 if settings.ENABLE_AZURE_GPT5_MINI:
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "AZURE_OPENAI_GPT5_MINI",
         LLMConfig(
             f"azure/{settings.AZURE_GPT5_MINI_DEPLOYMENT}",
@@ -734,7 +1180,7 @@ if settings.ENABLE_AZURE_GPT5_MINI:
     )
 
 if settings.ENABLE_AZURE_GPT5_NANO:
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "AZURE_OPENAI_GPT5_NANO",
         LLMConfig(
             f"azure/{settings.AZURE_GPT5_NANO_DEPLOYMENT}",
@@ -759,7 +1205,7 @@ if settings.ENABLE_AZURE_GPT5_NANO:
     )
 
 if settings.ENABLE_AZURE_GPT5_1:
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "AZURE_OPENAI_GPT5_1",
         LLMConfig(
             f"azure/{settings.AZURE_GPT5_1_DEPLOYMENT}",
@@ -784,7 +1230,7 @@ if settings.ENABLE_AZURE_GPT5_1:
     )
 
 if settings.ENABLE_AZURE_GPT5_2:
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "AZURE_OPENAI_GPT5_2",
         LLMConfig(
             f"azure/{settings.AZURE_GPT5_2_DEPLOYMENT}",
@@ -808,8 +1254,131 @@ if settings.ENABLE_AZURE_GPT5_2:
         ),
     )
 
+if settings.ENABLE_AZURE_GPT5_4:
+    _register_builtin_config(
+        "AZURE_OPENAI_GPT5_4",
+        LLMConfig(
+            f"azure/{settings.AZURE_GPT5_4_DEPLOYMENT}",
+            [
+                "AZURE_GPT5_4_DEPLOYMENT",
+                "AZURE_GPT5_4_API_KEY",
+                "AZURE_GPT5_4_API_BASE",
+                "AZURE_GPT5_4_API_VERSION",
+            ],
+            litellm_params=LiteLLMParams(
+                api_base=settings.AZURE_GPT5_4_API_BASE,
+                api_key=settings.AZURE_GPT5_4_API_KEY,
+                api_version=settings.AZURE_GPT5_4_API_VERSION,
+                model_info={"model_name": "azure/gpt-5.4"},
+            ),
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=128000,
+            temperature=1,  # GPT-5 only supports temperature=1
+            reasoning_effort=settings.GPT5_REASONING_EFFORT,
+        ),
+    )
+
+for variant, gpt6_effort in GPT6_REASONING_EFFORT.items():
+    prefix = f"AZURE_GPT6_{variant.upper()}"
+    if getattr(settings, f"ENABLE_{prefix}"):
+        _register_builtin_config(
+            f"AZURE_OPENAI_GPT6_{variant.upper()}",
+            LLMConfig(
+                f"azure/responses/{getattr(settings, f'{prefix}_DEPLOYMENT')}",
+                [f"{prefix}_{suffix}" for suffix in ("DEPLOYMENT", "API_KEY", "API_BASE", "API_VERSION")],
+                litellm_params=LiteLLMParams(
+                    api_base=getattr(settings, f"{prefix}_API_BASE"),
+                    api_key=getattr(settings, f"{prefix}_API_KEY"),
+                    api_version=getattr(settings, f"{prefix}_API_VERSION"),
+                    model_info={"model_name": f"azure/{GPT6_MODEL_NAMES[variant]}"},
+                ),
+                supports_vision=True,
+                add_assistant_prefix=False,
+                max_completion_tokens=128000,
+                temperature=None,
+                reasoning_effort=gpt6_effort,
+                pin_reasoning_effort=True,
+            ),
+        )
+
+if settings.ENABLE_AZURE_GPT5_6_SOL:
+    _register_builtin_config(
+        "AZURE_OPENAI_GPT5_6_SOL",
+        LLMConfig(
+            f"azure/{settings.AZURE_GPT5_6_SOL_DEPLOYMENT}",
+            [
+                "AZURE_GPT5_6_SOL_DEPLOYMENT",
+                "AZURE_GPT5_6_SOL_API_KEY",
+                "AZURE_GPT5_6_SOL_API_BASE",
+                "AZURE_GPT5_6_SOL_API_VERSION",
+            ],
+            litellm_params=LiteLLMParams(
+                api_base=settings.AZURE_GPT5_6_SOL_API_BASE,
+                api_key=settings.AZURE_GPT5_6_SOL_API_KEY,
+                api_version=settings.AZURE_GPT5_6_SOL_API_VERSION,
+                model_info={"model_name": "azure/gpt-5.6-sol"},
+            ),
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=128000,
+            temperature=1,  # GPT-5 only supports temperature=1
+            reasoning_effort=settings.GPT5_REASONING_EFFORT,
+        ),
+    )
+
+if settings.ENABLE_AZURE_GPT5_6_TERRA:
+    _register_builtin_config(
+        "AZURE_OPENAI_GPT5_6_TERRA",
+        LLMConfig(
+            f"azure/{settings.AZURE_GPT5_6_TERRA_DEPLOYMENT}",
+            [
+                "AZURE_GPT5_6_TERRA_DEPLOYMENT",
+                "AZURE_GPT5_6_TERRA_API_KEY",
+                "AZURE_GPT5_6_TERRA_API_BASE",
+                "AZURE_GPT5_6_TERRA_API_VERSION",
+            ],
+            litellm_params=LiteLLMParams(
+                api_base=settings.AZURE_GPT5_6_TERRA_API_BASE,
+                api_key=settings.AZURE_GPT5_6_TERRA_API_KEY,
+                api_version=settings.AZURE_GPT5_6_TERRA_API_VERSION,
+                model_info={"model_name": "azure/gpt-5.6-terra"},
+            ),
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=128000,
+            temperature=1,  # GPT-5 only supports temperature=1
+            reasoning_effort=settings.GPT5_REASONING_EFFORT,
+        ),
+    )
+
+if settings.ENABLE_AZURE_GPT5_6_LUNA:
+    _register_builtin_config(
+        "AZURE_OPENAI_GPT5_6_LUNA",
+        LLMConfig(
+            f"azure/{settings.AZURE_GPT5_6_LUNA_DEPLOYMENT}",
+            [
+                "AZURE_GPT5_6_LUNA_DEPLOYMENT",
+                "AZURE_GPT5_6_LUNA_API_KEY",
+                "AZURE_GPT5_6_LUNA_API_BASE",
+                "AZURE_GPT5_6_LUNA_API_VERSION",
+            ],
+            litellm_params=LiteLLMParams(
+                api_base=settings.AZURE_GPT5_6_LUNA_API_BASE,
+                api_key=settings.AZURE_GPT5_6_LUNA_API_KEY,
+                api_version=settings.AZURE_GPT5_6_LUNA_API_VERSION,
+                model_info={"model_name": "azure/gpt-5.6-luna"},
+            ),
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=128000,
+            temperature=1,  # GPT-5 only supports temperature=1
+            reasoning_effort=settings.GPT5_REASONING_EFFORT,
+        ),
+    )
+
 if settings.ENABLE_AZURE_O4_MINI:
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "AZURE_OPENAI_O4_MINI",
         LLMConfig(
             f"azure/{settings.AZURE_O4_MINI_DEPLOYMENT}",
@@ -834,7 +1403,7 @@ if settings.ENABLE_AZURE_O4_MINI:
 
 
 if settings.ENABLE_AZURE_O3:
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "AZURE_OPENAI_O3",
         LLMConfig(
             f"azure/{settings.AZURE_O3_DEPLOYMENT}",
@@ -857,7 +1426,7 @@ if settings.ENABLE_AZURE_O3:
         ),
     )
 if settings.ENABLE_VOLCENGINE:
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "VOLCENGINE_DOUBAO_SEED_1_6",
         LLMConfig(
             "volcengine/doubao-seed-1.6-250615",
@@ -871,7 +1440,7 @@ if settings.ENABLE_VOLCENGINE:
         ),
     )
 
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "VOLCENGINE_DOUBAO_SEED_1_6_FLASH",
         LLMConfig(
             "volcengine/doubao-seed-1.6-flash-250615",
@@ -885,7 +1454,7 @@ if settings.ENABLE_VOLCENGINE:
         ),
     )
 
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "VOLCENGINE_DOUBAO_1_5_THINKING_VISION_PRO",
         LLMConfig(
             "volcengine/doubao-1-5-thinking-vision-pro-250428",
@@ -900,7 +1469,7 @@ if settings.ENABLE_VOLCENGINE:
     )
 
 if settings.ENABLE_GEMINI:
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "GEMINI_FLASH_2_0",
         LLMConfig(
             "gemini/gemini-2.0-flash-001",
@@ -910,7 +1479,7 @@ if settings.ENABLE_GEMINI:
             max_completion_tokens=8192,
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "GEMINI_FLASH_2_0_LITE",
         LLMConfig(
             "gemini/gemini-2.0-flash-lite-preview-02-05",
@@ -920,7 +1489,7 @@ if settings.ENABLE_GEMINI:
             max_completion_tokens=8192,
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "GEMINI_PRO",
         LLMConfig(
             "gemini/gemini-1.5-pro",
@@ -930,7 +1499,7 @@ if settings.ENABLE_GEMINI:
             max_completion_tokens=8192,
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "GEMINI_FLASH",
         LLMConfig(
             "gemini/gemini-1.5-flash",
@@ -940,87 +1509,7 @@ if settings.ENABLE_GEMINI:
             max_completion_tokens=8192,
         ),
     )
-    LLMConfigRegistry.register_config(
-        "GEMINI_2.5_PRO",
-        LLMConfig(
-            "gemini/gemini-2.5-pro",
-            ["GEMINI_API_KEY"],
-            supports_vision=True,
-            add_assistant_prefix=False,
-            max_completion_tokens=65536,
-            litellm_params=LiteLLMParams(
-                thinking={
-                    "budget_tokens": settings.GEMINI_THINKING_BUDGET,
-                    "type": "enabled" if settings.GEMINI_INCLUDE_THOUGHT else None,
-                },
-            ),
-        ),
-    )
-    LLMConfigRegistry.register_config(
-        "GEMINI_2.5_PRO_PREVIEW",
-        LLMConfig(
-            "gemini/gemini-2.5-pro-preview-05-06",
-            ["GEMINI_API_KEY"],
-            supports_vision=True,
-            add_assistant_prefix=False,
-            max_completion_tokens=65536,
-            litellm_params=LiteLLMParams(
-                thinking={
-                    "budget_tokens": settings.GEMINI_THINKING_BUDGET,
-                    "type": "enabled" if settings.GEMINI_INCLUDE_THOUGHT else None,
-                },
-            ),
-        ),
-    )
-    LLMConfigRegistry.register_config(
-        "GEMINI_2.5_PRO_EXP_03_25",
-        LLMConfig(
-            "gemini/gemini-2.5-pro-exp-03-25",
-            ["GEMINI_API_KEY"],
-            supports_vision=True,
-            add_assistant_prefix=False,
-            max_completion_tokens=65536,
-            litellm_params=LiteLLMParams(
-                thinking={
-                    "budget_tokens": settings.GEMINI_THINKING_BUDGET,
-                    "type": "enabled" if settings.GEMINI_INCLUDE_THOUGHT else None,
-                },
-            ),
-        ),
-    )
-    LLMConfigRegistry.register_config(
-        "GEMINI_2.5_FLASH",
-        LLMConfig(
-            "gemini/gemini-2.5-flash",
-            ["GEMINI_API_KEY"],
-            supports_vision=True,
-            add_assistant_prefix=False,
-            max_completion_tokens=65536,
-            litellm_params=LiteLLMParams(
-                thinking={
-                    "budget_tokens": settings.GEMINI_THINKING_BUDGET,
-                    "type": "enabled" if settings.GEMINI_INCLUDE_THOUGHT else None,
-                },
-            ),
-        ),
-    )
-    LLMConfigRegistry.register_config(
-        "GEMINI_2.5_FLASH_PREVIEW",
-        LLMConfig(
-            "gemini/gemini-2.5-flash-preview-05-20",
-            ["GEMINI_API_KEY"],
-            supports_vision=True,
-            add_assistant_prefix=False,
-            max_completion_tokens=65536,
-            litellm_params=LiteLLMParams(
-                thinking={
-                    "budget_tokens": settings.GEMINI_THINKING_BUDGET,
-                    "type": "enabled" if settings.GEMINI_INCLUDE_THOUGHT else None,
-                },
-            ),
-        ),
-    )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "GEMINI_3.0_FLASH",
         LLMConfig(
             "gemini/gemini-3-flash-preview",
@@ -1033,7 +1522,33 @@ if settings.ENABLE_GEMINI:
             ),
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
+        "GEMINI_3.5_FLASH",
+        LLMConfig(
+            "gemini/gemini-3.5-flash",
+            ["GEMINI_API_KEY"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=65536,
+            litellm_params=LiteLLMParams(
+                thinking_level="medium" if settings.GEMINI_INCLUDE_THOUGHT else "minimal",
+            ),
+        ),
+    )
+    _register_builtin_config(
+        "GEMINI_3.6_FLASH",
+        LLMConfig(
+            "gemini/gemini-3.6-flash",
+            ["GEMINI_API_KEY"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=65536,
+            litellm_params=LiteLLMParams(
+                thinking_level="medium" if settings.GEMINI_INCLUDE_THOUGHT else "minimal",
+            ),
+        ),
+    )
+    _register_builtin_config(
         "GEMINI_3_PRO",
         LLMConfig(
             "gemini/gemini-3.1-pro-preview",
@@ -1046,15 +1561,57 @@ if settings.ENABLE_GEMINI:
             ),
         ),
     )
-    # Backward compat alias for non-Vertex Gemini 3 Pro
-    LLMConfigRegistry.register_config(
-        "GEMINI_3.1_PRO",
-        LLMConfigRegistry.get_config("GEMINI_3_PRO"),
+    _register_builtin_config(
+        "GEMINI_3.1_FLASH_LITE",
+        LLMConfig(
+            "gemini/gemini-3.1-flash-lite",
+            ["GEMINI_API_KEY"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=65536,
+            litellm_params=LiteLLMParams(
+                thinking_level="medium" if settings.GEMINI_INCLUDE_THOUGHT else "minimal",
+            ),
+        ),
     )
+    # litellm prices the gemini/ flex tier itself (50% of standard), unlike the Vertex flex
+    # configs whose discount is applied at the cost site in api_handler_factory.
+    # Gemini API (Google AI Studio) flex tier variants — 50% cheaper, best-effort latency.
+    # Docs: https://ai.google.dev/gemini-api/docs/flex-inference
+    _register_builtin_config(
+        "GEMINI_3.1_FLASH_LITE_FLEX",
+        LLMConfig(
+            "gemini/gemini-3.1-flash-lite",
+            ["GEMINI_API_KEY"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=65536,
+            litellm_params=LiteLLMParams(
+                thinking_level="medium" if settings.GEMINI_INCLUDE_THOUGHT else "minimal",
+                service_tier="flex",
+                timeout=FLEX_EXECUTION_TIMEOUT_SECONDS,
+            ),
+        ),
+    )
+    _register_builtin_config(
+        "GEMINI_3.5_FLASH_LITE",
+        LLMConfig(
+            "gemini/gemini-3.5-flash-lite",
+            ["GEMINI_API_KEY"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=65536,
+            litellm_params=LiteLLMParams(
+                thinking_level="medium" if settings.GEMINI_INCLUDE_THOUGHT else "minimal",
+            ),
+        ),
+    )
+    # Backward compat alias for non-Vertex Gemini 3 Pro
+    LLMConfigRegistry.register_config_alias("GEMINI_3.1_PRO", "GEMINI_3_PRO")
 
 
 if settings.ENABLE_NOVITA:
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "NOVITA_DEEPSEEK_R1",
         LLMConfig(
             "openai/deepseek/deepseek-r1",
@@ -1069,7 +1626,7 @@ if settings.ENABLE_NOVITA:
             ),
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "NOVITA_DEEPSEEK_V3",
         LLMConfig(
             "openai/deepseek/deepseek_v3",
@@ -1084,7 +1641,7 @@ if settings.ENABLE_NOVITA:
             ),
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "NOVITA_LLAMA_3_3_70B",
         LLMConfig(
             "openai/meta-llama/llama-3.3-70b-instruct",
@@ -1099,7 +1656,7 @@ if settings.ENABLE_NOVITA:
             ),
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "NOVITA_LLAMA_3_2_1B",
         LLMConfig(
             "openai/meta-llama/llama-3.2-1b-instruct",
@@ -1114,7 +1671,7 @@ if settings.ENABLE_NOVITA:
             ),
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "NOVITA_LLAMA_3_2_3B",
         LLMConfig(
             "openai/meta-llama/llama-3.2-3b-instruct",
@@ -1129,7 +1686,7 @@ if settings.ENABLE_NOVITA:
             ),
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "NOVITA_LLAMA_3_2_11B_VISION",
         LLMConfig(
             "openai/meta-llama/llama-3.2-11b-vision-instruct",
@@ -1144,7 +1701,7 @@ if settings.ENABLE_NOVITA:
             ),
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "NOVITA_LLAMA_3_1_8B",
         LLMConfig(
             "openai/meta-llama/llama-3.1-8b-instruct",
@@ -1159,7 +1716,7 @@ if settings.ENABLE_NOVITA:
             ),
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "NOVITA_LLAMA_3_1_70B",
         LLMConfig(
             "openai/meta-llama/llama-3.1-70b-instruct",
@@ -1174,7 +1731,7 @@ if settings.ENABLE_NOVITA:
             ),
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "NOVITA_LLAMA_3_1_405B",
         LLMConfig(
             "openai/meta-llama/llama-3.1-405b-instruct",
@@ -1189,7 +1746,7 @@ if settings.ENABLE_NOVITA:
             ),
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "NOVITA_LLAMA_3_8B",
         LLMConfig(
             "openai/meta-llama/llama-3-8b-instruct",
@@ -1204,7 +1761,7 @@ if settings.ENABLE_NOVITA:
             ),
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "NOVITA_LLAMA_3_70B",
         LLMConfig(
             "openai/meta-llama/llama-3-70b-instruct",
@@ -1233,159 +1790,7 @@ if settings.ENABLE_VERTEX_AI:
     if settings.VERTEX_LOCATION == "global" and settings.VERTEX_PROJECT_ID:
         api_base = f"https://aiplatform.googleapis.com/v1/projects/{settings.VERTEX_PROJECT_ID}/locations/global/publishers/google/models"
 
-    LLMConfigRegistry.register_config(
-        "VERTEX_GEMINI_2.5_PRO",
-        LLMConfig(
-            "vertex_ai/gemini-2.5-pro",
-            [],
-            supports_vision=True,
-            add_assistant_prefix=False,
-            max_completion_tokens=65535,
-            litellm_params=LiteLLMParams(
-                api_base=f"{api_base}/gemini-2.5-pro" if api_base else None,
-                vertex_location=settings.VERTEX_LOCATION,
-                thinking={
-                    "budget_tokens": settings.GEMINI_THINKING_BUDGET,
-                    "type": "enabled" if settings.GEMINI_INCLUDE_THOUGHT else None,
-                },
-                vertex_credentials=settings.VERTEX_CREDENTIALS,
-            ),
-        ),
-    )
-    LLMConfigRegistry.register_config(
-        "VERTEX_GEMINI_2.5_PRO_PREVIEW",
-        LLMConfig(
-            "vertex_ai/gemini-2.5-pro-preview-05-06",
-            [],
-            supports_vision=True,
-            add_assistant_prefix=False,
-            max_completion_tokens=65535,
-            litellm_params=LiteLLMParams(
-                api_base=f"{api_base}/gemini-2.5-pro-preview-05-06" if api_base else None,
-                vertex_location=settings.VERTEX_LOCATION,
-                thinking={
-                    "budget_tokens": settings.GEMINI_THINKING_BUDGET,
-                    "type": "enabled" if settings.GEMINI_INCLUDE_THOUGHT else None,
-                },
-                vertex_credentials=settings.VERTEX_CREDENTIALS,
-            ),
-        ),
-    )
-    LLMConfigRegistry.register_config(
-        "VERTEX_GEMINI_2.5_FLASH_DEPRECATED",
-        LLMConfig(
-            "vertex_ai/gemini-2.5-flash",
-            [],
-            supports_vision=True,
-            add_assistant_prefix=False,
-            max_completion_tokens=65535,
-            litellm_params=LiteLLMParams(
-                api_base=f"{api_base}/gemini-2.5-flash" if api_base else None,
-                vertex_location=settings.VERTEX_LOCATION,
-                thinking={
-                    "budget_tokens": settings.GEMINI_THINKING_BUDGET,
-                    "type": "enabled" if settings.GEMINI_INCLUDE_THOUGHT else None,
-                },
-                vertex_credentials=settings.VERTEX_CREDENTIALS,
-            ),
-        ),
-    )
-    LLMConfigRegistry.register_config(
-        "VERTEX_GEMINI_2.5_FLASH_LITE_DEPRECATED",
-        LLMConfig(
-            "vertex_ai/gemini-2.5-flash-lite",
-            [],
-            supports_vision=True,
-            add_assistant_prefix=False,
-            max_completion_tokens=65535,
-            litellm_params=LiteLLMParams(
-                api_base=f"{api_base}/gemini-2.5-flash-lite" if api_base else None,
-                vertex_location=settings.VERTEX_LOCATION,
-                thinking={
-                    "budget_tokens": settings.GEMINI_THINKING_BUDGET,
-                    "type": "enabled" if settings.GEMINI_INCLUDE_THOUGHT else None,
-                },
-                vertex_credentials=settings.VERTEX_CREDENTIALS,
-            ),
-        ),
-    )
-    LLMConfigRegistry.register_config(
-        "VERTEX_GEMINI_2.5_FLASH_PREVIEW",
-        LLMConfig(
-            "vertex_ai/gemini-2.5-flash-preview-05-20",
-            [],
-            supports_vision=True,
-            add_assistant_prefix=False,
-            max_completion_tokens=65535,
-            litellm_params=LiteLLMParams(
-                api_base=f"{api_base}/gemini-2.5-flash-preview-05-20" if api_base else None,
-                vertex_location=settings.VERTEX_LOCATION,
-                thinking={
-                    "budget_tokens": settings.GEMINI_THINKING_BUDGET,
-                    "type": "enabled" if settings.GEMINI_INCLUDE_THOUGHT else None,
-                },
-                vertex_credentials=settings.VERTEX_CREDENTIALS,
-            ),
-        ),
-    )
-    LLMConfigRegistry.register_config(
-        "VERTEX_GEMINI_2.5_FLASH_PREVIEW_04_17",
-        LLMConfig(
-            "vertex_ai/gemini-2.5-flash-preview-04-17",
-            [],
-            supports_vision=True,
-            add_assistant_prefix=False,
-            max_completion_tokens=65535,
-            litellm_params=LiteLLMParams(
-                api_base=f"{api_base}/gemini-2.5-flash-preview-04-17" if api_base else None,
-                vertex_location=settings.VERTEX_LOCATION,
-                thinking={
-                    "budget_tokens": settings.GEMINI_THINKING_BUDGET,
-                    "type": "enabled" if settings.GEMINI_INCLUDE_THOUGHT else None,
-                },
-                vertex_credentials=settings.VERTEX_CREDENTIALS,
-            ),
-        ),
-    )
-    LLMConfigRegistry.register_config(
-        "VERTEX_GEMINI_2.5_FLASH_PREVIEW_05_20",
-        LLMConfig(
-            "vertex_ai/gemini-2.5-flash-preview-05-20",
-            [],
-            supports_vision=True,
-            add_assistant_prefix=False,
-            max_completion_tokens=65535,
-            litellm_params=LiteLLMParams(
-                api_base=f"{api_base}/gemini-2.5-flash-preview-05-20" if api_base else None,
-                vertex_location=settings.VERTEX_LOCATION,
-                thinking={
-                    "budget_tokens": settings.GEMINI_THINKING_BUDGET,
-                    "type": "enabled" if settings.GEMINI_INCLUDE_THOUGHT else None,
-                },
-                vertex_credentials=settings.VERTEX_CREDENTIALS,
-            ),
-        ),
-    )
-    LLMConfigRegistry.register_config(
-        "VERTEX_GEMINI_2.5_FLASH",
-        LLMConfig(
-            "vertex_ai/gemini-2.5-flash",
-            [],
-            supports_vision=True,
-            add_assistant_prefix=False,
-            max_completion_tokens=65535,
-            litellm_params=LiteLLMParams(
-                api_base=f"{api_base}/gemini-2.5-flash" if api_base else None,
-                vertex_location=settings.VERTEX_LOCATION,
-                thinking={
-                    "budget_tokens": settings.GEMINI_THINKING_BUDGET,
-                    "type": "enabled" if settings.GEMINI_INCLUDE_THOUGHT else None,
-                },
-                vertex_credentials=settings.VERTEX_CREDENTIALS,
-            ),
-        ),
-    )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "VERTEX_GEMINI_3_PRO",
         LLMConfig(
             "vertex_ai/gemini-3.1-pro-preview",
@@ -1401,7 +1806,7 @@ if settings.ENABLE_VERTEX_AI:
             ),
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "VERTEX_GEMINI_3.0_FLASH",
         LLMConfig(
             "vertex_ai/gemini-3-flash-preview",
@@ -1417,75 +1822,198 @@ if settings.ENABLE_VERTEX_AI:
             ),
         ),
     )
-    # Backward compat aliases — both resolve to the canonical VERTEX_GEMINI_3_PRO.
-    # Bump VERTEX_GEMINI_3_PRO above when Google ships a newer version.
-    LLMConfigRegistry.register_config(
-        "VERTEX_GEMINI_3.0_PRO",
-        LLMConfigRegistry.get_config("VERTEX_GEMINI_3_PRO"),
-    )
-    LLMConfigRegistry.register_config(
-        "VERTEX_GEMINI_3.1_PRO",
-        LLMConfigRegistry.get_config("VERTEX_GEMINI_3_PRO"),
-    )
-    LLMConfigRegistry.register_config(
-        "VERTEX_GEMINI_2.5_FLASH_LITE",
+    _register_builtin_config(
+        "VERTEX_GEMINI_3.5_FLASH",
         LLMConfig(
-            "vertex_ai/gemini-2.5-flash-lite",
+            "vertex_ai/gemini-3.5-flash",
             [],
             supports_vision=True,
             add_assistant_prefix=False,
-            max_completion_tokens=65535,
+            max_completion_tokens=65536,
             litellm_params=LiteLLMParams(
-                api_base=f"{api_base}/gemini-2.5-flash-lite" if api_base else None,
+                api_base=f"{api_base}/gemini-3.5-flash" if api_base else None,
                 vertex_location=settings.VERTEX_LOCATION,
-                thinking={
-                    "budget_tokens": settings.GEMINI_THINKING_BUDGET,
-                    "type": "enabled" if settings.GEMINI_INCLUDE_THOUGHT else None,
-                },
+                thinking_level="medium" if settings.GEMINI_INCLUDE_THOUGHT else "minimal",
                 vertex_credentials=settings.VERTEX_CREDENTIALS,
+            ),
+        ),
+    )
+    _register_builtin_config(
+        "VERTEX_GEMINI_3.6_FLASH",
+        LLMConfig(
+            "vertex_ai/gemini-3.6-flash",
+            [],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=65536,
+            litellm_params=LiteLLMParams(
+                api_base=f"{api_base}/gemini-3.6-flash" if api_base else None,
+                vertex_location=settings.VERTEX_LOCATION,
+                thinking_level="medium" if settings.GEMINI_INCLUDE_THOUGHT else "minimal",
+                vertex_credentials=settings.VERTEX_CREDENTIALS,
+            ),
+        ),
+    )
+    _register_builtin_config(
+        "VERTEX_GEMINI_3.1_FLASH_LITE",
+        LLMConfig(
+            "vertex_ai/gemini-3.1-flash-lite",
+            [],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=65536,
+            litellm_params=LiteLLMParams(
+                api_base=f"{api_base}/gemini-3.1-flash-lite" if api_base else None,
+                vertex_location=settings.VERTEX_LOCATION,
+                thinking_level="medium" if settings.GEMINI_INCLUDE_THOUGHT else "minimal",
+                vertex_credentials=settings.VERTEX_CREDENTIALS,
+            ),
+        ),
+    )
+    _register_builtin_config(
+        "VERTEX_GEMINI_3.5_FLASH_LITE",
+        LLMConfig(
+            "vertex_ai/gemini-3.5-flash-lite",
+            [],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=65536,
+            litellm_params=LiteLLMParams(
+                api_base=f"{api_base}/gemini-3.5-flash-lite" if api_base else None,
+                vertex_location=settings.VERTEX_LOCATION,
+                thinking_level="medium" if settings.GEMINI_INCLUDE_THOUGHT else "minimal",
+                vertex_credentials=settings.VERTEX_CREDENTIALS,
+            ),
+        ),
+    )
+    # Backward compat aliases — both resolve to the canonical VERTEX_GEMINI_3_PRO.
+    # Bump VERTEX_GEMINI_3_PRO above when Google ships a newer version.
+    LLMConfigRegistry.register_config_alias("VERTEX_GEMINI_3.0_PRO", "VERTEX_GEMINI_3_PRO")
+    LLMConfigRegistry.register_config_alias("VERTEX_GEMINI_3.1_PRO", "VERTEX_GEMINI_3_PRO")
+    # Flex tier variants — 50% cheaper, best-effort latency (1-15 min), sheddable.
+    # Use for latency-tolerant workloads (script gen, extraction, validation).
+    # Falls back to standard tier via router configs.
+    # NOTE: Requires litellm version with BerriAI/litellm#24898 (service_tier support for Vertex AI).
+    # Without it, drop_params=True silently strips service_tier and requests go through at standard pricing.
+    # TODO: If adding "priority" tier support, pass service_tier="priority" directly —
+    # litellm maps "auto" to "priority", which may cause confusion.
+
+    _register_builtin_config(
+        "VERTEX_GEMINI_3.1_FLASH_LITE_FLEX",
+        LLMConfig(
+            "vertex_ai/gemini-3.1-flash-lite",
+            [],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=65536,
+            litellm_params=LiteLLMParams(
+                api_base=f"{api_base}/gemini-3.1-flash-lite" if api_base else None,
+                vertex_location=settings.VERTEX_LOCATION,
+                thinking_level="medium" if settings.GEMINI_INCLUDE_THOUGHT else "minimal",
+                vertex_credentials=settings.VERTEX_CREDENTIALS,
+                service_tier="SERVICE_TIER_FLEX",
+                extra_headers={"X-Vertex-AI-LLM-Shared-Request-Type": "flex", "X-Vertex-AI-LLM-Request-Type": "shared"},
+                timeout=FLEX_EXECUTION_TIMEOUT_SECONDS,
+            ),
+        ),
+    )
+    _register_builtin_config(
+        "VERTEX_GEMINI_3.5_FLASH_LITE_FLEX",
+        LLMConfig(
+            "vertex_ai/gemini-3.5-flash-lite",
+            [],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=65536,
+            litellm_params=LiteLLMParams(
+                api_base=f"{api_base}/gemini-3.5-flash-lite" if api_base else None,
+                vertex_location=settings.VERTEX_LOCATION,
+                thinking_level="medium" if settings.GEMINI_INCLUDE_THOUGHT else "minimal",
+                vertex_credentials=settings.VERTEX_CREDENTIALS,
+                service_tier="SERVICE_TIER_FLEX",
+                extra_headers={"X-Vertex-AI-LLM-Shared-Request-Type": "flex", "X-Vertex-AI-LLM-Request-Type": "shared"},
+                timeout=FLEX_EXECUTION_TIMEOUT_SECONDS,
+            ),
+        ),
+    )
+    _register_builtin_config(
+        "VERTEX_GEMINI_3.1_PRO_FLEX",
+        LLMConfig(
+            "vertex_ai/gemini-3.1-pro-preview",
+            [],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=65536,
+            litellm_params=LiteLLMParams(
+                api_base=f"{api_base}/gemini-3.1-pro-preview" if api_base else None,
+                vertex_location=settings.VERTEX_LOCATION,
+                thinking_level="medium" if settings.GEMINI_INCLUDE_THOUGHT else "minimal",
+                vertex_credentials=settings.VERTEX_CREDENTIALS,
+                service_tier="SERVICE_TIER_FLEX",
+                extra_headers={"X-Vertex-AI-LLM-Shared-Request-Type": "flex", "X-Vertex-AI-LLM-Request-Type": "shared"},
+                timeout=FLEX_EXECUTION_TIMEOUT_SECONDS,
+            ),
+        ),
+    )
+    _register_builtin_config(
+        "VERTEX_GEMINI_3.0_FLASH_FLEX",
+        LLMConfig(
+            "vertex_ai/gemini-3-flash-preview",
+            [],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=65536,
+            litellm_params=LiteLLMParams(
+                api_base=f"{api_base}/gemini-3-flash-preview" if api_base else None,
+                vertex_location=settings.VERTEX_LOCATION,
+                thinking_level="medium" if settings.GEMINI_INCLUDE_THOUGHT else "minimal",
+                vertex_credentials=settings.VERTEX_CREDENTIALS,
+                service_tier="SERVICE_TIER_FLEX",
+                extra_headers={"X-Vertex-AI-LLM-Shared-Request-Type": "flex", "X-Vertex-AI-LLM-Request-Type": "shared"},
+                timeout=FLEX_EXECUTION_TIMEOUT_SECONDS,
+            ),
+        ),
+    )
+    _register_builtin_config(
+        "VERTEX_GEMINI_3.5_FLASH_FLEX",
+        LLMConfig(
+            "vertex_ai/gemini-3.5-flash",
+            [],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=65536,
+            litellm_params=LiteLLMParams(
+                api_base=f"{api_base}/gemini-3.5-flash" if api_base else None,
+                vertex_location=settings.VERTEX_LOCATION,
+                thinking_level="medium" if settings.GEMINI_INCLUDE_THOUGHT else "minimal",
+                vertex_credentials=settings.VERTEX_CREDENTIALS,
+                service_tier="SERVICE_TIER_FLEX",
+                extra_headers={"X-Vertex-AI-LLM-Shared-Request-Type": "flex", "X-Vertex-AI-LLM-Request-Type": "shared"},
+                timeout=FLEX_EXECUTION_TIMEOUT_SECONDS,
+            ),
+        ),
+    )
+    _register_builtin_config(
+        "VERTEX_GEMINI_3.6_FLASH_FLEX",
+        LLMConfig(
+            "vertex_ai/gemini-3.6-flash",
+            [],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            max_completion_tokens=65536,
+            litellm_params=LiteLLMParams(
+                api_base=f"{api_base}/gemini-3.6-flash" if api_base else None,
+                vertex_location=settings.VERTEX_LOCATION,
+                thinking_level="medium" if settings.GEMINI_INCLUDE_THOUGHT else "minimal",
+                vertex_credentials=settings.VERTEX_CREDENTIALS,
+                service_tier="SERVICE_TIER_FLEX",
+                extra_headers={"X-Vertex-AI-LLM-Shared-Request-Type": "flex", "X-Vertex-AI-LLM-Request-Type": "shared"},
+                timeout=FLEX_EXECUTION_TIMEOUT_SECONDS,
             ),
         ),
     )
     # Register old keys as aliases to prevent breaking existing tasks
-    LLMConfigRegistry.register_config(
-        "VERTEX_GEMINI_2.5_FLASH_PREVIEW_09_2025",
-        LLMConfig(
-            "vertex_ai/gemini-2.5-flash-preview-09-2025",
-            [],
-            supports_vision=True,
-            add_assistant_prefix=False,
-            max_completion_tokens=65535,
-            litellm_params=LiteLLMParams(
-                api_base=f"{api_base}/gemini-2.5-flash-preview-09-2025" if api_base else None,
-                vertex_location=settings.VERTEX_LOCATION,
-                thinking={
-                    "budget_tokens": settings.GEMINI_THINKING_BUDGET,
-                    "type": "enabled" if settings.GEMINI_INCLUDE_THOUGHT else None,
-                },
-                vertex_credentials=settings.VERTEX_CREDENTIALS,
-            ),
-        ),
-    )
-    LLMConfigRegistry.register_config(
-        "VERTEX_GEMINI_2.5_FLASH_LITE_PREVIEW_09_2025",
-        LLMConfig(
-            "vertex_ai/gemini-2.5-flash-lite-preview-09-2025",
-            [],
-            supports_vision=True,
-            add_assistant_prefix=False,
-            max_completion_tokens=65535,
-            litellm_params=LiteLLMParams(
-                api_base=f"{api_base}/gemini-2.5-flash-lite-preview-09-2025" if api_base else None,
-                vertex_location=settings.VERTEX_LOCATION,
-                thinking={
-                    "budget_tokens": settings.GEMINI_THINKING_BUDGET,
-                    "type": "enabled" if settings.GEMINI_INCLUDE_THOUGHT else None,
-                },
-                vertex_credentials=settings.VERTEX_CREDENTIALS,
-            ),
-        ),
-    )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "VERTEX_GEMINI_FLASH_2_0",
         LLMConfig(
             "vertex_ai/gemini-2.0-flash-001",
@@ -1500,7 +2028,7 @@ if settings.ENABLE_VERTEX_AI:
             ),
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "VERTEX_GEMINI_PRO",
         LLMConfig(
             "vertex_ai/gemini-1.5-pro",
@@ -1514,7 +2042,7 @@ if settings.ENABLE_VERTEX_AI:
             ),
         ),
     )
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "VERTEX_GEMINI_FLASH",
         LLMConfig(
             "vertex_ai/gemini-1.5-flash",
@@ -1533,7 +2061,7 @@ if settings.ENABLE_OLLAMA:
     # Register Ollama model configured in settings
     if settings.OLLAMA_MODEL:
         ollama_model_name = settings.OLLAMA_MODEL
-        LLMConfigRegistry.register_config(
+        _register_builtin_config(
             "OLLAMA",
             LLMConfig(
                 f"ollama/{ollama_model_name}",
@@ -1553,7 +2081,7 @@ if settings.ENABLE_OPENROUTER:
     # Register OpenRouter model configured in settings
     if settings.OPENROUTER_MODEL:
         openrouter_model_name = settings.OPENROUTER_MODEL
-        LLMConfigRegistry.register_config(
+        _register_builtin_config(
             "OPENROUTER",
             LLMConfig(
                 f"openrouter/{openrouter_model_name}",
@@ -1569,11 +2097,82 @@ if settings.ENABLE_OPENROUTER:
                 ),
             ),
         )
+
+    _register_builtin_config(
+        "OPENROUTER_DEEPSEEK_V4_FLASH",
+        LLMConfig(
+            "openrouter/deepseek/deepseek-v4-flash",
+            ["OPENROUTER_API_KEY"],
+            supports_vision=False,
+            add_assistant_prefix=False,
+            max_completion_tokens=DEEPSEEK_V4_FLASH_MAX_COMPLETION_TOKENS,
+            litellm_params=LiteLLMParams(
+                api_key=settings.OPENROUTER_API_KEY,
+                api_base=settings.OPENROUTER_API_BASE,
+                api_version=None,
+                model_info={"model_name": "openrouter/deepseek/deepseek-v4-flash"},
+                extra_body={
+                    **deepseek_v4_flash_provider_routing(),
+                    "reasoning": openrouter_reasoning_budget(DEEPSEEK_V4_FLASH_MAX_COMPLETION_TOKENS),
+                },
+            ),
+        ),
+    )
+
+    _register_builtin_config(
+        "OPENROUTER_DEEPSEEK_V4_FLASH_0731",
+        LLMConfig(
+            "openrouter/deepseek/deepseek-v4-flash-0731",
+            ["OPENROUTER_API_KEY"],
+            supports_vision=False,
+            add_assistant_prefix=False,
+            max_completion_tokens=DEEPSEEK_V4_FLASH_MAX_COMPLETION_TOKENS,
+            litellm_params=LiteLLMParams(
+                api_key=settings.OPENROUTER_API_KEY,
+                api_base=settings.OPENROUTER_API_BASE,
+                api_version=None,
+                model_info={"model_name": "openrouter/deepseek/deepseek-v4-flash-0731"},
+                extra_body={
+                    # Bounds reasoning by effort, not by openrouter_reasoning_budget: upstream treats
+                    # the two as mutually exclusive, and effort is this config's reason for existing.
+                    "reasoning_effort": "high",
+                    # Serves no traffic today. Whoever revives it should know this order leads with
+                    # the upstream deepseek_v4_flash_provider_routing excludes, and pins it with no
+                    # fallback, so every call would land on the one that caps nothing (SKY-19198).
+                    "provider": {
+                        "order": ["cloudflare", "parasail"],
+                        "allow_fallbacks": False,
+                        "quantizations": ["fp8"],
+                    },
+                },
+            ),
+        ),
+    )
+
+    _register_builtin_config(
+        "OPENROUTER_XIAOMI_MIMO_V2_5",
+        LLMConfig(
+            "openrouter/xiaomi/mimo-v2.5",
+            ["OPENROUTER_API_KEY"],
+            supports_vision=True,
+            add_assistant_prefix=False,
+            # MiMo v2.5 is a reasoning model; uncapped it emits 100k+ reasoning/output
+            # tokens (multi-minute calls) on short prompts. Cap output + reasoning effort.
+            max_completion_tokens=16384,
+            reasoning_effort="low",
+            litellm_params=LiteLLMParams(
+                api_key=settings.OPENROUTER_API_KEY,
+                api_base=settings.OPENROUTER_API_BASE,
+                api_version=None,
+                model_info={"model_name": "openrouter/xiaomi/mimo-v2.5"},
+            ),
+        ),
+    )
 if settings.ENABLE_GROQ:
     # Register Groq model configured in settings
     if settings.GROQ_MODEL:
         groq_model_name = settings.GROQ_MODEL
-        LLMConfigRegistry.register_config(
+        _register_builtin_config(
             "GROQ",
             LLMConfig(
                 f"groq/{groq_model_name}",
@@ -1591,7 +2190,7 @@ if settings.ENABLE_GROQ:
         )
 
 if settings.ENABLE_MOONSHOT:
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "MOONSHOT_KIMI_K2",
         LLMConfig(
             "moonshot/kimi-k2",
@@ -1609,7 +2208,7 @@ if settings.ENABLE_MOONSHOT:
     )
 
 if settings.ENABLE_INCEPTION:
-    LLMConfigRegistry.register_config(
+    _register_builtin_config(
         "INCEPTION_MERCURY_2",
         LLMConfig(
             "openai/mercury-2",
@@ -1635,8 +2234,13 @@ if settings.ENABLE_OPENAI_COMPATIBLE:
     openai_compatible_model_name = settings.OPENAI_COMPATIBLE_MODEL_NAME
 
     if not openai_compatible_model_name:
-        raise InvalidLLMConfigError(
-            "OPENAI_COMPATIBLE_MODEL_NAME is required but not set. OpenAI-compatible model will not be registered."
+        detail = "OPENAI_COMPATIBLE_MODEL_NAME is required but not set. OpenAI-compatible model will not be registered."
+        if settings.ENV != "local":
+            raise InvalidLLMConfigError(detail)
+        LLMConfigRegistry.record_config_issue(
+            openai_compatible_model_key,
+            ["OPENAI_COMPATIBLE_MODEL_NAME"],
+            detail,
         )
     else:
         # Required environment variables to check
@@ -1651,7 +2255,7 @@ if settings.ENABLE_OPENAI_COMPATIBLE:
         )
 
         # Configure LLMConfig
-        LLMConfigRegistry.register_config(
+        _register_builtin_config(
             openai_compatible_model_key,
             LLMConfig(
                 f"openai/{openai_compatible_model_name}",  # Add openai/ prefix for liteLLM

@@ -7,15 +7,19 @@ import {
   CreateAzureClientSecretCredentialRequest,
 } from "@/api/types";
 import { useToast } from "@/components/ui/use-toast";
+import { useHasCapability } from "@/store/PageSlots";
+import { useClearOrganizationAuthToken } from "./useClearOrganizationAuthToken";
 
 export function useAzureClientCredentialToken() {
   const credentialGetter = useCredentialGetter();
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const canReadConfig = useHasCapability("vault_provider.read");
 
   const { data: azureOrganizationAuthToken, isLoading } =
-    useQuery<AzureOrganizationAuthToken>({
+    useQuery<AzureOrganizationAuthToken | null>({
       queryKey: ["azureOrganizationAuthToken"],
+      enabled: canReadConfig,
       queryFn: async () => {
         const client = await getClient(credentialGetter, "sans-api-v1");
         return await client
@@ -57,10 +61,22 @@ export function useAzureClientCredentialToken() {
     },
   });
 
+  const clearCredentialMutation = useClearOrganizationAuthToken({
+    providerPath: "azure_credential",
+    queryKey: "azureOrganizationAuthToken",
+    successDescription: "Azure Client Secret Credential cleared successfully",
+    errorDescription: "Failed to clear Azure Client Secret Credential",
+  });
+
   return {
-    azureOrganizationAuthToken,
-    isLoading,
+    azureOrganizationAuthToken: canReadConfig
+      ? azureOrganizationAuthToken
+      : undefined,
+    isLoading: canReadConfig && isLoading,
+    canReadConfig,
     createOrUpdateToken: createOrUpdateTokenMutation.mutate,
     isUpdating: createOrUpdateTokenMutation.isPending,
+    clearCredential: clearCredentialMutation.mutate,
+    isClearing: clearCredentialMutation.isPending,
   };
 }

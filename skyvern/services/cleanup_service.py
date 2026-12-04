@@ -7,7 +7,10 @@ This service is responsible for:
 """
 
 import asyncio
+import os
+import re
 import shutil
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -16,8 +19,14 @@ import structlog
 
 from skyvern.config import settings
 from skyvern.forge import app
+from skyvern.forge.sdk.api.files import DOWNLOAD_TEMP_DIR_PREFIX, RUN_TEMP_NAMESPACE
+from skyvern.forge.sdk.artifact.storage.factory import StorageFactory
+from skyvern.forge.sdk.artifact.storage.local import LocalStorage
 
 LOG = structlog.get_logger()
+
+# Files written outside a run keep the legacy per-day folders; everything else is <org>/<run>.
+_DAY_FOLDER = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 # Process names to look for when cleaning up stale processes
 STALE_PROCESS_NAMES = frozenset(
@@ -53,12 +62,12 @@ async def check_running_tasks_or_workflows() -> tuple[bool, int, int]:
         stale_threshold = settings.CLEANUP_STALE_TASK_THRESHOLD_HOURS
 
         # Check tasks
-        active_tasks, stale_tasks = await app.DATABASE.get_running_tasks_info_globally(
+        active_tasks, stale_tasks = await app.DATABASE.tasks.get_running_tasks_info_globally(
             stale_threshold_hours=stale_threshold
         )
 
         # Check workflow runs
-        active_workflows, stale_workflows = await app.DATABASE.get_running_workflow_runs_info_globally(
+        active_workflows, stale_workflows = await app.DATABASE.workflow_runs.get_running_workflow_runs_info_globally(
             stale_threshold_hours=stale_threshold
         )
 
@@ -113,6 +122,205 @@ def cleanup_temp_directory() -> int:
         LOG.exception("Error cleaning temp directory", temp_path=str(temp_path))
 
     return removed_count
+
+
+def sweep_stale_temp_artifacts(max_age_hours: float | None = None) -> int:
+    """
+    Remove stale per-run disk artifacts left behind on crash paths: per-day dirs under
+    LOG_PATH, VIDEO_PATH and HAR_PATH, and per-run download dirs under DOWNLOAD_PATH.
+
+    TEMP_PATH is intentionally excluded, with two exceptions: the run-scoped namespace
+    (TEMP_PATH/runs/<org>/<run>) IS swept, because it is single-tenant and keyed by run
+    identity — an aged run dir is a crash-path orphan — and so are the top-level download
+    folders (TEMP_PATH/skyvern_downloads_*). The rest of TEMP_PATH stays out:
+    mtime is not a safe liveness signal there — revision-scoped generated-script caches
+    (TEMP_PATH/<script_id>/<script_revision_id>) are written without bumping the parent dir mtime, and
+    browser-session profile dirs are written only at open/close — both read as stale while
+    actively in use. LOG_PATH/DOWNLOAD_PATH are single-tenant and keyed per run, so an aged
+    top-level entry there is genuinely finished.
+
+    DOWNLOAD_PATH is swept only when the active storage backend uploads run downloads
+    elsewhere (S3/Azure/GCS), leaving the local copy as scratch. On the local backend
+    LocalStorage.save_downloaded_files copies each file into the artifact path, but a file it
+    skips (an upload failure, an older-attempt file) is still served only from
+    DOWNLOAD_PATH/<run_id> via file:// URIs, so that directory stays the fallback record and
+    is left untouched.
+
+    Returns:
+        Number of entries removed.
+    """
+    if max_age_hours is None:
+        max_age_hours = settings.TEMP_ARTIFACT_SWEEP_MAX_AGE_HOURS
+    if max_age_hours <= 0:
+        return 0
+
+    cutoff = time.time() - max_age_hours * 3600
+    removed_count = 0
+    # A run's recordings, HAR and console log go in <root>/<org>/<run> and its teardown deletes them;
+    # files written outside a run land in per-day folders. This reaps both when a crash left them
+    # behind. An unset path is skipped — Path("") is the working directory.
+    run_roots = [base for base in (settings.LOG_PATH, settings.VIDEO_PATH, settings.HAR_PATH) if base]
+    bases = list(run_roots)
+    if not isinstance(StorageFactory.get_storage(), LocalStorage):
+        bases.append(settings.DOWNLOAD_PATH)
+    for base in bases:
+        base_path = Path(base)
+        if not base_path.is_dir():
+            continue
+        try:
+            entries = list(base_path.iterdir())
+        except OSError:
+            LOG.warning("Failed to list directory for temp-artifact sweep", base=str(base_path), exc_info=True)
+            continue
+        for entry in entries:
+            try:
+                # An <org> folder's own mtime says nothing about a run still writing inside it, so those
+                # are reaped run by run below.
+                if base in run_roots and entry.is_dir() and not _DAY_FOLDER.fullmatch(entry.name):
+                    continue
+                # Accepted TOCTOU: a late write between this mtime check and rmtree is tolerated;
+                # the age gate + hourly cadence mean a swept entry's run finished long ago.
+                if entry.lstat().st_mtime >= cutoff:
+                    continue
+                # is_symlink guard keeps rmtree from following a symlink out of the swept base.
+                if entry.is_dir() and not entry.is_symlink():
+                    shutil.rmtree(entry, ignore_errors=True)
+                else:
+                    entry.unlink(missing_ok=True)
+                removed_count += 1
+            except FileNotFoundError:
+                continue
+            except Exception:
+                LOG.warning("Failed to sweep stale temp entry", entry=str(entry), exc_info=True)
+
+    if settings.TEMP_PATH:
+        removed_count += _sweep_run_dirs(
+            Path(settings.TEMP_PATH) / RUN_TEMP_NAMESPACE, Path(settings.TEMP_PATH), cutoff
+        )
+        removed_count += _sweep_download_dirs(Path(settings.TEMP_PATH), cutoff)
+    for root in run_roots:
+        removed_count += _sweep_run_dirs(Path(root), Path(root), cutoff)
+
+    if removed_count:
+        LOG.info("Swept stale temp artifacts", removed_count=removed_count, max_age_hours=max_age_hours)
+    return removed_count
+
+
+def _sweep_run_dirs(root: Path, within: Path, cutoff: float) -> int:
+    """Reap aged ``<root>/<org>/<run>`` dirs: a run's files that its teardown never deleted.
+
+    Two guards beyond the generic loop's (#15381 review): ancestors are never followed through
+    symlinks and every candidate must RESOLVE inside ``within``, or a planted link would let the
+    sweep delete foreign directories; and staleness is judged on the whole subtree, not the run
+    root's mtime — writes into an existing staging child never refresh the root, and download
+    timeouts are unbounded, so an old root can still be mid-download.
+    """
+    within_resolved = within.resolve()
+    if root.is_symlink() or not root.is_dir():
+        return 0
+    removed = 0
+    try:
+        org_dirs = list(root.iterdir())
+    except OSError:
+        LOG.warning("Failed to list run folders for sweep", base=str(root), exc_info=True)
+        return 0
+    for org_dir in org_dirs:
+        if org_dir.is_symlink() or not org_dir.is_dir() or _DAY_FOLDER.fullmatch(org_dir.name):
+            continue
+        try:
+            run_dirs = list(org_dir.iterdir())
+        except OSError:
+            continue
+        for run_dir in run_dirs:
+            try:
+                if run_dir.is_symlink() or not run_dir.is_dir():
+                    if run_dir.lstat().st_mtime < cutoff:
+                        run_dir.unlink(missing_ok=True)
+                        removed += 1
+                    continue
+                if not run_dir.resolve().is_relative_to(within_resolved):
+                    LOG.warning("Run folder resolves outside its root; skipping", entry=str(run_dir))
+                    continue
+                if not _subtree_is_stale(run_dir, cutoff):
+                    continue
+                shutil.rmtree(run_dir, ignore_errors=True)
+                removed += 1
+            except FileNotFoundError:
+                continue
+            except Exception:
+                LOG.warning("Failed to sweep run folder", entry=str(run_dir), exc_info=True)
+        # An org folder left empty by teardown goes once it is old too; rmdir refuses one a new run just entered.
+        try:
+            if org_dir.lstat().st_mtime < cutoff:
+                org_dir.rmdir()
+        except OSError:
+            pass
+    return removed
+
+
+def _sweep_download_dirs(temp_path: Path, cutoff: float) -> int:
+    removed = 0
+    for entry in temp_path.glob(f"{DOWNLOAD_TEMP_DIR_PREFIX}*"):
+        try:
+            if not entry.is_symlink() and entry.is_dir() and _subtree_is_stale(entry, cutoff):
+                shutil.rmtree(entry, ignore_errors=True)
+                removed += 1
+        except OSError:
+            LOG.warning("Failed to sweep download folder", entry=str(entry), exc_info=True)
+    return removed
+
+
+def _subtree_is_stale(root: Path, cutoff: float) -> bool:
+    try:
+        if root.lstat().st_mtime >= cutoff:
+            return False
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            for name in dirnames + filenames:
+                if (Path(dirpath) / name).lstat().st_mtime >= cutoff:
+                    return False
+    except OSError:
+        # Cannot prove the subtree is dead; keeping it is the safe wrong answer.
+        return False
+    return True
+
+
+async def _temp_artifact_sweep_loop() -> None:
+    while True:
+        try:
+            await asyncio.to_thread(sweep_stale_temp_artifacts)
+        except Exception:
+            LOG.exception("Temp-artifact sweep failed")
+        await asyncio.sleep(3600)
+
+
+_temp_sweep_task: asyncio.Task | None = None
+
+
+def start_temp_artifact_sweep() -> asyncio.Task | None:
+    """Start the hourly stale temp-artifact sweep (idempotent; disabled by a non-positive age gate)."""
+    global _temp_sweep_task
+
+    if settings.TEMP_ARTIFACT_SWEEP_MAX_AGE_HOURS <= 0:
+        LOG.info("Temp-artifact sweep disabled", max_age_hours=settings.TEMP_ARTIFACT_SWEEP_MAX_AGE_HOURS)
+        return None
+    if _temp_sweep_task is not None and not _temp_sweep_task.done():
+        return _temp_sweep_task
+
+    _temp_sweep_task = asyncio.create_task(_temp_artifact_sweep_loop())
+    LOG.info("Started temp-artifact sweep", max_age_hours=settings.TEMP_ARTIFACT_SWEEP_MAX_AGE_HOURS)
+    return _temp_sweep_task
+
+
+async def stop_temp_artifact_sweep() -> None:
+    global _temp_sweep_task
+
+    if _temp_sweep_task is not None and not _temp_sweep_task.done():
+        _temp_sweep_task.cancel()
+        try:
+            await _temp_sweep_task
+        except asyncio.CancelledError:
+            pass
+    _temp_sweep_task = None
 
 
 def get_stale_browser_processes(max_age_minutes: int = 60) -> list[psutil.Process]:

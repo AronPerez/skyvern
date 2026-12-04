@@ -7,13 +7,14 @@ export interface HumanInteractionBlockYaml {
     next_block_label?: string;
     continue_on_failure?: boolean;
     model?: Record<string, unknown>;
+    ignore_workflow_system_prompt?: boolean;
     next_loop_on_failure?: boolean;
     instructions?: string;
     positive_descriptor?: string;
     negative_descriptor?: string;
-    timeout_seconds: number;
-    sender: string;
+    timeout_seconds?: number;
+    sender?: string;
     recipients: string[];
-    subject: string;
-    body: string;
+    subject?: string;
+    body?: string;
 }

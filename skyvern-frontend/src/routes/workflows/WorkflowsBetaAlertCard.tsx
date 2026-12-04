@@ -1,8 +1,9 @@
 import { Button } from "@/components/ui/button";
+import { DEMO_FORM_URL } from "@/util/externalLinks";
 
 function WorkflowsBetaAlertCard() {
   return (
-    <div className="flex flex-col items-center rounded-lg bg-slate-900 p-4 shadow">
+    <div className="flex flex-col items-center rounded-lg bg-slate-elevation1 p-4 shadow">
       <header>
         <h1 className="py-4 text-3xl">Workflows (Beta)</h1>
       </header>
@@ -21,11 +22,7 @@ function WorkflowsBetaAlertCard() {
           </a>
         </Button>
         <Button asChild>
-          <a
-            href="https://meetings.hubspot.com/skyvern/demo"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
+          <a href={DEMO_FORM_URL} target="_blank" rel="noopener noreferrer">
             Book a demo
           </a>
         </Button>

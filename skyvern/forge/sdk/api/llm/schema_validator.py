@@ -18,7 +18,7 @@ _TYPE_DEFAULT_FACTORIES: dict[str, Any] = {
 }
 
 
-def _resolve_schema_type(schema_type: str | list[Any] | None, path: str) -> str | None:
+def resolve_schema_type(schema_type: str | list[Any] | None, path: str) -> str | None:
     """Normalize a schema type definition to a single string value."""
     if isinstance(schema_type, list):
         non_null_types = [str(t).lower() for t in schema_type if str(t).lower() != "null"]
@@ -36,9 +36,27 @@ def _resolve_schema_type(schema_type: str | list[Any] | None, path: str) -> str 
     return str(schema_type).lower() if schema_type is not None else None
 
 
+def json_type_name(value: object) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, dict):
+        return "object"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, int):
+        return "integer"
+    if isinstance(value, float):
+        return "number"
+    return type(value).__name__
+
+
 def get_default_value_for_type(schema_type: str | list[Any] | None, path: str = "root") -> Any:
     """Get a default value based on JSON schema type."""
-    normalized_type = _resolve_schema_type(schema_type, path)
+    normalized_type = resolve_schema_type(schema_type, path)
     if normalized_type is None:
         return None
 
@@ -65,7 +83,7 @@ def fill_missing_fields(data: Any, schema: dict[str, Any] | list | str | None, p
         LOG.debug("Schema is permissive", path=path, schema=schema)
         return data
 
-    schema_type = _resolve_schema_type(schema.get("type"), path)
+    schema_type = resolve_schema_type(schema.get("type"), path)
     raw_schema_type = schema.get("type")
 
     if schema_type == "null" and data is None:
@@ -203,7 +221,7 @@ def _is_all_default_values(data: dict[str, Any], schema: dict[str, Any]) -> bool
             continue
 
         field_value = data[field_name]
-        field_type = _resolve_schema_type(field_schema.get("type"), f"check.{field_name}")
+        field_type = resolve_schema_type(field_schema.get("type"), f"check.{field_name}")
         default_value = get_default_value_for_type(field_type)
 
         # If any field has a non-default value, the record is meaningful
@@ -248,6 +266,29 @@ def _filter_invalid_array_items(data: list[Any], schema: dict[str, Any]) -> list
     return filtered
 
 
+def expected_extraction_root(schema: dict[str, Any] | list | str | None) -> str | None:
+    if not isinstance(schema, dict):
+        return "text"
+    root_type = resolve_schema_type(schema.get("type"), "root")
+    return "object" if root_type == "object" or "properties" in schema else root_type
+
+
+def extraction_shape_matches(value: Any, schema: dict[str, Any] | list | str | None) -> bool:
+    """Whether ``value`` already matches the root shape ``fill_missing_fields`` would fill for ``schema``.
+
+    Mirrors that function's root branch — object when the (nullable-normalized) type is ``object`` or the
+    schema carries ``properties``; array when the type is ``array``. A caller can gate
+    ``validate_and_fill_extraction_result`` on this so a shape-mismatched value (e.g. a string under an
+    object schema) is left raw instead of laundered into an all-default stub. Keep in sync with
+    ``fill_missing_fields``."""
+    if not isinstance(schema, dict):
+        return False
+    root_type = resolve_schema_type(schema.get("type"), "root")
+    expects_object = root_type == "object" or "properties" in schema
+    expects_array = root_type == "array"
+    return (expects_object and isinstance(value, dict)) or (expects_array and isinstance(value, list))
+
+
 def validate_and_fill_extraction_result(
     extraction_result: dict[str, Any],
     schema: dict[str, Any] | list | str | None,
@@ -276,7 +317,7 @@ def validate_and_fill_extraction_result(
         LOG.info("Schema is invalid, returning extraction result as-is without transformations")
         return extraction_result
 
-    LOG.info("Validating and filling extraction result against schema")
+    LOG.info("Validating and filling extraction result against schema", sampling=True)
 
     try:
         filled_result = fill_missing_fields(extraction_result, schema)
@@ -293,7 +334,7 @@ def validate_and_fill_extraction_result(
                     errors=validation_errors,
                 )
 
-        LOG.info("Successfully validated and filled extraction result")
+        LOG.info("Successfully validated and filled extraction result", sampling=True)
         return filled_result
     except Exception as e:
         LOG.error(
