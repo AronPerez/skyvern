@@ -36,6 +36,7 @@ from skyvern.cli.commands._output import output_error
 from skyvern.cli.commands._tty import is_interactive
 from skyvern.cli.console import console
 from skyvern.cli.core.result import set_concise_responses
+from skyvern.cli.stop_commands import docker_containers_on_port, get_pids_on_port, is_docker_port_proxy
 from skyvern.utils import detect_os
 from skyvern.utils.env_paths import (
     EnvIntent,
@@ -317,18 +318,6 @@ async def _run_mcp_with_cleanup(run_async: Any, *, browser_extension: bool = Fal
                 _mcp_main_task = None
 
 
-def get_pids_on_port(port: int) -> list[int]:
-    """Return a list of PIDs listening on the given port."""
-    pids = []
-    try:
-        for conn in psutil.net_connections(kind="inet"):
-            if conn.laddr and conn.laddr.port == port and conn.pid:
-                pids.append(conn.pid)
-    except Exception:
-        pass
-    return list(set(pids))
-
-
 def kill_pids(pids: list[int]) -> None:
     """Kill the given list of PIDs in a cross-platform way."""
     host_system = detect_os()
@@ -389,6 +378,12 @@ def _handle_port_conflict(port: int, *, force: bool, command_hint: str) -> bool:
         pids = get_pids_on_port(port)
         if not pids:
             return True
+        if any(is_docker_port_proxy(pid) for pid in pids):
+            containers = ", ".join(name for name, _image, _project in docker_containers_on_port(port)) or "unknown"
+            output_error(
+                f"Port {port} is published by Docker container(s): {containers}.",
+                hint="Stop that container (for Skyvern's compose stack: skyvern stop docker), then retry.",
+            )
         if force:
             kill_pids(pids)
             console.print("[green]Process killed (--force).[/green]")
