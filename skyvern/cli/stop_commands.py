@@ -31,14 +31,26 @@ def _emit_stop_result(
 
 def get_pids_on_port(port: int) -> List[int]:
     """Return a list of PIDs listening on the given port."""
-    pids = []
     try:
-        for conn in psutil.net_connections(kind="inet"):
-            if conn.laddr and conn.laddr.port == port and conn.pid and conn.status == psutil.CONN_LISTEN:
-                pids.append(conn.pid)
-    except Exception:
+        return list(
+            {
+                conn.pid
+                for conn in psutil.net_connections(kind="inet")
+                if conn.laddr and conn.laddr.port == port and conn.pid and conn.status == psutil.CONN_LISTEN
+            }
+        )
+    except psutil.AccessDenied:
+        # macOS needs root for system-wide net_connections(); lsof still sees this user's listeners.
         pass
-    return list(set(pids))
+    except Exception:
+        return []
+    try:
+        out = subprocess.run(
+            ["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"], capture_output=True, text=True, check=False
+        ).stdout
+    except OSError:
+        return []
+    return list({int(pid) for pid in out.split() if pid.isdigit()})
 
 
 def kill_pids(pids: List[int], service_name: str, *, quiet: bool = False) -> bool:
