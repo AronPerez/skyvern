@@ -36,7 +36,7 @@ from skyvern.cli.commands._output import output_error
 from skyvern.cli.commands._tty import is_interactive
 from skyvern.cli.console import console
 from skyvern.cli.core.result import set_concise_responses
-from skyvern.cli.stop_commands import get_pids_on_port
+from skyvern.cli.stop_commands import docker_containers_on_port, get_pids_on_port, is_docker_port_proxy
 from skyvern.utils import detect_os
 from skyvern.utils.env_paths import (
     EnvIntent,
@@ -378,6 +378,12 @@ def _handle_port_conflict(port: int, *, force: bool, command_hint: str) -> bool:
         pids = get_pids_on_port(port)
         if not pids:
             return True
+        if any(is_docker_port_proxy(pid) for pid in pids):
+            containers = ", ".join(name for name, _image, _project in docker_containers_on_port(port)) or "unknown"
+            output_error(
+                f"Port {port} is published by Docker container(s): {containers}.",
+                hint="Stop that container (for Skyvern's compose stack: skyvern stop docker), then retry.",
+            )
         if force:
             kill_pids(pids)
             console.print("[green]Process killed (--force).[/green]")
